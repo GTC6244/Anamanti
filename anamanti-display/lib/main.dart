@@ -733,7 +733,10 @@ class _AmbientHomeState extends State<AmbientHome> {
       // screen is never blank on startup.
       content = Scaffold(
         backgroundColor: Colors.black,
-        body: SlideshowView(controller: _slideshow),
+        body: SlideshowView(
+          controller: _slideshow,
+          fitPhotoWhole: _settings.fitPhotoWhole,
+        ),
       );
     } else {
       // Apply the global voice-controlled font scale to every piece of ambient text at
@@ -756,6 +759,7 @@ class _AmbientHomeState extends State<AmbientHome> {
           ringAttack: _settings.ringAttack,
           ringRelease: _settings.ringRelease,
           ringDecay: _settings.ringDecay,
+          fitPhotoWhole: _settings.fitPhotoWhole,
         ),
       );
     }

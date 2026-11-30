@@ -50,6 +50,7 @@ void main() {
       ringDecay: 0.95,
       dimDelaySecs: 45,
       slideIntervalSecs: 120,
+      fitPhotoWhole: true,
       photoSource: PhotoSourceKind.drive,
       ambientRefreshToken: 'refresh-abc',
       ambientDeviceId: 'dev-77',
@@ -126,6 +127,26 @@ void main() {
     expect(
       const AppSettings(slideIntervalSecs: 30),
       isNot(const AppSettings(slideIntervalSecs: 60)),
+    );
+  });
+
+  test('fitPhotoWhole defaults to filling the screen (legacy behaviour)', () {
+    // Default off: photos crop-to-fill, as before the feature existed.
+    expect(const AppSettings().fitPhotoWhole, false);
+    // A legacy settings file (pre-feature) keeps the old fill behaviour.
+    expect(AppSettings.fromJson({'wakeWord': 'hey_jarvis'}).fitPhotoWhole, false);
+    // A bad value falls back to the default rather than crashing.
+    expect(AppSettings.fromJson({'fitPhotoWhole': 'yes'}).fitPhotoWhole, false);
+    // A non-default value survives a JSON round trip.
+    expect(
+      AppSettings.fromJson(
+        const AppSettings(fitPhotoWhole: true).toJson(),
+      ).fitPhotoWhole,
+      true,
+    );
+    expect(
+      const AppSettings(fitPhotoWhole: true),
+      isNot(const AppSettings(fitPhotoWhole: false)),
     );
   });
 

@@ -5,9 +5,18 @@ import 'package:flutter/material.dart';
 import 'package:anamanti_display/src/slideshow/photo_source.dart';
 
 class SlideshowView extends StatelessWidget {
-  const SlideshowView({super.key, required this.controller});
+  const SlideshowView({
+    super.key,
+    required this.controller,
+    this.fitPhotoWhole = false,
+  });
 
   final SlideshowController controller;
+
+  /// When true, each photo is shown whole (`BoxFit.contain`) with solid black
+  /// letterbox/pillarbox bars instead of being cropped to fill the screen. Mirrors
+  /// `AppSettings.fitPhotoWhole`.
+  final bool fitPhotoWhole;
 
   @override
   Widget build(BuildContext context) {
@@ -36,6 +45,7 @@ class SlideshowView extends StatelessWidget {
               // Keying by index makes AnimatedSwitcher cross-fade between slides.
               key: ValueKey<int>(controller.index),
               item: item,
+              fitWhole: fitPhotoWhole,
             ),
           );
         },
@@ -45,25 +55,35 @@ class SlideshowView extends StatelessWidget {
 }
 
 class _Slide extends StatelessWidget {
-  const _Slide({super.key, required this.item});
+  const _Slide({super.key, required this.item, this.fitWhole = false});
 
   final PhotoItem? item;
 
+  /// Whether to show the whole photo with black bars (`BoxFit.contain`) rather
+  /// than cropping it to fill the screen (`BoxFit.cover`). See
+  /// [SlideshowView.fitPhotoWhole].
+  final bool fitWhole;
+
   @override
   Widget build(BuildContext context) {
+    final url = item?.imageUrl;
+    // In "fit whole photo" mode the bars around a remote image are solid black
+    // (letterbox/pillarbox). Otherwise — and for the gradient-only local source,
+    // which always fills the screen — the slide's gradient is the backdrop, which
+    // also doubles as the fallback if the image fails to load.
+    final blackBars = fitWhole && url != null;
     final gradient =
         item?.gradient ?? const [Color(0xFF1A2036), Color(0xFF0B0E1A)];
-    final decoration = BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: gradient,
-      ),
-    );
+    final decoration = blackBars
+        ? const BoxDecoration(color: Colors.black)
+        : BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: gradient,
+            ),
+          );
 
-    // A remote image (when present) sits over its gradient, which doubles as the
-    // fallback if the image fails to load.
-    final url = item?.imageUrl;
     return Container(
       decoration: decoration,
       child: url == null
@@ -71,7 +91,7 @@ class _Slide extends StatelessWidget {
           : Image.network(
               url,
               headers: item?.headers,
-              fit: BoxFit.cover,
+              fit: fitWhole ? BoxFit.contain : BoxFit.cover,
               width: double.infinity,
               height: double.infinity,
               errorBuilder: (_, _, _) => const SizedBox.expand(),

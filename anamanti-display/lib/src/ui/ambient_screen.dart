@@ -53,6 +53,7 @@ class AmbientScreen extends StatelessWidget {
     this.ringAttack = 0.65,
     this.ringRelease = 0.08,
     this.ringDecay = 0.99,
+    this.fitPhotoWhole = false,
     this.cameraPlayerFactory = defaultCameraPlayer,
   });
 
@@ -67,6 +68,10 @@ class AmbientScreen extends StatelessWidget {
   final double ringAttack;
   final double ringRelease;
   final double ringDecay;
+
+  /// Whether the idle slideshow shows each photo whole with black bars rather than
+  /// cropping it to fill the screen. Mirrors `AppSettings.fitPhotoWhole`.
+  final bool fitPhotoWhole;
 
   /// Builds the live camera view's video player. Injectable so widget tests never
   /// need a platform video implementation; production uses [defaultCameraPlayer].
@@ -169,7 +174,10 @@ class AmbientScreen extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 // Idle imagery, always cycling underneath.
-                SlideshowView(controller: slideshow),
+                SlideshowView(
+                  controller: slideshow,
+                  fitPhotoWhole: fitPhotoWhole,
+                ),
 
                 // Away mode blacks out the slideshow so only the big clock remains.
                 IgnorePointer(
@@ -659,12 +667,29 @@ class _AmbientClockState extends State<_AmbientClock> {
     (_) => DateTime.now(),
   );
 
+  static const _months = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+
   String _fmt(DateTime t) {
     final h = t.hour % 12 == 0 ? 12 : t.hour % 12;
     final m = t.minute.toString().padLeft(2, '0');
     final ampm = t.hour < 12 ? 'AM' : 'PM';
     return '$h:$m $ampm';
   }
+
+  String _fmtDate(DateTime t) => '${_months[t.month - 1]} ${t.day}, ${t.year}';
 
   @override
   Widget build(BuildContext context) {
@@ -679,14 +704,28 @@ class _AmbientClockState extends State<_AmbientClock> {
             fit: BoxFit.scaleDown,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Text(
-                _fmt(now),
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.5),
-                  fontSize: 168,
-                  fontWeight: FontWeight.w200,
-                  letterSpacing: 2.0,
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _fmt(now),
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.5),
+                      fontSize: 168,
+                      fontWeight: FontWeight.w200,
+                      letterSpacing: 2.0,
+                    ),
+                  ),
+                  Text(
+                    _fmtDate(now),
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.5),
+                      fontSize: 48,
+                      fontWeight: FontWeight.w200,
+                      letterSpacing: 2.0,
+                    ),
+                  ),
+                ],
               ),
             ),
           );
@@ -696,14 +735,29 @@ class _AmbientClockState extends State<_AmbientClock> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text(
-              _fmt(now),
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.92),
-                fontSize: 50,
-                fontWeight: FontWeight.w300,
-                letterSpacing: 1.0,
-              ),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _fmt(now),
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    fontSize: 50,
+                    fontWeight: FontWeight.w300,
+                    letterSpacing: 1.0,
+                  ),
+                ),
+                Text(
+                  _fmtDate(now),
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    fontSize: 22,
+                    fontWeight: FontWeight.w300,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ],
             ),
             if (weather != null) _weatherChip(weather),
           ],
