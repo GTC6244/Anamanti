@@ -37,7 +37,17 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 /// bounded by [`CONTROL_TIMEOUT`] so a non-responsive peer can never wedge the
 /// caller (e.g. the boot sequence).
 async fn round_trip(endpoint: &WyomingEndpoint, request: WyomingEvent) -> Result<WyomingEvent> {
-    tokio::time::timeout(CONTROL_TIMEOUT, async {
+    round_trip_within(endpoint, request, CONTROL_TIMEOUT).await
+}
+
+/// [`round_trip`] with its own budget, for requests the Core takes longer to answer
+/// (synthesizing a wake-word preview, receiving a recording upload).
+async fn round_trip_within(
+    endpoint: &WyomingEndpoint,
+    request: WyomingEvent,
+    budget: Duration,
+) -> Result<WyomingEvent> {
+    tokio::time::timeout(budget, async {
         let stream = TcpStream::connect(endpoint.socket_addr())
             .await
             .with_context(|| format!("connecting to orchestrator {endpoint}"))?;
@@ -55,7 +65,7 @@ async fn round_trip(endpoint: &WyomingEndpoint, request: WyomingEvent) -> Result
     })
     .await
     .map_err(|_| {
-        anyhow!("orchestrator {endpoint} did not respond within {CONTROL_TIMEOUT:?} (is it an older build?)")
+        anyhow!("orchestrator {endpoint} did not respond within {budget:?} (is it an older build?)")
     })?
 }
 
@@ -984,6 +994,41 @@ pub async fn fetch_speaker_clip(
     }
     resp.payload
         .ok_or_else(|| anyhow!("the orchestrator returned no audio for this clip"))
+}
+
+/// One custom wake-word request (`anamanti-wakeword`, see the Core's `wakeword`
+/// module), answered within `budget`. A rejected request (`ok: false`) is an error
+/// carrying the Core's plain-language message.
+pub async fn wakeword(
+    cache: &EndpointCache,
+    timeout: Duration,
+    preferred: Option<&str>,
+    request: WyomingEvent,
+    budget: Duration,
+) -> Result<WyomingEvent> {
+    let endpoint = resolve(cache, timeout, preferred).await?;
+    let resp = round_trip_within(&endpoint, request, budget).await?;
+    if resp.event_type != types::WAKEWORD_RESULT {
+        return Err(anyhow!(
+            "this Anamanti Core doesn't support custom wake words yet (update it)"
+        ));
+    }
+    if !resp
+        .data
+        .get("ok")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err(anyhow!(
+            "{}",
+            resp.data
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("the wake-word request failed")
+        ));
+    }
+    Ok(resp)
 }
 
 /// The `message` from an `ENROLL_RESULT`, surfacing a rejected request's in-band

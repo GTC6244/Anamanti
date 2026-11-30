@@ -191,6 +191,8 @@ pub struct Config {
     pub weather: WeatherSettings,
     /// Places feature settings (the `places_lookup` tool).
     pub places: PlacesSettings,
+    /// Custom wake-word training (`plans/WakeWordTrainingPlan.md`).
+    pub wakeword: WakeWordSettings,
     /// System-1 fast-decision engine selection (plans/system1-fast-decisions.md).
     pub system1: System1Config,
     /// Where the runtime-swappable settings overlay is persisted (`settings_path` in
@@ -675,6 +677,40 @@ pub struct PlacesSettings {
     pub provider: String,
 }
 
+/// The custom wake-word studio (`wakeword` block): where projects and models live,
+/// and the Piper that synthesizes training voices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WakeWordSettings {
+    /// Master switch (`wakeword.enabled`, default on).
+    pub enabled: bool,
+    /// Projects, models and caches (`wakeword.data_dir`); default
+    /// `anamanti_wakeword/` beside `db_path`.
+    pub data_dir: Option<PathBuf>,
+    /// The training Piper (`wakeword.tts_addr`, default `127.0.0.1:10210`): its own
+    /// wyoming-piper, so training never stalls the voice that answers the household.
+    pub tts_addr: SocketAddr,
+    /// Its multi-speaker voice (`wakeword.tts_voice`, default `en_US-libritts_r-medium`).
+    pub tts_voice: String,
+    /// CPU threads for feature extraction (`wakeword.max_threads`, default 3).
+    pub max_threads: usize,
+    /// False wakes per hour the threshold is chosen for (`wakeword.target_fa_per_hour`,
+    /// default 0.5).
+    pub target_fa_per_hour: f32,
+}
+
+impl Default for WakeWordSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            data_dir: None,
+            tts_addr: "127.0.0.1:10210".parse().unwrap(),
+            tts_voice: "en_US-libritts_r-medium".into(),
+            max_threads: 3,
+            target_fa_per_hour: 0.5,
+        }
+    }
+}
+
 impl Default for PlacesSettings {
     fn default() -> Self {
         Self {
@@ -830,6 +866,7 @@ impl Default for Config {
             music: MusicConfig::default(),
             weather: WeatherSettings::default(),
             places: PlacesSettings::default(),
+            wakeword: WakeWordSettings::default(),
             system1: System1Config::default(),
             settings_path: Some(PathBuf::from("anamanti_settings.json")),
             audio_dump_dir: None,
@@ -1025,6 +1062,8 @@ pub struct FileConfig {
     #[serde(default)]
     pub places: FilePlaces,
     #[serde(default)]
+    pub wakeword: FileWakeWord,
+    #[serde(default)]
     pub system1: FileSystem1,
     #[serde(default)]
     pub calendar: FileCalendar,
@@ -1207,6 +1246,19 @@ pub struct FilePlaces {
     pub enabled: Option<bool>,
     /// Backend: `google` (default/only).
     pub provider: Option<String>,
+}
+
+/// The `wakeword` block of the config file (all fields optional). See
+/// [`WakeWordSettings`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileWakeWord {
+    pub enabled: Option<bool>,
+    pub data_dir: Option<PathBuf>,
+    pub tts_addr: Option<SocketAddr>,
+    pub tts_voice: Option<String>,
+    pub max_threads: Option<usize>,
+    pub target_fa_per_hour: Option<f32>,
 }
 
 /// The `system1` block of the config file (all fields optional; absent → defaults, and
@@ -1639,6 +1691,24 @@ impl Config {
             provider: nonempty(fc.places.provider).unwrap_or(pd.provider),
         };
 
+        let wwd = WakeWordSettings::default();
+        let wakeword = WakeWordSettings {
+            enabled: fc.wakeword.enabled.unwrap_or(wwd.enabled),
+            data_dir: fc.wakeword.data_dir,
+            tts_addr: fc.wakeword.tts_addr.unwrap_or(wwd.tts_addr),
+            tts_voice: nonempty(fc.wakeword.tts_voice).unwrap_or(wwd.tts_voice),
+            max_threads: fc
+                .wakeword
+                .max_threads
+                .unwrap_or(wwd.max_threads)
+                .clamp(1, 8),
+            target_fa_per_hour: fc
+                .wakeword
+                .target_fa_per_hour
+                .unwrap_or(wwd.target_fa_per_hour)
+                .clamp(0.0, 10.0),
+        };
+
         let s1d = System1Config::default();
         for (key, value) in [
             ("system1.device", &fc.system1.device),
@@ -1852,6 +1922,7 @@ impl Config {
             music,
             weather,
             places,
+            wakeword,
             system1,
             settings_path,
             audio_dump_dir: fc.audio_dump_dir,
@@ -2517,6 +2588,33 @@ impl Config {
             persist_path,
             Some(seed),
         ))
+    }
+
+    /// The wake-word studio's setup, or `None` when `wakeword.enabled` is off. Its
+    /// data lives beside the memory database (like the voice clips) unless
+    /// `wakeword.data_dir` says otherwise.
+    pub fn wakeword_studio_config(&self) -> Option<crate::wakeword::StudioConfig> {
+        let w = &self.wakeword;
+        if !w.enabled {
+            return None;
+        }
+        let data_dir = w.data_dir.clone().unwrap_or_else(|| {
+            self.db_path
+                .parent()
+                .map(|dir| dir.join("anamanti_wakeword"))
+                .unwrap_or_else(|| PathBuf::from("anamanti_wakeword"))
+        });
+        let job = crate::wakeword::job::JobConfig {
+            max_threads: w.max_threads,
+            target_fa_per_hour: w.target_fa_per_hour,
+            ..Default::default()
+        };
+        Some(crate::wakeword::StudioConfig {
+            data_dir,
+            studio_tts: Some((w.tts_addr, w.tts_voice.clone())),
+            live_tts: self.tts_addr,
+            job,
+        })
     }
 
     /// Build the per-person [`SpeakerService`], or `None` when speaker ID is

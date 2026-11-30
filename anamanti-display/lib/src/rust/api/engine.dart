@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `ambient_light`, `base`, `camera_context`, `connecting`, `detected`, `disconnected`, `dismiss_camera`, `dismiss_place`, `dismiss_recipe`, `dismiss_weather`, `engine_target`, `enroll_result`, `error`, `font_adjust`, `level_diag`, `level`, `listening_followup`, `music_screen`, `presence`, `recipe_navigate`, `recipe_scroll`, `recipe_step`, `reply_token`, `show_camera`, `show_place`, `show_recipe`, `show_weather`, `speaking_done`, `speaking`, `start_channel`, `started`, `status`, `stop_channel`, `stopped`, `streaming`, `timer_cancelled`, `timer_finished`, `timer_started`, `transcript`, `weather_current`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ChannelHandle`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`
 
 /// A friendly greeting from the native Rust engine.
 ///
@@ -98,6 +98,21 @@ void noteWakeTrace({required String message, required int utcOffsetMins}) =>
 /// flushes and reads files, so it must stay off the UI thread.
 Future<String> wakeTraceTail({required int maxLines}) =>
     RustLib.instance.api.crateApiEngineWakeTraceTail(maxLines: maxLines);
+
+/// Start recording the mic to `<dir>/<file_stem>.wav` (16 kHz mono 16-bit) for
+/// wake-word training. While it runs, wake-word detections are logged but start no
+/// turn. Fails if a recording is already running. Returns the file path.
+Future<String> startSampleRecording({
+  required String dir,
+  required String fileStem,
+}) => RustLib.instance.api.crateApiEngineStartSampleRecording(
+  dir: dir,
+  fileStem: fileStem,
+);
+
+/// Stop the running training recording and finish its WAV file.
+Future<SampleRecording> stopSampleRecording() =>
+    RustLib.instance.api.crateApiEngineStopSampleRecording();
 
 /// Report the recipe screen's state as the device's **display context** so the next
 /// voice turn's `audio-start` carries it to the orchestrator, letting the LLM know a
@@ -305,6 +320,16 @@ Stream<MusicPush> startMusicChannel({required MusicConfig config}) =>
 Future<void> stopMusicChannel() =>
     RustLib.instance.api.crateApiEngineStopMusicChannel();
 
+/// Open the persistent wake-word channel and stream its pushes to Dart. Replaces
+/// any channel already running.
+Stream<WakeWordPush> startWakewordChannel({
+  required WakeWordChannelConfig config,
+}) => RustLib.instance.api.crateApiEngineStartWakewordChannel(config: config);
+
+/// Stop the wake-word channel (if any) and join its thread. Idempotent.
+Future<void> stopWakewordChannel() =>
+    RustLib.instance.api.crateApiEngineStopWakewordChannel();
+
 /// Config for the persistent music channel. Mirrors [`WeatherConfig`]; the orchestrator
 /// is discovered over mDNS at connect time.
 class MusicConfig {
@@ -451,6 +476,66 @@ class NotifyEvent {
           priority == other.priority &&
           title == other.title &&
           body == other.body;
+}
+
+/// A finished wake-word training recording (`engine/sample_recorder.rs`).
+class SampleRecording {
+  final String path;
+  final double seconds;
+
+  /// Samples lost because the writer fell behind; non-zero means gaps in the file.
+  final int droppedSamples;
+
+  const SampleRecording({
+    required this.path,
+    required this.seconds,
+    required this.droppedSamples,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^ seconds.hashCode ^ droppedSamples.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SampleRecording &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          seconds == other.seconds &&
+          droppedSamples == other.droppedSamples;
+}
+
+/// Config for the persistent wake-word channel. Mirrors [`WeatherConfig`].
+class WakeWordChannelConfig {
+  final String orchestratorKey;
+  final BigInt discoveryTimeoutSecs;
+  final String deviceId;
+  final String deviceName;
+
+  const WakeWordChannelConfig({
+    required this.orchestratorKey,
+    required this.discoveryTimeoutSecs,
+    required this.deviceId,
+    required this.deviceName,
+  });
+
+  @override
+  int get hashCode =>
+      orchestratorKey.hashCode ^
+      discoveryTimeoutSecs.hashCode ^
+      deviceId.hashCode ^
+      deviceName.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WakeWordChannelConfig &&
+          runtimeType == other.runtimeType &&
+          orchestratorKey == other.orchestratorKey &&
+          discoveryTimeoutSecs == other.discoveryTimeoutSecs &&
+          deviceId == other.deviceId &&
+          deviceName == other.deviceName;
 }
 
 /// Paths and tuning for the openWakeWord three-model chain plus the Phase-3
@@ -992,6 +1077,28 @@ enum WakeWordEventKind {
   /// raw `anamanti-enroll-result` data block (phase / accepted / samples / consistency /
   /// confidence / speaker_id / name / message); the enroll screen parses it to advance.
   enrollResult,
+}
+
+/// One push: `kind` is `"active"` (the household's wake word: `id` — null for the
+/// built-in one — `phrase`, `version`, `sha256`, `threshold`, `active_threshold`)
+/// or `"progress"` (`project_id`, `state`, `stage`, `progress`, `message`), with the
+/// frame's data as `json`.
+class WakeWordPush {
+  final String kind;
+  final String json;
+
+  const WakeWordPush({required this.kind, required this.json});
+
+  @override
+  int get hashCode => kind.hashCode ^ json.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WakeWordPush &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          json == other.json;
 }
 
 /// Config for the persistent weather channel. Mirrors [`NotifyConfig`]; the

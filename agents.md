@@ -56,6 +56,12 @@ identifies who is speaking on **every** turn's voiced PCM — not the wake word 
 scopes memory/prompt per person; opt-in via `speaker.enabled`+`speaker.model_path`, with
 a device **People** screen whose guided "Add a voice" flow (existing household member or new person) actively enrolls + verifies a
 voice via an `enroll` display context on the ordinary turn — no second audio path), and
+[`WakeWordTrainingPlan.md`](./plans/WakeWordTrainingPlan.md) (custom wake words: the
+display's "Create your own wake word" wizard records guided takes, near-misses, speech
+and room noise through the existing capture tap; the Core's `wakeword::Studio` trains an
+openWakeWord classifier head in pure Rust with studio-Piper voices, exports a
+tract-loadable ONNX, and pushes the household's choice to every display over the
+`role="wakeword"` channel; frames `anamanti-wakeword*`), and
 [`RadioPlan.md`](./plans/RadioPlan.md) (internet radio: a curated station list on the
 Core's Music & Devices page with Radio Browser logo lookup, played by the existing mpv →
 snapserver `Web` stream on the same speakers as Spotify, the `radio_control` tool, and a
@@ -123,7 +129,13 @@ is Flutter (UI) + Rust (audio, wake word, networking) bridged by
   copies run from their git branch/worktree, where `instance_id` is left unset so it
   defaults to the branch code; give each a distinct `bind_addr` + `config_addr` (and
   `service_name`) in its own `anamanti.json` to run alongside production.
-- **Wake word:** openWakeWord `.onnx` via `tract-onnx`. No custom training in v1.
+- **Wake word:** openWakeWord `.onnx` via `tract-onnx`, with **upstream openWakeWord
+  feature framing** (480-sample mel context, newest-76-frame windows; fixed
+  2026-11-29). Custom training is allowed as of 2026-11-29 (owner decision): a household
+  creates its own wake word on a display, and the Core trains the classifier head in
+  pure Rust with **Piper-only** synthetic voices (never ElevenLabs: its terms forbid
+  training on its output). The opt-in ACAV download is non-commercial. See
+  [`WakeWordTrainingPlan.md`](./plans/WakeWordTrainingPlan.md).
 - **LLM:** pluggable behind a trait (local Ollama/llama.cpp **or** cloud API).
 - **TTS:** Piper via Wyoming.
 - **Playback:** Rust (`cpal`/`oboe`), symmetric with capture.
@@ -709,12 +721,20 @@ so this environment can live anywhere and is **not in git**:
 | 10200 | `wyoming-piper` TTS (English) | `en_US-lessac-medium`                 |
 | 10201 | `wyoming-piper` TTS (pt-BR)   | `pt_BR-faber-medium`                  |
 | 10202 | `wyoming-piper` TTS (fr-CA)   | `fr_FR-siwis-medium` (no fr_CA voice) |
+| 10210 | `wyoming-piper` **studio** (wake-word training) | `en_US-libritts_r-medium` (~900 speakers) |
 | 10300 | `wyoming-faster-whisper` STT  | `base-int8` (`--language en`)         |
 
 They live in **`/Volumes/External/Anamanti Core/services/`** (a Python 3.12 venv +
 `models/`, which auto-download on first start), with a launcher at
 `services/start.sh` (`./start.sh` starts any server not already up;
-`./start.sh restart` recycles the ports). The Core connects per turn, so restarting
+`./start.sh restart` recycles the ports). The **studio** Piper on 10210 only serves
+custom wake-word training (`wakeword.tts_addr`). It is a separate instance because
+wyoming-piper holds one voice behind one lock, and per-clip speaker switching would
+stall live replies. Without it, training falls back to the reply voice alone
+(low variety, flagged in the model). Add it to `start.sh` beside the others:
+`launch piper-studio 10210 "$PY" -m wyoming_piper --uri tcp://127.0.0.1:10210 --voice
+en_US-libritts_r-medium --data-dir "$PIPER" --download-dir "$PIPER"` (~75 MB voice,
+downloaded on first start). The Core connects per turn, so restarting
 these servers needs **no** Core restart. (For multilingual STT input, use a `small`
 `--multilingual` whisper and drop `--language en`; see `plans/BilingualPlan.md`.)
 

@@ -105,6 +105,7 @@ class AppSettings {
     this.updateBaseUrl = kDefaultUpdateBaseUrl,
     this.fontScale = 1.0,
     this.advancedMode = true,
+    this.followHouseholdWakeWord = true,
   });
 
   /// Stable selection key (`instance_id` TXT) of the orchestrator this display is
@@ -324,6 +325,11 @@ class AppSettings {
   /// on (plans/SettingsReorgPlan.md decision #8).
   final bool advancedMode;
 
+  /// Whether this display switches to the household's custom wake word whenever the
+  /// Core announces one (Settings → Wake word). Picking a wake word by hand on this
+  /// display turns it off.
+  final bool followHouseholdWakeWord;
+
   /// True when both Drive client credentials are present — the device can mint Drive
   /// access tokens. Runtime replacement for the old build-time `kGoogleDriveConfigured`.
   bool get driveConfigured =>
@@ -374,6 +380,7 @@ class AppSettings {
     String? updateBaseUrl,
     double? fontScale,
     bool? advancedMode,
+    bool? followHouseholdWakeWord,
   }) {
     return AppSettings(
       orchestratorKey: orchestratorKey ?? this.orchestratorKey,
@@ -420,6 +427,8 @@ class AppSettings {
       updateBaseUrl: updateBaseUrl ?? this.updateBaseUrl,
       fontScale: fontScale ?? this.fontScale,
       advancedMode: advancedMode ?? this.advancedMode,
+      followHouseholdWakeWord:
+          followHouseholdWakeWord ?? this.followHouseholdWakeWord,
     );
   }
 
@@ -468,6 +477,7 @@ class AppSettings {
     'updateBaseUrl': updateBaseUrl,
     'fontScale': fontScale,
     'advancedMode': advancedMode,
+    'followHouseholdWakeWord': followHouseholdWakeWord,
   };
 
   /// Parse from persisted JSON, tolerating missing/invalid keys by falling back to
@@ -639,6 +649,9 @@ class AppSettings {
       advancedMode: json['advancedMode'] is bool
           ? json['advancedMode'] as bool
           : defaults.advancedMode,
+      followHouseholdWakeWord: json['followHouseholdWakeWord'] is bool
+          ? json['followHouseholdWakeWord'] as bool
+          : defaults.followHouseholdWakeWord,
     );
   }
 
@@ -689,7 +702,8 @@ class AppSettings {
       autoUpdateEnabled == other.autoUpdateEnabled &&
       updateBaseUrl == other.updateBaseUrl &&
       fontScale == other.fontScale &&
-      advancedMode == other.advancedMode;
+      advancedMode == other.advancedMode &&
+      followHouseholdWakeWord == other.followHouseholdWakeWord;
 
   @override
   int get hashCode => Object.hash(
@@ -742,6 +756,7 @@ class AppSettings {
       updateBaseUrl,
       fontScale,
       advancedMode,
+      followHouseholdWakeWord,
     ),
   );
 }

@@ -125,7 +125,7 @@ void main() {
     await h.pump(tester);
 
     await open(tester, 'listening');
-    await pickDropdown(tester, 'settings-wakeword', 'alexa');
+    await pickDropdown(tester, 'settings-wakeword', 'Alexa');
     await settle(tester);
 
     expect(h.applied, hasLength(1));
@@ -610,7 +610,7 @@ void main() {
     // pumpAndSettle would never settle.
     await tester.tap(find.byKey(const Key('settings-wakeword')));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.text('ok nabu').last);
+    await tester.tap(find.text('Ok Nabu').last);
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Saving…'), findsOneWidget);
     expect(h.applied, isEmpty);
@@ -1084,7 +1084,7 @@ void main() {
       };
 
       await open(tester, 'listening');
-      await pickDropdown(tester, 'settings-wakeword', 'alexa');
+      await pickDropdown(tester, 'settings-wakeword', 'Alexa');
       await settle(tester);
       expect(find.textContaining('engine failed to start'), findsOneWidget);
 

@@ -417,6 +417,16 @@ forget the one-sample clusters. Code options, highest impact first:
 
 ## 6. Nice-to-haves / follow-ups
 
+- [ ] Custom wake words (`WakeWordTrainingPlan.md`) are built. Remaining:
+      - [ ] Add the studio Piper (:10210) to the production `services/start.sh`.
+      - [ ] Record "Okay Brutus" with the household on the kitchen Echo Show through the
+            wizard, and field-test it.
+      - [ ] Tune the negative weight and threshold floor on real recordings (stand-in
+            voices left the near-miss model over-cautious).
+      - [ ] Harvest real false wakes (a wake followed by an empty turn) as negatives.
+      - [ ] Licensing: the shipped `hey_jarvis` is CC BY-NC-SA, like the opt-in ACAV data.
+      - [ ] Ship the upstream feature-framing fix in a release even before any custom
+            word: it lifts stock `hey_jarvis` scores sharply.
 - [ ] Bundle additional wake-word classifiers (only `hey_jarvis` ships today; others
       in the settings list need their `<name>.onnx` dropped into the model dir).
 - [ ] Show wake-word availability in settings (grey out names whose `.onnx` is

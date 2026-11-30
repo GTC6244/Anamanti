@@ -1647,6 +1647,8 @@ const ROUTE_INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
     ("GET", "/config?_=1", "", "200 OK", JSON),
     ("GET", "/models", "", "200 OK", JSON),
     ("GET", "/voices", "", "200 OK", JSON),
+    ("GET", "/voice/wakeword.json", "", "200 OK", JSON),
+    ("POST", "/voice/wakeword/action", "{}", "200 OK", JSON),
     ("GET", "/household/status.json", "", "200 OK", JSON),
     ("GET", "/personality/status.json", "", "200 OK", JSON),
     ("GET", "/pronunciations/status.json", "", "200 OK", JSON),

@@ -107,6 +107,18 @@ predictable memory use and no GC pauses under the 1 GB limit.
   and `MainActivity`. Numbers only. A dedicated writer thread owns two rotating files,
   and callers only `try_send`, so it can never stall the loop. See
   `wakeword-tuning-guide.md` for reading it.
+- **Training-sample recorder** (`engine/sample_recorder.rs`): while the custom
+  wake-word wizard records a take, near-misses, speech or room noise, the engine loop
+  also hands the resampled 16 kHz block (the one the detector scores) to a writer thread
+  that streams it to a WAV. Same `try_send` design as the trace, capped at 15 min.
+  `analyze` checks a take (speech present, loud enough, not clipped, not touching
+  either end). While recording, or in the wizard's **test mode**, a detection starts no
+  turn. See `WakeWordTrainingPlan.md`.
+- **Custom wake words** (`api/wakeword.rs`, `wyoming/wakeword_channel.rs`): the
+  wizard's calls to the Core's studio (`anamanti-wakeword` control requests, uploads in
+  ≤1 MiB pieces, a sha256- and feature-hash-checked model download into the model
+  folder) and the persistent `role="wakeword"` channel (`WAKEWORD_ACTIVE` /
+  `WAKEWORD_PROGRESS`).
 
 ### 2.2 Flutter UI (Echo Show)
 
@@ -1008,6 +1020,8 @@ design + release runbook: [`UpdaterPlan.md`](./UpdaterPlan.md).
 | Device-selectable Anamanti Core (TXT `instance_id`, strict offline) | Multi-Mac homes (prod + test instances); pin by stable key so a display never silently switches Macs and survives IP changes; `role=core` filtering also excludes raw STT/TTS servers |
 | Multiple displays share one Anamanti Core | Per-connection reply routing already isolates devices; one shared household memory/settings pool (speaker ID scopes per person) |
 | openWakeWord via tract-onnx | Pre-trained models, minimal deps, offline |
+| Custom wake words trained in the Core, in Rust (2026-11-29) | Households need a word that works in their room without technical help. Only openWakeWord's ~50k-parameter head is trained, on the frozen shared feature models, so the runtime is unchanged (one more classifier `.onnx` the display's tract loads). Piper-only voices (ElevenLabs forbids training on its output); household near-miss recordings are the key negatives; the optional ACAV data is non-commercial (`WakeWordTrainingPlan.md`) |
+| Upstream openWakeWord feature framing on the display (2026-11-29) | The pretrained classifiers expect 8 mel frames per 80 ms chunk (480-sample context) and windows ending at the newest frame; the old 5-frame framing cut stock `hey_jarvis` from 0.999 to 0.70 mean on synthetic takes. The Core's training features use the same framing, pinned by a shared fixture |
 | Pluggable LLM behind a trait | Swap local/cloud without touching the pipeline |
 | Optional System-1 fast-decision stage (pluggable, before recall+LLM) | Resolves common intents in one non-autoregressive forward pass, skipping the blocking embedding recall and the rig+tools full-completion; defers hard turns to System-2. Same trait pattern as the LLM; shared `/v1/systemone` contract serves local `laya-serve` (default) or Jev/OpenRouter (fallback); default off. See [`system1-fast-decisions.md`](./system1-fast-decisions.md) |
 | Rust-side playback | One audio layer, symmetric with capture |

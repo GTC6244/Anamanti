@@ -114,6 +114,16 @@
       <table class="kv"><tbody id="listenRows"><tr><td><div class="skeleton" style="width:70%"></div></td></tr></tbody></table>
     </section>
   </div>
+
+  <!-- Custom wake words -->
+  <section class="card span-12" id="wakeword">
+    <div class="card-head">
+      <h2><i data-icon="mic"></i>Custom wake words</h2>
+      <div class="tools" id="wwChips"><i data-loc="local" data-text="Trained on this Mac"></i></div>
+    </div>
+    <p class="desc">Households record their own wake word on a display (Settings &rarr; Wake word &rarr; Create your own). The Mac trains it with Piper voices and your recordings, then every display that follows the household switches to it. Nothing leaves this Mac.</p>
+    <div id="wwBody"><div class="skeleton" style="width:60%"></div></div>
+  </section>
 </div>
 
 <script>
@@ -367,4 +377,83 @@ const bar = ui.savebar([
 let V_LOADED = false;
 
 bar.quiet(load).then(() => { V_LOADED = true; ui.reveal(); loadHealth(); }).catch(e => ui.toast(false, 'Could not load: ' + e));
+
+// ---------------------------------------------------------------- Custom wake words
+const WW_STATE = { collecting: 'Recording', queued: 'Waiting', synthesizing: 'Training', featurizing: 'Training',
+  training: 'Training', evaluating: 'Training', exporting: 'Training', ready: 'Ready', failed: 'Failed', cancelled: 'Stopped' };
+function wwPct(v){ return v == null ? '–' : Math.round(v * 100) + '%'; }
+function renderWakeWords(w){
+  if (!w.enabled) { $('wwBody').innerHTML = '<p class="desc">Turned off in <code>anamanti.json</code> (<code>wakeword.enabled</code>).</p>'; return; }
+  const active = w.active && w.active.id;
+  const voice = w.studio_voice ? 'Training voices from <code>' + esc(w.studio_voice.voice) + '</code> at <code>' + esc(w.studio_voice.addr) + '</code>.' : '';
+  const rows = (w.projects || []).map(p => {
+    const busy = ['queued','synthesizing','featurizing','training','evaluating','exporting'].includes(p.state);
+    const takes = Object.values((p.counts || {}).takes || {}).reduce((a, b) => a + b, 0);
+    const people = Object.keys((p.counts || {}).takes || {}).length;
+    const m = p.metrics;
+    const fa = m ? Math.max(0, ...(m.fa_per_hour || []).map(x => x[1])) : null;
+    const state = busy
+      ? '<div>' + esc(p.stage || WW_STATE[p.state]) + '</div><div style="height:6px;background:var(--surface-variant);border-radius:3px;margin-top:4px"><div style="height:6px;width:' + Math.round((p.progress || 0) * 100) + '%;background:var(--accent);border-radius:3px"></div></div>'
+      : (p.state === 'failed' ? ui.status('err', 'failed') + ' <span class="hint">' + esc(p.error || '') + '</span>' : ui.status(p.state === 'ready' ? 'ok' : 'off', WW_STATE[p.state] || p.state));
+    const quality = m ? ui.status(m.quality === 'good' ? 'ok' : m.quality === 'ok' ? 'warn' : 'err', m.quality) : '';
+    const btn = (label, action, cls) => '<button class="sm ' + (cls || '') + '" data-ww="' + action + '" data-id="' + escAttr(p.id) + '">' + label + '</button>';
+    const actions = [
+      busy ? btn('Stop', 'cancel') : btn(p.model_version ? 'Retrain' : 'Train', 'train'),
+      p.model_version && p.id !== active ? btn('Use on all displays', 'activate', 'primary') : '',
+      btn('Delete', 'delete', 'ghost'),
+    ].join(' ');
+    return '<tr><td><b>' + esc(p.phrase) + '</b>' + (p.id === active ? ' ' + ui.status('ok', 'in use') : '') +
+      '<div class="hint">' + takes + ' takes from ' + people + (people === 1 ? ' person' : ' people') + '</div></td>' +
+      '<td>' + state + '</td>' +
+      '<td>' + (m ? 'misses ' + wwPct(m.n_real_val ? m.frr_real : m.frr_synth) + '<div class="hint">' + (fa != null ? fa.toFixed(1) + ' false wakes/hour' : '') + '</div>' : '–') + '</td>' +
+      '<td>' + (m ? m.threshold.toFixed(2) : '–') + ' ' + quality + '</td>' +
+      '<td style="text-align:right;white-space:nowrap">' + actions + '</td></tr>';
+  }).join('');
+  $('wwBody').innerHTML =
+    (rows ? '<table class="kv"><thead><tr><th>Wake word</th><th>Status</th><th>Accuracy</th><th>Threshold</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+          : '<p class="desc">No custom wake words yet.</p>') +
+    '<div class="btn-row" style="margin-top:.75rem">' +
+      (active ? '<button class="sm" data-ww="builtin">Go back to the built-in wake word</button>' : '<span class="hint">Displays use the built-in wake word.</span>') +
+      '<span class="hint">' + (w.displays || 0) + ' display(s) listening for changes. ' + voice + '</span></div>' +
+    wwExtra(w.extra_data || {});
+}
+function wwGb(b){ return (b / 1e9).toFixed(1) + ' GB'; }
+// The optional download (openWakeWord's precomputed negatives): fewer false wakes,
+// but licensed non-commercial, so it needs an explicit yes.
+function wwExtra(x){
+  let state;
+  if (x.ready) state = ui.status('ok', 'downloaded') + ' <span class="hint">' + wwGb(x.bytes_on_disk) + ' on this Mac; used by every training run.</span> <button class="sm ghost" data-ww="extra_delete">Delete it</button>';
+  else if (x.running) state = '<div style="height:6px;background:var(--surface-variant);border-radius:3px;margin:.35rem 0"><div style="height:6px;width:' + Math.round((x.progress || 0) * 100) + '%;background:var(--accent);border-radius:3px"></div></div><span class="hint">Downloading… ' + Math.round((x.progress || 0) * 100) + '%</span> <button class="sm" data-ww="extra_cancel">Pause</button>';
+  else state = (x.error ? ui.status('err', 'stopped') + ' <span class="hint">' + esc(x.error) + '</span> ' : '') +
+    (x.accepted ? '' : '<label class="hint"><input type="checkbox" id="wwAccept"> I understand this data is licensed ' + esc(x.license || '') + '.</label> ') +
+    '<button class="sm" data-ww="extra_download">' + (x.bytes_on_disk ? 'Resume download' : 'Download (' + wwGb(x.total_bytes || 0) + ')') + '</button>';
+  return '<div style="margin-top:1rem;border-top:1px solid var(--border);padding-top:.75rem">' +
+    '<div><b>Extra training data</b> <span class="hint">optional</span></div>' +
+    '<p class="desc">About 2,000 hours of everyday audio, already processed, from the openWakeWord project. Training with it makes a wake word much less likely to go off by itself (TV, music, conversation). It is licensed <b>' + esc(x.license || '') + '</b>: fine for a household, not for a product you sell. Models trained with it are marked.</p>' +
+    state + '</div>';
+}
+async function loadWakeWords(){
+  try { renderWakeWords(await getJSON('/voice/wakeword.json')); } catch (e) { $('wwBody').textContent = 'Could not load: ' + e; }
+}
+$('wwBody').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button[data-ww]');
+  if (!b) return;
+  const action = b.dataset.ww;
+  // Destructive actions take a second click (the panel never uses modal dialogs).
+  if ((action === 'delete' || action === 'extra_delete') && !b.classList.contains('confirming')) {
+    b.dataset.label = b.innerHTML;
+    b.innerHTML = action === 'delete' ? 'Delete it and its recordings?' : 'Delete the downloaded data?';
+    b.classList.add('confirming');
+    setTimeout(() => { if (b.isConnected) { b.innerHTML = b.dataset.label; b.classList.remove('confirming'); } }, 3500);
+    return;
+  }
+  const accepted = !!($('wwAccept') && $('wwAccept').checked);
+  if (action === 'extra_download' && $('wwAccept') && !accepted) { ui.toast(false, 'Tick the licence box first.'); return; }
+  try {
+    const r = await ui.req(postJSON('/voice/wakeword/action', { action, id: b.dataset.id || '', accepted }));
+    renderWakeWords(r);
+  } catch (e) { ui.toast(false, String(e.message || e)); }
+});
+loadWakeWords();
+setInterval(() => { if (!document.hidden && !document.querySelector('#wwBody .confirming')) loadWakeWords(); }, 3000);
 </script>

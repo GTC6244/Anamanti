@@ -9,6 +9,7 @@
 import 'api/engine.dart';
 import 'api/settings.dart';
 import 'api/updater.dart';
+import 'api/wakeword.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'frb_generated.dart';
@@ -44,6 +45,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<WakeWordPush> dco_decode_StreamSink_wake_word_push_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<WeatherPush> dco_decode_StreamSink_weather_push_Sse(
     dynamic raw,
   );
@@ -71,6 +77,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  WakeWordChannelConfig dco_decode_box_autoadd_wake_word_channel_config(
+    dynamic raw,
+  );
 
   @protected
   WakeWordConfig dco_decode_box_autoadd_wake_word_config(dynamic raw);
@@ -181,6 +192,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OrchestratorSettings dco_decode_orchestrator_settings(dynamic raw);
 
   @protected
+  SampleRecording dco_decode_sample_recording(dynamic raw);
+
+  @protected
   SettingsUpdate dco_decode_settings_update(dynamic raw);
 
   @protected
@@ -188,6 +202,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SpeakerInfo dco_decode_speaker_info(dynamic raw);
+
+  @protected
+  TakeCheck dco_decode_take_check(dynamic raw);
 
   @protected
   TurnInfo dco_decode_turn_info(dynamic raw);
@@ -214,6 +231,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VoiceInfo dco_decode_voice_info(dynamic raw);
 
   @protected
+  WakeWordChannelConfig dco_decode_wake_word_channel_config(dynamic raw);
+
+  @protected
   WakeWordConfig dco_decode_wake_word_config(dynamic raw);
 
   @protected
@@ -221,6 +241,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WakeWordEventKind dco_decode_wake_word_event_kind(dynamic raw);
+
+  @protected
+  WakeWordPush dco_decode_wake_word_push(dynamic raw);
 
   @protected
   WeatherConfig dco_decode_weather_config(dynamic raw);
@@ -248,6 +271,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RustStreamSink<WakeWordEvent> sse_decode_StreamSink_wake_word_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<WakeWordPush> sse_decode_StreamSink_wake_word_push_Sse(
     SseDeserializer deserializer,
   );
 
@@ -283,6 +311,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  WakeWordChannelConfig sse_decode_box_autoadd_wake_word_channel_config(
+    SseDeserializer deserializer,
+  );
 
   @protected
   WakeWordConfig sse_decode_box_autoadd_wake_word_config(
@@ -405,6 +438,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SampleRecording sse_decode_sample_recording(SseDeserializer deserializer);
+
+  @protected
   SettingsUpdate sse_decode_settings_update(SseDeserializer deserializer);
 
   @protected
@@ -412,6 +448,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SpeakerInfo sse_decode_speaker_info(SseDeserializer deserializer);
+
+  @protected
+  TakeCheck sse_decode_take_check(SseDeserializer deserializer);
 
   @protected
   TurnInfo sse_decode_turn_info(SseDeserializer deserializer);
@@ -438,6 +477,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VoiceInfo sse_decode_voice_info(SseDeserializer deserializer);
 
   @protected
+  WakeWordChannelConfig sse_decode_wake_word_channel_config(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   WakeWordConfig sse_decode_wake_word_config(SseDeserializer deserializer);
 
   @protected
@@ -447,6 +491,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WakeWordEventKind sse_decode_wake_word_event_kind(
     SseDeserializer deserializer,
   );
+
+  @protected
+  WakeWordPush sse_decode_wake_word_push(SseDeserializer deserializer);
 
   @protected
   WeatherConfig sse_decode_weather_config(SseDeserializer deserializer);
@@ -481,6 +528,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_wake_word_event_Sse(
     RustStreamSink<WakeWordEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_wake_word_push_Sse(
+    RustStreamSink<WakeWordPush> self,
     SseSerializer serializer,
   );
 
@@ -525,6 +578,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_wake_word_channel_config(
+    WakeWordChannelConfig self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_wake_word_config(
@@ -686,6 +745,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_sample_recording(
+    SampleRecording self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_settings_update(
     SettingsUpdate self,
     SseSerializer serializer,
@@ -699,6 +764,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_speaker_info(SpeakerInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_take_check(TakeCheck self, SseSerializer serializer);
 
   @protected
   void sse_encode_turn_info(TurnInfo self, SseSerializer serializer);
@@ -728,6 +796,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_voice_info(VoiceInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_wake_word_channel_config(
+    WakeWordChannelConfig self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_wake_word_config(
     WakeWordConfig self,
     SseSerializer serializer,
@@ -741,6 +815,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     WakeWordEventKind self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_wake_word_push(WakeWordPush self, SseSerializer serializer);
 
   @protected
   void sse_encode_weather_config(WeatherConfig self, SseSerializer serializer);

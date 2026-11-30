@@ -197,6 +197,10 @@ smoothing, and a live **Audio diagnostics** screen (mic level + wake-word score)
 you can tune a kitchen versus a front hall in seconds. It also keeps about a day of
 wake-word scores on device (numbers only, no audio) so a missed wake word can be
 diagnosed afterwards — see [`plans/wakeword-tuning-guide.md`](plans/wakeword-tuning-guide.md).
+A household can also **create its own wake word** on the display (Settings → Wake
+word → Custom wake words): each person says it when prompted, the Mac trains it in
+about ten minutes with no extra software, and every display switches over — see
+[`plans/WakeWordTrainingPlan.md`](plans/WakeWordTrainingPlan.md).
 The display never decides when you've stopped talking; the Mac does, with a neural
 VAD, so the memory-tight device isn't asked to do the hard part.
 
@@ -245,7 +249,7 @@ Echo Show 8 (LineageOS)                     Mac (Apple Silicon)
 | --- | --- |
 | Core | Rust · `tokio` · `rig` agent framework |
 | Display | Flutter + Rust via `flutter_rust_bridge` v2 |
-| Wake word | openWakeWord ("Hey Jarvis") on `tract-onnx`, on device |
+| Wake word | openWakeWord on `tract-onnx`, on device: "Hey Jarvis" or the household's own wake word, trained on the Mac from guided recordings |
 | On-Mac inference | onnxruntime · whisper.cpp (Metal) · candle |
 | Memory | HelixDB (embedded graph + vector) · SQLite + FTS5 |
 | Transport | Wyoming over TCP · mDNS discovery |

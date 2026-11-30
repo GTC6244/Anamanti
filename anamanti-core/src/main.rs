@@ -428,6 +428,22 @@ async fn run() -> Result<()> {
     // config page (whose "Notify" tab can push a test notification).
     let notify = Arc::new(NotificationService::new());
 
+    // Custom wake words: training runs on a background worker; an interrupted job
+    // resumes here. A studio that can't open its folder just leaves the feature off.
+    let wakeword = config.wakeword_studio_config().and_then(|cfg| {
+        let dir = cfg.data_dir.clone();
+        match anamanti_core::wakeword::Studio::start(cfg, Some(notify.clone())) {
+            Ok(studio) => {
+                log::info!("wake-word studio: {}", dir.display());
+                Some(studio)
+            }
+            Err(e) => {
+                log::warn!("wake-word studio unavailable: {e:#}");
+                None
+            }
+        }
+    });
+
     // Ambient weather push: the registry of persistent weather channels the device
     // dials, plus a periodic task that fetches current conditions for the household
     // location and fans them out so the icon + temperature beside the idle clock stay
@@ -484,6 +500,7 @@ async fn run() -> Result<()> {
         AppServices::new(pipeline, connector, catalog)
             .with_voices_dir(config.tts_voices_dir.clone())
             .with_notify(notify)
+            .with_wakeword(wakeword)
             .with_weather(weather_svc)
             .with_now_playing(music_svc)
             .with_graphrag(graphrag)

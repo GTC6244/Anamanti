@@ -351,6 +351,28 @@ pub mod types {
     /// orchestrator → device: the result of a [`MUSIC_CONTROL`] command (data: `ok`
     /// bool + a short `message`).
     pub const MUSIC_RESULT: &str = "anamanti-music-result";
+
+    /// device → orchestrator: a custom wake-word request (data: `action` plus that
+    /// action's fields; an `upload` carries 16 kHz i16 PCM as the payload). Actions:
+    /// `check_phrase`, `preview`, `create`, `upload`, `delete_take`, `train`, `cancel`,
+    /// `status`, `list_models`, `get_model`, `activate`, `delete`. Answered with
+    /// [`WAKEWORD_RESULT`]. See `plans/WakeWordTrainingPlan.md`.
+    pub const WAKEWORD: &str = "anamanti-wakeword";
+
+    /// orchestrator → device: the result of a [`WAKEWORD`] request (data: `ok`,
+    /// `message`, `action`, and the action's fields; `preview` and `get_model` carry
+    /// PCM / the ONNX model as the payload).
+    pub const WAKEWORD_RESULT: &str = "anamanti-wakeword-result";
+
+    /// orchestrator → device, on the persistent `role="wakeword"` channel: the
+    /// household's wake word (data: `id` — null for the built-in one — `phrase`,
+    /// `version`, `sha256`, `threshold`, `active_threshold`, `bytes`). Sent on connect
+    /// and whenever it changes; a following display downloads and switches to it.
+    pub const WAKEWORD_ACTIVE: &str = "anamanti-wakeword-active";
+
+    /// orchestrator → device, on the `role="wakeword"` channel: training progress
+    /// (data: `project_id`, `state`, `stage`, `progress` 0–1, `message`).
+    pub const WAKEWORD_PROGRESS: &str = "anamanti-wakeword-progress";
 }
 
 // ---------------------------------------------------------------------------
@@ -654,10 +676,30 @@ impl WyomingEvent {
     /// A `synthesize` request for the Piper TTS server. `voice` pins a named voice
     /// when the config asks for one; otherwise the server default is used.
     pub fn synthesize(text: impl Into<String>, voice: Option<&str>) -> Self {
+        Self::synthesize_with(text, voice, None)
+    }
+
+    /// A `synthesize` request that also picks a `speaker` of a multi-speaker voice
+    /// (by name or numeric id, as wyoming-piper accepts). Used to synthesize wake-word
+    /// training clips in many voices.
+    pub fn synthesize_with(
+        text: impl Into<String>,
+        voice: Option<&str>,
+        speaker: Option<&str>,
+    ) -> Self {
         let mut data = Map::new();
         data.insert("text".into(), Value::String(text.into()));
-        if let Some(v) = voice {
-            data.insert("voice".into(), json!({ "name": v }));
+        match (voice, speaker) {
+            (Some(v), Some(s)) => {
+                data.insert("voice".into(), json!({ "name": v, "speaker": s }));
+            }
+            (Some(v), None) => {
+                data.insert("voice".into(), json!({ "name": v }));
+            }
+            (None, Some(s)) => {
+                data.insert("voice".into(), json!({ "speaker": s }));
+            }
+            (None, None) => {}
         }
         Self::with_data(types::SYNTHESIZE, Value::Object(data))
     }
@@ -797,6 +839,17 @@ impl WyomingEvent {
         name: impl Into<String>,
     ) -> Self {
         Self::hello_with_role("music", device_id, instance_id, name)
+    }
+
+    /// An `anamanti-hello` frame opening the persistent **wakeword** channel (device →
+    /// orchestrator): `role = "wakeword"`, so the orchestrator sends the household's
+    /// custom wake word ([`types::WAKEWORD_ACTIVE`]) and training progress.
+    pub fn hello_wakeword(
+        device_id: impl Into<String>,
+        instance_id: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        Self::hello_with_role("wakeword", device_id, instance_id, name)
     }
 
     fn hello_with_role(
@@ -1257,6 +1310,52 @@ impl WyomingEvent {
             types::MUSIC_RESULT,
             json!({ "ok": ok, "message": message.into() }),
         )
+    }
+
+    // ---- custom wake words ----
+
+    /// An `anamanti-wakeword` request (device → orchestrator): `action` plus its
+    /// fields, and an optional binary payload (an uploaded take's PCM).
+    pub fn wakeword_request(action: &str, mut fields: Value, payload: Option<Vec<u8>>) -> Self {
+        if !fields.is_object() {
+            fields = json!({});
+        }
+        fields["action"] = Value::String(action.into());
+        Self {
+            event_type: types::WAKEWORD.into(),
+            data: fields,
+            payload,
+        }
+    }
+
+    /// The `action` of an `anamanti-wakeword` request; `None` for another frame.
+    pub fn wakeword_action(&self) -> Option<&str> {
+        if self.event_type != types::WAKEWORD {
+            return None;
+        }
+        self.data.get("action").and_then(Value::as_str)
+    }
+
+    /// An `anamanti-wakeword-result` (orchestrator → device): `ok`, `message`, the
+    /// request's `action`, the action's own fields, and an optional payload.
+    pub fn wakeword_result(
+        action: &str,
+        ok: bool,
+        message: impl Into<String>,
+        mut fields: Value,
+        payload: Option<Vec<u8>>,
+    ) -> Self {
+        if !fields.is_object() {
+            fields = json!({});
+        }
+        fields["ok"] = Value::Bool(ok);
+        fields["message"] = Value::String(message.into());
+        fields["action"] = Value::String(action.into());
+        Self {
+            event_type: types::WAKEWORD_RESULT.into(),
+            data: fields,
+            payload,
+        }
     }
 
     // ---- encoding ----

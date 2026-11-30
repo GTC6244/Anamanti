@@ -27,6 +27,7 @@ pub mod notify;
 pub mod protocol;
 pub mod push_channel;
 pub mod state;
+pub mod wakeword_channel;
 pub mod weather;
 
 pub use client::{run_turn, AudioFormat, TurnUpdate, WyomingConnection, DEFAULT_TURN_TIMEOUT};

@@ -55,6 +55,7 @@ mod routes;
 mod speakers;
 mod system;
 mod tools;
+mod wakeword;
 
 pub use system::BootInfo;
 

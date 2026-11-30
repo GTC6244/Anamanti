@@ -52,6 +52,7 @@ pub mod timer;
 pub mod util;
 pub mod vad;
 pub mod vecmath;
+pub mod wakeword;
 pub mod weather;
 pub mod webconfig;
 pub mod wyoming;

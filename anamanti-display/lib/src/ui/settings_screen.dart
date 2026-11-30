@@ -36,6 +36,8 @@ import 'package:anamanti_display/src/ui/audio_diagnostics_view.dart';
 import 'package:anamanti_display/src/ui/memory_screen.dart';
 import 'package:anamanti_display/src/ui/pair_phone_screen.dart';
 import 'package:anamanti_display/src/ui/people_screen.dart';
+import 'package:anamanti_display/src/ui/wakeword/wake_word_studio_screen.dart';
+import 'package:anamanti_display/src/wakeword/wake_word_client.dart';
 import 'package:anamanti_display/src/ui/settings/assistant_section.dart';
 import 'package:anamanti_display/src/ui/settings/device_section.dart';
 import 'package:anamanti_display/src/ui/settings/display_section.dart';
@@ -85,6 +87,8 @@ class SettingsScreen extends StatefulWidget {
     this.onLiveTune,
     this.clientForCore,
     this.onDiagnosticsActive = _nativeDiagnosticsContext,
+    this.wakeWordClient,
+    this.wakeWordProgress,
     this.initialSection = SettingsSection.assistant,
     this.localDebounce = const Duration(milliseconds: 600),
     this.remoteDebounce = const Duration(milliseconds: 500),
@@ -136,6 +140,13 @@ class SettingsScreen extends StatefulWidget {
   /// Defaults to the native `setDiagnosticsContext`, which marks voice turns as
   /// transcription-only (shown, never sent to the LLM) while the page is up.
   final void Function(bool active) onDiagnosticsActive;
+
+  /// Talks to the Core's custom wake-word studio for the given Core pin; null
+  /// hides Custom wake words (tests, or no native library).
+  final WakeWordClient Function(String orchestratorKey)? wakeWordClient;
+
+  /// Training progress pushed by the Core (the household wake-word sync).
+  final ValueListenable<Map<String, dynamic>?>? wakeWordProgress;
 
   static void _nativeDiagnosticsContext(bool active) =>
       setDiagnosticsContext(active: active);
@@ -307,6 +318,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _ => ListeningWakeWordTab(
             controller: _c,
             onOpenDiagnostics: () => _go(SettingsSection.diagnostics),
+            loadCustom: widget.wakeWordClient == null
+                ? null
+                : () => widget.wakeWordClient!(_c.settings.orchestratorKey)
+                      .installed(),
+            onOpenCustom: widget.wakeWordClient == null
+                ? null
+                : _openWakeWordStudio,
           ),
         };
       case SettingsSection.diagnostics:
@@ -339,6 +357,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _ => DeviceConnectionTab(controller: _c, updates: updates),
         };
     }
+  }
+
+  /// Custom wake words: the household's trained words and the wizard.
+  void _openWakeWordStudio() {
+    final make = widget.wakeWordClient;
+    if (make == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => WakeWordStudioScreen(
+          client: make(_c.settings.orchestratorKey),
+          assistant: widget.assistant ?? _noEngine,
+          progress: widget.wakeWordProgress,
+          settings: () => _c.settings,
+          apply: (next) async => _c.updateLocal(next),
+        ),
+      ),
+    );
   }
 
   /// Audio Diagnostics: live mic + wake-word meters with live-applied tuning.

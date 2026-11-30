@@ -626,7 +626,10 @@ and `settings_controller.dart`). Layout and rationale:
     opens, with its own offline guard + Retry and a Refresh button. Never carries secret
     values — only each key's set/unset bit.
 - **Listening**
-  - **Wake word** — wake word (`settings-wakeword`), Sensitivity (idle)
+  - **Wake word** — wake word (`settings-wakeword`; built-in words plus the custom
+    words installed on this display, shown by their phrase; picking one by hand turns
+    off following the household's word), **Custom wake words** (`settings-custom-
+    wakewords`, opens `WakeWordStudioScreen`), Sensitivity (idle)
     (`settings-threshold`), Sensitivity while speaking (`settings-active-threshold`),
     Capture gain (`settings-capture-gain`) — all three sliders live-tuned; *Adv*:
     Smoothing window (`settings-smoothing`), Fire on peak (`settings-fire-on-peak`); a
@@ -755,6 +758,43 @@ and `settings_controller.dart`). Layout and rationale:
   with a refresh button and the `adb pull` path for the full files.
 
 ---
+
+## 9a. Custom wake words (plans/WakeWordTrainingPlan.md)
+
+**`WakeWordStudioScreen`** — `lib/src/ui/wakeword/wake_word_studio_screen.dart`
+- Opened from Settings → Listening → Wake word → **Custom wake words**. Shows what this
+  display listens for (`ww-current`) and a **Create your own wake word** button
+  (`ww-create-new`). The **Use the household's wake word** switch (`ww-follow`) is
+  `AppSettings.followHouseholdWakeWord`.
+- Lists the Core's wake-word projects (`ww-project-<id>`) with their state ("30 takes
+  recorded", training stage + %, Ready, failed). Each has **Use on all displays**
+  (when trained), **Continue / Test or improve** (reopens the wizard) and Delete
+  (confirmed). There is also "Go back to “Hey Jarvis” on all displays" (`ww-builtin`).
+- Progress updates live from the `wakeword` push channel.
+
+**`WakeWordWizard`** — `lib/src/ui/wakeword/wake_word_wizard.dart`
+- Full-screen, with stage dots: Name → Say it → Talk → Room → Train → Test.
+- **Name:** phrase field (`ww-phrase`), **Check it** (`ww-check`): the Core's
+  warnings or "That should work well." Then **Hear how it's said** (`ww-preview`,
+  Piper through the speaker) and **Next / Use it anyway** (`ww-create`).
+- **Say it:** "Who's going to say it?" (`ww-person`, `ww-person-go`).
+  - Then a big cue (`ww-cue`: "Get ready…" → "Say “…” now" → "Got it"), a hint line
+    for a rejected take (`ww-hint`), the live mic meter, Begin/Pause (`ww-takes-go`),
+    and "n of 30" (`ww-count`).
+  - Also **Redo the last one** (`ww-redo`) and **Next person** (`ww-next-person`, from
+    20 takes).
+  - After 30 takes: "Now some that shouldn't wake it" (`ww-near-cue`, `ww-near-go`),
+    which prompts about 10 near-misses. **Everyone's done** (`ww-takes-done`) moves on.
+- **Talk / Room:** a minute each, with the read-aloud lines rotating (`ww-line`), a
+  countdown (`ww-countdown`) and Start (`ww-record`).
+- **Train:** a progress bar and stage text (`ww-stage`), and "you can leave this
+  screen". On failure, Record more / Try again (`ww-retry`).
+- **Test:** this display switches to the candidate in test mode (a hit starts no
+  turn). It shows "Heard it! (n)" (`ww-heard`) and a score meter with the threshold
+  line, then **Use it on all displays** (`ww-use`), **Record more and retrain**
+  (`ww-record-more`) and **Keep the old wake word** (`ww-keep-old`).
+- **Done:** "Say “…” to wake me up" (`ww-finish`).
+- Errors appear in `ww-error`.
 
 ## 10. People, voice enrollment & other sub-screens
 
