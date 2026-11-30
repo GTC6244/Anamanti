@@ -90,6 +90,7 @@ class AppSettings {
     this.nightStartMinutes = kDefaultNightStartMinutes,
     this.nightEndMinutes = kDefaultNightEndMinutes,
     this.slideIntervalSecs = kDefaultSlideIntervalSecs,
+    this.fitPhotoWhole = false,
     this.photoSource = PhotoSourceKind.local,
     this.ambientRefreshToken = '',
     this.ambientDeviceId = '',
@@ -252,6 +253,16 @@ class AppSettings {
   /// [kDefaultSlideIntervalSecs]. The settings screen offers presets from 5 s to 10 min.
   final int slideIntervalSecs;
 
+  /// How each idle background photo is fitted to the screen.
+  ///  * `false` (default) — **fill**: the photo is scaled to cover the whole
+  ///    screen (`BoxFit.cover`), cropping whatever overflows. A portrait photo on
+  ///    the landscape display loses its top/bottom.
+  ///  * `true` — **fit whole photo**: the entire photo is shown (`BoxFit.contain`)
+  ///    with solid **black bars** filling the unused space (letterbox/pillarbox).
+  /// Device-local and applied live (no engine restart). Only affects remote photos
+  /// (Google Photos / Drive); the built-in gradient source always fills the screen.
+  final bool fitPhotoWhole;
+
   /// Idle photo source.
   final PhotoSourceKind photoSource;
 
@@ -348,6 +359,7 @@ class AppSettings {
     int? nightStartMinutes,
     int? nightEndMinutes,
     int? slideIntervalSecs,
+    bool? fitPhotoWhole,
     PhotoSourceKind? photoSource,
     String? ambientRefreshToken,
     String? ambientDeviceId,
@@ -393,6 +405,7 @@ class AppSettings {
       nightStartMinutes: nightStartMinutes ?? this.nightStartMinutes,
       nightEndMinutes: nightEndMinutes ?? this.nightEndMinutes,
       slideIntervalSecs: slideIntervalSecs ?? this.slideIntervalSecs,
+      fitPhotoWhole: fitPhotoWhole ?? this.fitPhotoWhole,
       photoSource: photoSource ?? this.photoSource,
       ambientRefreshToken: ambientRefreshToken ?? this.ambientRefreshToken,
       ambientDeviceId: ambientDeviceId ?? this.ambientDeviceId,
@@ -440,6 +453,7 @@ class AppSettings {
     'nightStartMinutes': nightStartMinutes,
     'nightEndMinutes': nightEndMinutes,
     'slideIntervalSecs': slideIntervalSecs,
+    'fitPhotoWhole': fitPhotoWhole,
     'photoSource': photoSource.name,
     'ambientRefreshToken': ambientRefreshToken,
     'ambientDeviceId': ambientDeviceId,
@@ -576,6 +590,9 @@ class AppSettings {
         min: kSlideIntervalMinSecs,
         max: kSlideIntervalMaxSecs,
       ),
+      fitPhotoWhole: json['fitPhotoWhole'] is bool
+          ? json['fitPhotoWhole'] as bool
+          : defaults.fitPhotoWhole,
       photoSource: PhotoSourceKind.values.firstWhere(
         (k) => k.name == json['photoSource'],
         orElse: () => defaults.photoSource,
@@ -658,6 +675,7 @@ class AppSettings {
       nightStartMinutes == other.nightStartMinutes &&
       nightEndMinutes == other.nightEndMinutes &&
       slideIntervalSecs == other.slideIntervalSecs &&
+      fitPhotoWhole == other.fitPhotoWhole &&
       photoSource == other.photoSource &&
       ambientRefreshToken == other.ambientRefreshToken &&
       ambientDeviceId == other.ambientDeviceId &&
@@ -697,6 +715,7 @@ class AppSettings {
     Object.hash(
       dimDelaySecs,
       slideIntervalSecs,
+      fitPhotoWhole,
       nightDimEnabled,
       nightDarkLux,
       coveredCameraMode,
