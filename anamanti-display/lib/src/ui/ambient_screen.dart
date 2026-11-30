@@ -53,6 +53,7 @@ class AmbientScreen extends StatelessWidget {
     this.ringAttack = 0.65,
     this.ringRelease = 0.08,
     this.ringDecay = 0.99,
+    this.fitPhotoWhole = false,
     this.cameraPlayerFactory = defaultCameraPlayer,
   });
 
@@ -67,6 +68,10 @@ class AmbientScreen extends StatelessWidget {
   final double ringAttack;
   final double ringRelease;
   final double ringDecay;
+
+  /// Whether the idle slideshow shows each photo whole with black bars rather than
+  /// cropping it to fill the screen. Mirrors `AppSettings.fitPhotoWhole`.
+  final bool fitPhotoWhole;
 
   /// Builds the live camera view's video player. Injectable so widget tests never
   /// need a platform video implementation; production uses [defaultCameraPlayer].
@@ -169,7 +174,10 @@ class AmbientScreen extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 // Idle imagery, always cycling underneath.
-                SlideshowView(controller: slideshow),
+                SlideshowView(
+                  controller: slideshow,
+                  fitPhotoWhole: fitPhotoWhole,
+                ),
 
                 // Away mode blacks out the slideshow so only the big clock remains.
                 IgnorePointer(

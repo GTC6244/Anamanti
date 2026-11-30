@@ -534,6 +534,18 @@ class _DisplayPhotosTabState extends State<DisplayPhotosTab> {
             ],
           ),
         ),
+        SettingsSwitch(
+          key: const Key('settings-fit-photo-whole'),
+          icon: Icons.fit_screen_outlined,
+          title: 'Show whole photo',
+          info:
+              'Fit each photo on screen with black bars at the sides or top and '
+              'bottom, so nothing is cut off. Off (the default) fills the screen '
+              'by zooming in and cropping the edges. Only affects Google Photos and '
+              'Drive photos.',
+          value: s.fitPhotoWhole,
+          onChanged: (v) => _c.updateLocal(s.copyWith(fitPhotoWhole: v)),
+        ),
       ],
       right: [
         if (source == PhotoSourceKind.ambient) ..._ambientControls(s),
