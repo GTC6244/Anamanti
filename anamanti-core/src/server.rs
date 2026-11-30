@@ -297,6 +297,9 @@ enum PushChannel<'a> {
     Notify(&'a NotificationService),
     Weather(&'a WeatherService),
     Music(&'a NowPlayingService),
+    /// The household's custom wake word + training progress; `None` when the studio
+    /// is off (the channel then stays open but quiet).
+    WakeWord(Option<&'a crate::wakeword::Studio>),
 }
 
 impl<'a> PushChannel<'a> {
@@ -304,6 +307,7 @@ impl<'a> PushChannel<'a> {
         match role {
             "weather" => PushChannel::Weather(&services.weather),
             "music" => PushChannel::Music(&services.now_playing),
+            "wakeword" => PushChannel::WakeWord(services.wakeword.as_deref()),
             _ => PushChannel::Notify(&services.notify),
         }
     }
@@ -313,6 +317,7 @@ impl<'a> PushChannel<'a> {
             PushChannel::Notify(_) => "notify",
             PushChannel::Weather(_) => "weather",
             PushChannel::Music(_) => "music",
+            PushChannel::WakeWord(_) => "wakeword",
         }
     }
 
@@ -331,6 +336,8 @@ impl<'a> PushChannel<'a> {
             PushChannel::Notify(svc) => svc.register(device_id, name),
             PushChannel::Weather(svc) => svc.register(),
             PushChannel::Music(svc) => svc.register(device_id, name),
+            PushChannel::WakeWord(Some(studio)) => studio.register(),
+            PushChannel::WakeWord(None) => idle_channels().register((), None),
         }
     }
 
@@ -339,8 +346,18 @@ impl<'a> PushChannel<'a> {
             PushChannel::Notify(svc) => svc.deregister(conn_id),
             PushChannel::Weather(svc) => svc.deregister(conn_id),
             PushChannel::Music(svc) => svc.deregister(conn_id),
+            PushChannel::WakeWord(Some(studio)) => studio.deregister(conn_id),
+            PushChannel::WakeWord(None) => idle_channels().deregister(conn_id),
         }
     }
+}
+
+/// Where wake-word channels park when the studio is off: registered so the
+/// connection's pump idles normally, and never sent anything.
+fn idle_channels() -> &'static crate::notify::ChannelRegistry<()> {
+    static IDLE: std::sync::OnceLock<crate::notify::ChannelRegistry<()>> =
+        std::sync::OnceLock::new();
+    IDLE.get_or_init(Default::default)
 }
 
 fn peer_str(peer: Option<&std::net::SocketAddr>) -> String {

@@ -59,6 +59,7 @@ pub fn is_control_request(event_type: &str) -> bool {
             | types::MUSIC_CONTROL
             | types::GET_FUNCTIONS
             | types::PAIR_PHONE
+            | types::WAKEWORD
     )
 }
 
@@ -89,6 +90,18 @@ pub async fn handle_control(
             None => None,
         };
         functions_response(settings, embed.as_ref())
+    } else if request.event_type == types::WAKEWORD {
+        // Custom wake words: the studio owns its store and training worker.
+        match &services.wakeword {
+            Some(studio) => studio.handle(request).await,
+            None => WyomingEvent::wakeword_result(
+                request.wakeword_action().unwrap_or(""),
+                false,
+                "Custom wake words are turned off on this Anamanti Core.",
+                serde_json::json!({}),
+                None,
+            ),
+        }
     } else if request.event_type == types::PAIR_PHONE {
         // Linking a phone makes an outbound AppSaid claim call AND mutates settings, so
         // it is answered here (async) rather than in the pure `respond`.

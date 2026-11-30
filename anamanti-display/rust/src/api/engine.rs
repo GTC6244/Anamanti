@@ -762,6 +762,31 @@ pub fn wake_trace_tail(max_lines: u32) -> String {
     crate::engine::wake_trace::tail(max_lines as usize)
 }
 
+/// A finished wake-word training recording (`engine/sample_recorder.rs`).
+pub struct SampleRecording {
+    pub path: String,
+    pub seconds: f32,
+    /// Samples lost because the writer fell behind; non-zero means gaps in the file.
+    pub dropped_samples: u32,
+}
+
+/// Start recording the mic to `<dir>/<file_stem>.wav` (16 kHz mono 16-bit) for
+/// wake-word training. While it runs, wake-word detections are logged but start no
+/// turn. Fails if a recording is already running. Returns the file path.
+pub fn start_sample_recording(dir: String, file_stem: String) -> anyhow::Result<String> {
+    crate::engine::sample_recorder::start(&dir, &file_stem)
+}
+
+/// Stop the running training recording and finish its WAV file.
+pub fn stop_sample_recording() -> anyhow::Result<SampleRecording> {
+    let s = crate::engine::sample_recorder::stop()?;
+    Ok(SampleRecording {
+        path: s.path,
+        seconds: s.seconds,
+        dropped_samples: u32::try_from(s.dropped_samples).unwrap_or(u32::MAX),
+    })
+}
+
 /// Report the recipe screen's state as the device's **display context** so the next
 /// voice turn's `audio-start` carries it to the orchestrator, letting the LLM know a
 /// recipe is up (and which tab / scroll position / highlighted step) so it can drive the
@@ -1052,6 +1077,7 @@ type ChannelSlot = std::sync::OnceLock<std::sync::Mutex<Option<ChannelHandle>>>;
 static NOTIFY: ChannelSlot = std::sync::OnceLock::new();
 static WEATHER: ChannelSlot = std::sync::OnceLock::new();
 static MUSIC: ChannelSlot = std::sync::OnceLock::new();
+static WAKEWORD: ChannelSlot = std::sync::OnceLock::new();
 
 /// Start a persistent push channel on its own thread + current-thread runtime, replacing
 /// any channel already in `slot` (so it can be restarted when the pinned orchestrator
@@ -1354,4 +1380,73 @@ mod tests {
         assert!(matches!(dismiss.kind, WakeWordEventKind::DismissCamera));
         assert!(dismiss.recipe_action.is_empty());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Custom wake-word channel. A persistent channel the device dials to the Core
+// (twin of the weather channel), receiving the household's chosen wake word on
+// connect and whenever it changes, plus training progress
+// (`plans/WakeWordTrainingPlan.md`). Rust owns the socket + reconnect; Flutter
+// consumes `WakeWordPush`es and downloads/switches models itself.
+// ---------------------------------------------------------------------------
+
+/// Config for the persistent wake-word channel. Mirrors [`WeatherConfig`].
+pub struct WakeWordChannelConfig {
+    pub orchestrator_key: String,
+    pub discovery_timeout_secs: u64,
+    pub device_id: String,
+    pub device_name: String,
+}
+
+/// One push: `kind` is `"active"` (the household's wake word: `id` — null for the
+/// built-in one — `phrase`, `version`, `sha256`, `threshold`, `active_threshold`)
+/// or `"progress"` (`project_id`, `state`, `stage`, `progress`, `message`), with the
+/// frame's data as `json`.
+#[derive(Clone)]
+pub struct WakeWordPush {
+    pub kind: String,
+    pub json: String,
+}
+
+/// Open the persistent wake-word channel and stream its pushes to Dart. Replaces
+/// any channel already running.
+pub fn start_wakeword_channel(
+    config: WakeWordChannelConfig,
+    sink: StreamSink<WakeWordPush>,
+) -> anyhow::Result<()> {
+    let WakeWordChannelConfig {
+        orchestrator_key,
+        discovery_timeout_secs,
+        device_id,
+        device_name,
+    } = config;
+    start_channel(
+        &WAKEWORD,
+        "wakeword",
+        &orchestrator_key,
+        discovery_timeout_secs,
+        move |cache, timeout, key, running| async move {
+            crate::wyoming::wakeword_channel::run(
+                &cache,
+                timeout,
+                key,
+                device_id,
+                device_name,
+                running,
+                move |u| {
+                    sink.add(WakeWordPush {
+                        kind: u.kind.to_string(),
+                        json: u.json,
+                    })
+                    .is_ok()
+                },
+            )
+            .await
+        },
+    )
+}
+
+/// Stop the wake-word channel (if any) and join its thread. Idempotent.
+pub fn stop_wakeword_channel() {
+    stop_channel(&WAKEWORD);
 }

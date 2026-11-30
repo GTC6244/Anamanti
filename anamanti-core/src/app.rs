@@ -61,6 +61,9 @@ pub struct AppServices {
     /// Every display's last-reported timer list (`anamanti-timers` on the notify
     /// channel), served to the Companion app at `/timers.json`.
     pub display_timers: Arc<DisplayTimers>,
+    /// The custom wake-word studio; `None` when `wakeword.enabled` is off or its data
+    /// folder couldn't be opened.
+    pub wakeword: Option<Arc<crate::wakeword::Studio>>,
 }
 
 impl AppServices {
@@ -83,7 +86,13 @@ impl AppServices {
             music: None,
             debug: DebugSources::default(),
             display_timers: Arc::new(DisplayTimers::new()),
+            wakeword: None,
         }
+    }
+
+    pub fn with_wakeword(mut self, studio: Option<Arc<crate::wakeword::Studio>>) -> Self {
+        self.wakeword = studio;
+        self
     }
 
     pub fn with_voices_dir(mut self, voices_dir: Option<PathBuf>) -> Self {

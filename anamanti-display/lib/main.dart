@@ -8,6 +8,7 @@
 // the slideshow, while assistant/memory settings are applied on the Mac.
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -33,11 +34,14 @@ import 'package:anamanti_display/src/slideshow/google_oauth_config.dart';
 import 'package:anamanti_display/src/slideshow/photo_source.dart';
 import 'package:anamanti_display/src/ui/ambient_screen.dart';
 import 'package:anamanti_display/src/ui/settings_screen.dart';
+import 'package:anamanti_display/src/wakeword/wake_word_client.dart';
+import 'package:anamanti_display/src/wakeword/wake_word_sync.dart';
 import 'package:anamanti_display/src/ui/slideshow_view.dart';
 import 'package:anamanti_display/src/rust/api/engine.dart'
     show
         MusicConfig,
         NotifyConfig,
+        WakeWordChannelConfig,
         WeatherConfig,
         deviceHardwareId,
         dismissTimer,
@@ -118,6 +122,14 @@ class _AmbientHomeState extends State<AmbientHome> {
   WeatherChannelController? _weather;
   MusicChannelController? _music;
 
+  /// Keeps this display on the household's custom wake word
+  /// (plans/WakeWordTrainingPlan.md); re-pinned with the other channels.
+  WakeWordSync? _wakeWordSync;
+  final ValueNotifier<Map<String, dynamic>?> _wakeWordProgress = ValueNotifier(
+    null,
+  );
+  String _modelsDir = '';
+
   /// In-app updater (plans/UpdaterPlan.md). Device-local, created once
   /// in [_boot] and only on the `selfUpdate` flavor — null on `fdroid`, so no update
   /// banner or Settings page appears there.
@@ -157,6 +169,7 @@ class _AmbientHomeState extends State<AmbientHome> {
     // Unpack the bundled wake-word models to the filesystem before the native
     // engine tries to load them (no-op on later runs / user-dropped models).
     await ensureWakeWordModels();
+    _modelsDir = (await wakeWordModelDir()).path;
     // Start the engine + UI chrome (clock, status, settings gear) FIRST so the
     // screen is usable immediately. The photo/token refresh below is network-bound
     // (mDNS + a Wyoming control round trip to the orchestrator) and must never gate
@@ -465,11 +478,31 @@ class _AmbientHomeState extends State<AmbientHome> {
       onPush: assistant.applyMusicPush,
     )..start();
 
+    // Custom wake-word channel: the household's chosen wake word (downloaded and
+    // switched to here when this display follows the household) + training progress.
+    _wakeWordSync?.dispose();
+    final wakeWordSync = WakeWordSync(
+      config: WakeWordChannelConfig(
+        orchestratorKey: _settings.orchestratorKey,
+        discoveryTimeoutSecs: BigInt.zero,
+        deviceId: _settings.deviceId,
+        deviceName: _settings.deviceName,
+      ),
+      client: _wakeWordClient(_settings.orchestratorKey),
+      settings: () => _settings,
+      apply: (next) async {
+        await _store.save(next);
+        await _onSettingsApplied(next);
+      },
+      progress: _wakeWordProgress,
+    )..start();
+
     setState(() {
       _assistant = assistant;
       _notifications = notifications;
       _weather = weather;
       _music = music;
+      _wakeWordSync = wakeWordSync;
     });
     _assistantListenable.value = assistant;
   }
@@ -635,6 +668,12 @@ class _AmbientHomeState extends State<AmbientHome> {
     _assistant?.updateFontScale(next);
   }
 
+  WakeWordClient _wakeWordClient(String orchestratorKey) => FrbWakeWordClient(
+    orchestratorKey: orchestratorKey,
+    modelsDir: _modelsDir,
+    samplesDir: '${Directory(_modelsDir).parent.path}/wake_takes',
+  );
+
   void _openSettings() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -662,6 +701,8 @@ class _AmbientHomeState extends State<AmbientHome> {
           // auto-brightness start immediately (Settings → Permissions).
           onRequestEngineRestart: _startEngine,
           onReloadPhotos: _reloadPhotos,
+          wakeWordClient: _wakeWordClient,
+          wakeWordProgress: _wakeWordProgress,
         ),
       ),
     );
@@ -675,6 +716,8 @@ class _AmbientHomeState extends State<AmbientHome> {
     _notifications?.dispose();
     _weather?.dispose();
     _music?.dispose();
+    _wakeWordSync?.dispose();
+    _wakeWordProgress.dispose();
     _updates?.dispose();
     _slideshow.dispose();
     _brightness.reset();

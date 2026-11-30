@@ -418,6 +418,8 @@ async fn music_frames_roundtrip_and_decode() {
     let hello = WyomingEvent::hello_music("dev", "core", "Kitchen");
     assert_eq!(hello.data["role"], json!("music"));
     assert_eq!(hello.hello_device_id(), Some("dev"));
+    let ww = WyomingEvent::hello_wakeword("dev", "core", "Kitchen");
+    assert_eq!(ww.data["role"], json!("wakeword"));
 }
 
 #[tokio::test]
@@ -527,6 +529,54 @@ async fn synthesize_carries_text_and_optional_voice() {
 
     let no_voice = WyomingEvent::synthesize("hi", None);
     assert!(no_voice.data.get("voice").is_none());
+}
+
+#[tokio::test]
+async fn synthesize_with_picks_a_speaker() {
+    let ev =
+        WyomingEvent::synthesize_with("okay brutus", Some("en_US-libritts_r-medium"), Some("3922"));
+    let back = roundtrip(&ev).await;
+    assert_eq!(back.data["voice"]["name"], json!("en_US-libritts_r-medium"));
+    assert_eq!(back.data["voice"]["speaker"], json!("3922"));
+    // Without a speaker it is the plain request.
+    assert_eq!(
+        WyomingEvent::synthesize_with("hi", Some("amy"), None).to_bytes(),
+        WyomingEvent::synthesize("hi", Some("amy")).to_bytes()
+    );
+}
+
+#[tokio::test]
+async fn wakeword_frames_roundtrip_with_payloads() {
+    let req = WyomingEvent::wakeword_request(
+        "upload",
+        json!({ "project_id": "okay_brutus-0001", "kind": "positive", "person": "ana", "index": 3 }),
+        Some(vec![1, 2, 3, 4]),
+    );
+    let back = roundtrip(&req).await;
+    assert_eq!(back.wakeword_action(), Some("upload"));
+    assert_eq!(back.data["index"], json!(3));
+    assert_eq!(back.payload.as_deref(), Some(&[1u8, 2, 3, 4][..]));
+
+    let res = WyomingEvent::wakeword_result(
+        "get_model",
+        true,
+        "",
+        json!({ "version": 2 }),
+        Some(vec![9; 10]),
+    );
+    let back = roundtrip(&res).await;
+    assert_eq!(back.event_type, types::WAKEWORD_RESULT);
+    assert_eq!(back.data["ok"], json!(true));
+    assert_eq!(back.data["action"], json!("get_model"));
+    assert_eq!(back.data["version"], json!(2));
+    assert_eq!(back.payload.unwrap().len(), 10);
+
+    // A request with no fields still names its action; other frames have none.
+    assert_eq!(
+        WyomingEvent::wakeword_request("status", Value::Null, None).wakeword_action(),
+        Some("status")
+    );
+    assert_eq!(WyomingEvent::music_result(true, "").wakeword_action(), None);
 }
 
 #[tokio::test]
@@ -682,7 +732,10 @@ fn timers_report_round_trips_and_tolerates_bad_entries() {
     assert_eq!(ev.reported_timers(), Some(vec![t]));
 
     // Empty list = "no timers"; a different frame = None.
-    assert_eq!(WyomingEvent::timers_report(&[]).reported_timers(), Some(vec![]));
+    assert_eq!(
+        WyomingEvent::timers_report(&[]).reported_timers(),
+        Some(vec![])
+    );
     assert_eq!(WyomingEvent::new(types::TIMER).reported_timers(), None);
 
     // Missing optional fields default; an entry without an id is skipped.

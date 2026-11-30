@@ -8,25 +8,57 @@ import 'package:flutter/material.dart';
 import 'package:anamanti_display/src/settings/app_settings.dart';
 import 'package:anamanti_display/src/ui/settings/settings_controller.dart';
 import 'package:anamanti_display/src/ui/settings/settings_widgets.dart';
+import 'package:anamanti_display/src/wakeword/wake_word_client.dart';
 
 /// Listening → Wake word.
-class ListeningWakeWordTab extends StatelessWidget {
+class ListeningWakeWordTab extends StatefulWidget {
   const ListeningWakeWordTab({
     super.key,
     required this.controller,
     required this.onOpenDiagnostics,
+    this.loadCustom,
+    this.onOpenCustom,
   });
 
   final SettingsController controller;
   final VoidCallback onOpenDiagnostics;
 
+  /// The custom wake words installed on this display (plans/WakeWordTrainingPlan.md).
+  final Future<List<CustomWakeWord>> Function()? loadCustom;
+
+  /// Open Custom wake words (the "Create your own wake word" wizard lives there).
+  final VoidCallback? onOpenCustom;
+
+  @override
+  State<ListeningWakeWordTab> createState() => _ListeningWakeWordTabState();
+}
+
+class _ListeningWakeWordTabState extends State<ListeningWakeWordTab> {
+  List<CustomWakeWord> _custom = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    widget.loadCustom
+        ?.call()
+        .then((v) {
+          if (mounted) setState(() => _custom = v);
+        })
+        .catchError((Object _) {});
+  }
+
   @override
   Widget build(BuildContext context) {
-    final c = controller;
+    final c = widget.controller;
+    final onOpenDiagnostics = widget.onOpenDiagnostics;
     final s = c.settings;
-    // The current wake word may not be in the built-in list (dropped in manually);
+    // The current wake word may not be in either list (dropped in manually);
     // include it so the dropdown always has a valid selection.
-    final words = {...kAvailableWakeWords, s.wakeWord}.toList();
+    final words = {
+      ...kAvailableWakeWords,
+      for (final w in _custom) w.modelName,
+      s.wakeWord,
+    }.toList();
     String fmt2(double v) => v.toStringAsFixed(2);
     return SettingsTabBody(
       left: [
@@ -39,13 +71,38 @@ class ListeningWakeWordTab extends StatelessWidget {
             value: s.wakeWord,
             items: [
               for (final w in words)
-                DropdownMenuItem(value: w, child: Text(w.replaceAll('_', ' '))),
+                DropdownMenuItem(
+                  value: w,
+                  child: Text(wakeWordLabel(w, _custom)),
+                ),
             ],
             onChanged: (v) {
-              if (v != null) c.updateLocal(s.copyWith(wakeWord: v));
+              if (v == null || v == s.wakeWord) return;
+              // A hand-picked wake word stops this display following the household's.
+              CustomWakeWord? custom;
+              for (final w in _custom) {
+                if (w.modelName == v) custom = w;
+              }
+              final next = custom != null
+                  ? applyWakeWord(s, custom)
+                  : (s.wakeWord.startsWith('custom_')
+                        ? applyWakeWord(s, null).copyWith(wakeWord: v)
+                        : s.copyWith(wakeWord: v));
+              c.updateLocal(next.copyWith(followHouseholdWakeWord: false));
             },
           ),
         ),
+        if (widget.onOpenCustom != null)
+          SettingsRow(
+            title: 'Custom wake words',
+            subtitle: 'Create your own, like “Okay Brutus”',
+            icon: Icons.auto_awesome,
+            trailing: FilledButton.tonal(
+              key: const Key('settings-custom-wakewords'),
+              onPressed: widget.onOpenCustom,
+              child: const Text('Open'),
+            ),
+          ),
         SettingsSlider(
           label: 'Sensitivity (idle)',
           sliderKey: const Key('settings-threshold'),

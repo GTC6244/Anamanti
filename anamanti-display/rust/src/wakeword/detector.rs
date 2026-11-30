@@ -12,10 +12,19 @@
 //! 3. **Wake word** (`<model>.onnx`, e.g. `alexa_v0.1.onnx`): the last 16
 //!    embeddings -> a single confidence score in [0, 1].
 //!
-//! We feed the melspectrogram model in fixed 1280-sample (80 ms) chunks so every
-//! model has a concrete input shape and `tract` can fully optimize the graph.
-//! State (partial audio chunk, rolling mel frames, rolling embeddings) is carried
-//! across calls so scoring is continuous over the live audio stream.
+//! Framing follows upstream's streaming `AudioFeatures` exactly: each 1280-sample
+//! (80 ms) chunk goes to the melspectrogram model together with the 480 samples
+//! before it, which yields 8 mel frames (10 ms apart), and each chunk then produces
+//! one embedding from the newest 76 frames. The pretrained classifiers were trained
+//! on features made this way. (Until 2026-11-29 the chunk went in alone, giving 5
+//! frames and dropping 30 ms of audio between chunks; stock `hey_jarvis` scored a
+//! mean 0.70 on synthetic takes that way versus 0.999 with upstream framing.)
+//!
+//! Every model gets a concrete input shape so `tract` can fully optimize the graph.
+//! State (partial audio chunk, the previous chunk's tail, rolling mel frames,
+//! rolling embeddings) is carried across calls so scoring is continuous over the
+//! live audio stream. `anamanti-core`'s `wakeword/features.rs` runs the same chain
+//! to train custom classifiers; a shared fixture keeps the two identical.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -23,14 +32,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Context, Result};
 use tract_onnx::prelude::*;
 
-/// Samples fed to the melspectrogram model per step (80 ms @ 16 kHz).
+/// New samples consumed per step (80 ms @ 16 kHz).
 const MELSPEC_CHUNK_SAMPLES: usize = 1280;
+/// Samples of the previous audio fed ahead of each chunk (upstream's `160*3`).
+const MELSPEC_CONTEXT_SAMPLES: usize = 480;
+/// The melspectrogram model's input length per step.
+const MELSPEC_INPUT_SAMPLES: usize = MELSPEC_CHUNK_SAMPLES + MELSPEC_CONTEXT_SAMPLES;
 /// Mel bins produced per frame by the melspectrogram model.
 const MEL_BINS: usize = 32;
 /// Mel frames per embedding window (feature model input).
 const EMBED_WINDOW_FRAMES: usize = 76;
-/// Frames advanced between successive embedding windows (~80 ms hop).
-const EMBED_STEP_FRAMES: usize = 8;
 /// Embedding dimensionality produced by the feature model.
 const EMBED_DIM: usize = 96;
 /// Embeddings fed to the wake-word classifier per score.
@@ -58,19 +69,22 @@ pub struct WakeWordDetector {
 
     /// Raw 16 kHz samples awaiting a full melspectrogram chunk.
     audio_accum: Vec<f32>,
-    /// Rolling mel frames (flattened, `MEL_BINS` per frame) from the current base.
-    mel: Vec<f32>,
-    /// Frame index (relative to `mel`'s base) where the next embedding starts.
-    next_embed_offset: usize,
+    /// The last [`MELSPEC_CONTEXT_SAMPLES`] samples already consumed.
+    context: Vec<f32>,
+    /// The newest [`EMBED_WINDOW_FRAMES`] mel frames (flattened, `MEL_BINS` each).
+    mel: VecDeque<f32>,
     /// Rolling embeddings (flattened, `EMBED_DIM` each); at most the last 16.
     embeddings: VecDeque<f32>,
+    /// Embeddings produced since load. Lets a test pick out each new one; the Core's
+    /// training features are checked against them (`anamanti-core` `features.rs`).
+    produced: u64,
 }
 
 impl WakeWordDetector {
     /// Load and optimize the three-model chain. Fails if any model file is
     /// missing so the engine can fall back to a capture-only status mode.
     pub fn load(paths: &WakeWordModelPaths) -> Result<Self> {
-        let melspec = load_model(&paths.melspec, &[1, MELSPEC_CHUNK_SAMPLES])?;
+        let melspec = load_model(&paths.melspec, &[1, MELSPEC_INPUT_SAMPLES])?;
         let embedding = load_model(&paths.embedding, &[1, EMBED_WINDOW_FRAMES, MEL_BINS, 1])?;
         let wakeword = load_model(&paths.wakeword, &[1, WAKEWORD_WINDOW_EMBEDDINGS, EMBED_DIM])?;
 
@@ -79,9 +93,11 @@ impl WakeWordDetector {
             embedding,
             wakeword,
             audio_accum: Vec::with_capacity(MELSPEC_CHUNK_SAMPLES * 2),
-            mel: Vec::new(),
-            next_embed_offset: 0,
+            context: vec![0.0; MELSPEC_CONTEXT_SAMPLES],
+            // Upstream starts its mel buffer as 76 frames of ones.
+            mel: std::iter::repeat_n(1.0, EMBED_WINDOW_FRAMES * MEL_BINS).collect(),
             embeddings: VecDeque::with_capacity(WAKEWORD_WINDOW_EMBEDDINGS * EMBED_DIM),
+            produced: 0,
         })
     }
 
@@ -104,63 +120,49 @@ impl WakeWordDetector {
     /// Run one 1280-sample chunk through the full mel -> embedding -> classifier
     /// chain, advancing all rolling state.
     fn process_chunk(&mut self, chunk: &[f32]) -> Result<Option<f32>> {
-        // 1) Melspectrogram: [1, 1280] -> flatten to mel frames of 32 bins.
-        let input =
-            tract_ndarray::Array2::from_shape_vec((1, MELSPEC_CHUNK_SAMPLES), chunk.to_vec())
-                .context("shaping melspec input")?;
+        // 1) Melspectrogram over the previous 480 samples + this chunk: 8 frames.
+        let mut input = Vec::with_capacity(MELSPEC_INPUT_SAMPLES);
+        input.extend_from_slice(&self.context);
+        input.extend_from_slice(chunk);
+        self.context.clear();
+        self.context
+            .extend_from_slice(&chunk[MELSPEC_CHUNK_SAMPLES - MELSPEC_CONTEXT_SAMPLES..]);
+        let input = tract_ndarray::Array2::from_shape_vec((1, MELSPEC_INPUT_SAMPLES), input)
+            .context("shaping melspec input")?;
         let mel_out = self.melspec.run(tvec!(input.into_tensor().into()))?;
         let mel_view = mel_out[0].to_plain_array_view::<f32>()?;
         for &v in mel_view.iter() {
-            self.mel.push(v / MEL_SCALE + MEL_BIAS);
+            self.mel.push_back(v / MEL_SCALE + MEL_BIAS);
+        }
+        while self.mel.len() > EMBED_WINDOW_FRAMES * MEL_BINS {
+            self.mel.pop_front();
         }
 
-        let mut best: Option<f32> = None;
-
-        // 2) Embedding: slide a 76-frame window forward in 8-frame steps.
-        while frames(self.mel.len()) >= self.next_embed_offset + EMBED_WINDOW_FRAMES {
-            let start = self.next_embed_offset * MEL_BINS;
-            let end = start + EMBED_WINDOW_FRAMES * MEL_BINS;
-            let window = self.mel[start..end].to_vec();
-
-            let emb_in = tract_ndarray::Array4::from_shape_vec(
-                (1, EMBED_WINDOW_FRAMES, MEL_BINS, 1),
-                window,
-            )
-            .context("shaping embedding input")?;
-            let emb_out = self.embedding.run(tvec!(emb_in.into_tensor().into()))?;
-            let emb_view = emb_out[0].to_plain_array_view::<f32>()?;
-
-            let emb: Vec<f32> = emb_view.iter().copied().take(EMBED_DIM).collect();
-            if emb.len() != EMBED_DIM {
-                return Err(anyhow!(
-                    "embedding model produced {} values, expected {EMBED_DIM}",
-                    emb.len()
-                ));
-            }
-            for v in emb {
-                self.embeddings.push_back(v);
-            }
-            // Keep only the most recent 16 embeddings.
-            while self.embeddings.len() > WAKEWORD_WINDOW_EMBEDDINGS * EMBED_DIM {
-                self.embeddings.pop_front();
-            }
-
-            self.next_embed_offset += EMBED_STEP_FRAMES;
-
-            // 3) Wake word: score once we have a full 16-embedding window.
-            if self.embeddings.len() == WAKEWORD_WINDOW_EMBEDDINGS * EMBED_DIM {
-                let score = self.score_embeddings()?;
-                best = Some(best.map_or(score, |b| b.max(score)));
-            }
+        // 2) Embedding of the newest 76 frames.
+        let window: Vec<f32> = self.mel.iter().copied().collect();
+        let emb_in =
+            tract_ndarray::Array4::from_shape_vec((1, EMBED_WINDOW_FRAMES, MEL_BINS, 1), window)
+                .context("shaping embedding input")?;
+        let emb_out = self.embedding.run(tvec!(emb_in.into_tensor().into()))?;
+        let emb_view = emb_out[0].to_plain_array_view::<f32>()?;
+        let emb: Vec<f32> = emb_view.iter().copied().take(EMBED_DIM).collect();
+        if emb.len() != EMBED_DIM {
+            return Err(anyhow!(
+                "embedding model produced {} values, expected {EMBED_DIM}",
+                emb.len()
+            ));
+        }
+        self.embeddings.extend(emb);
+        self.produced += 1;
+        while self.embeddings.len() > WAKEWORD_WINDOW_EMBEDDINGS * EMBED_DIM {
+            self.embeddings.pop_front();
         }
 
-        // Drop consumed mel frames; the next window begins at fresh index 0.
-        if self.next_embed_offset > 0 {
-            self.mel.drain(0..self.next_embed_offset * MEL_BINS);
-            self.next_embed_offset = 0;
+        // 3) Wake word: score once we have a full 16-embedding window.
+        if self.embeddings.len() == WAKEWORD_WINDOW_EMBEDDINGS * EMBED_DIM {
+            return self.score_embeddings().map(Some);
         }
-
-        Ok(best)
+        Ok(None)
     }
 
     /// Run the wake-word classifier over the current 16-embedding window.
@@ -178,11 +180,6 @@ impl WakeWordDetector {
         }
         Ok(score)
     }
-}
-
-/// Number of complete mel frames represented by `flat_len` flattened values.
-fn frames(flat_len: usize) -> usize {
-    flat_len / MEL_BINS
 }
 
 /// Load an ONNX model, pin its input shape so the graph is fully typed, and
@@ -277,6 +274,138 @@ mod tests {
         }
         eprintln!("peak wake-word score for clip = {peak:.4}");
         assert!(peak > 0.3, "expected a clear detection, got peak {peak:.4}");
+    }
+
+    /// Diagnostic harness: score every 16 kHz mono WAV in `WAKE_CLIPS_DIR` with the
+    /// classifier at `WAKEWORD_MODEL` (default the bundled `hey_jarvis.onnx`) and
+    /// print each clip's peak, e.g. to check a Core-trained custom wake word against
+    /// held-out recordings. Ignored unless `WAKE_CLIPS_DIR` is set.
+    #[test]
+    fn scores_a_folder_of_clips() {
+        let Ok(dir) = std::env::var("WAKE_CLIPS_DIR") else {
+            return;
+        };
+        let mut paths = bundled_models();
+        if let Ok(m) = std::env::var("WAKEWORD_MODEL") {
+            paths.wakeword = m.into();
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+            .collect();
+        files.sort();
+        for f in files {
+            let mut detector = WakeWordDetector::load(&paths).expect("models load");
+            let bytes = std::fs::read(&f).unwrap();
+            let samples: Vec<f32> = bytes[44..]
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32)
+                .collect();
+            let mut peak = 0f32;
+            for chunk in samples.chunks(1280) {
+                if let Some(s) = detector.push_audio(chunk).unwrap() {
+                    peak = peak.max(s);
+                }
+            }
+            println!("{peak:.4} {}", f.file_name().unwrap().to_string_lossy());
+        }
+    }
+
+    /// The deterministic signal the Core's feature parity test also generates
+    /// (`anamanti-core/src/wakeword/features.rs::parity_signal`).
+    fn parity_signal() -> Vec<f32> {
+        let n = 16_000 * 3;
+        let mut seed: u32 = 12345;
+        (0..n)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let noise = ((seed >> 16) as f32 / 32_768.0 - 1.0) * 600.0;
+                let t = i as f32 / 16_000.0;
+                let f = 200.0 + 300.0 * t;
+                (2.0 * std::f32::consts::PI * f * t).sin() * 6000.0 + noise
+            })
+            .collect()
+    }
+
+    /// Every embedding the detector produces for the parity signal. The Core trains
+    /// wake-word classifiers on its own copy of this feature chain, so the two must
+    /// agree; this test checks the display against the shared fixture, and with
+    /// `WRITE_WAKEWORD_FIXTURE=1` rewrites it.
+    #[test]
+    fn core_feature_parity_fixture() {
+        let paths = bundled_models();
+        let mut detector = WakeWordDetector::load(&paths).expect("bundled models load");
+        let mut all: Vec<Vec<f32>> = Vec::new();
+        for chunk in parity_signal().chunks(MELSPEC_CHUNK_SAMPLES) {
+            let before = detector.produced;
+            detector.push_audio(chunk).expect("inference runs");
+            let new = (detector.produced - before) as usize;
+            let flat: Vec<f32> = detector.embeddings.iter().copied().collect();
+            let have = flat.len() / EMBED_DIM;
+            for k in have - new..have {
+                all.push(flat[k * EMBED_DIM..(k + 1) * EMBED_DIM].to_vec());
+            }
+        }
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../anamanti-core/tests/fixtures/wakeword/display_embeddings.json");
+        if std::env::var("WRITE_WAKEWORD_FIXTURE").is_ok() {
+            std::fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+            std::fs::write(&fixture, serde_json::to_string(&all).unwrap()).unwrap();
+        }
+        let expected: Vec<Vec<f32>> =
+            serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+        assert_eq!(all.len(), expected.len());
+        let worst = all
+            .iter()
+            .flatten()
+            .zip(expected.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(
+            worst < 1e-3,
+            "embeddings drifted from the fixture by {worst}"
+        );
+    }
+
+    /// A classifier the Core trained and exported (`anamanti-core` `onnx_export.rs`)
+    /// loads with this crate's tract and scores the same windows the same way, so a
+    /// custom wake word runs on the device exactly as it did in training.
+    #[test]
+    fn loads_a_core_exported_classifier() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../anamanti-core/tests/fixtures/wakeword");
+        let model = load_model(
+            &dir.join("tiny_ww.onnx"),
+            &[1, WAKEWORD_WINDOW_EMBEDDINGS, EMBED_DIM],
+        )
+        .expect("Core-exported classifier loads");
+        let cases: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("tiny_ww_cases.json")).unwrap())
+                .unwrap();
+        let windows = cases["windows"].as_array().unwrap();
+        let scores = cases["scores"].as_array().unwrap();
+        for (w, want) in windows.iter().zip(scores) {
+            let flat: Vec<f32> = w
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap() as f32)
+                .collect();
+            let input = tract_ndarray::Array3::from_shape_vec(
+                (1, WAKEWORD_WINDOW_EMBEDDINGS, EMBED_DIM),
+                flat,
+            )
+            .unwrap();
+            let out = model.run(tvec!(input.into_tensor().into())).unwrap();
+            let got = out[0].to_plain_array_view::<f32>().unwrap()[[0, 0]];
+            let want = want.as_f64().unwrap() as f32;
+            assert!(
+                (got - want).abs() < 1e-4,
+                "device scored {got}, Core {want}"
+            );
+        }
     }
 
     /// The real bundled model chain loads on `tract` and scores a live stream.

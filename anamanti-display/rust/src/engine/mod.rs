@@ -34,6 +34,7 @@ use crate::wakeword::{WakeWordDetector, WakeWordModelPaths};
 
 mod gate;
 mod net;
+pub mod sample_recorder;
 pub(crate) mod timer;
 pub mod wake_trace;
 use gate::DetectionGate;
@@ -237,6 +238,14 @@ fn set_playback_sink(sink: Option<Arc<crate::audio::playback::PlaybackSink>>) {
 /// available. Callers submit mono `i16` PCM via [`PlaybackSink::submit_pcm`].
 pub fn playback_sink() -> Option<Arc<crate::audio::playback::PlaybackSink>> {
     playback_slot().lock().unwrap().clone()
+}
+
+/// While set (the wake-word wizard's Test step), a detection starts no turn, so a
+/// household can say its new wake word over and over and watch the score.
+static WAKE_TEST: AtomicBool = AtomicBool::new(false);
+
+pub fn set_wake_test_mode(on: bool) {
+    WAKE_TEST.store(on, Ordering::Relaxed);
 }
 
 /// True while a wake-word engine thread is active.
@@ -623,6 +632,10 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
             }
         }
 
+        // The same block the detector scores goes to the training-sample recorder
+        // (a no-op unless the Record training samples screen is recording).
+        sample_recorder::push(&resampled);
+
         // While a turn is active, forward this 16 kHz block to the Wyoming client
         // so it streams up as `audio-chunk`s. Convert once, clamped into range.
         let turn_active = network.as_ref().is_some_and(Network::is_active);
@@ -696,7 +709,19 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
                         );
                     }
 
-                    if let Some(avg) = fired {
+                    let practising =
+                        sample_recorder::is_recording() || WAKE_TEST.load(Ordering::Relaxed);
+                    if let Some(avg) = fired.filter(|_| practising) {
+                        // Someone is saying the wake word over and over, to record it
+                        // or to test a new one: log the hit but start no turn. (The
+                        // wizard's Test step counts hits from the level stream's
+                        // score, so no `Detected` event — that would open a turn on
+                        // screen.)
+                        trace.on_fire();
+                        wake_trace::note(format!(
+                            "detected avg={avg:.3} peak={score:.3} thr={threshold:.2} practice=1"
+                        ));
+                    } else if let Some(avg) = fired {
                         log::info!(
                             "WAKE WORD DETECTED '{}' (avg={avg:.3}, peak={score:.3})",
                             config.model_name

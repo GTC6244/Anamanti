@@ -44,6 +44,7 @@ use super::tools::{
     stt_save_json, stt_status_json, system1_save_json, system1_status_json, weather_save_json,
     weather_status_json,
 };
+use super::wakeword::{wakeword_action_json, wakeword_status_json};
 use super::{
     view_json, with_json, Reply, Request, CONVERSATIONS_BODY, DEVICES_BODY, HOUSEHOLD_BODY,
     INTEGRATIONS_BODY, INTELLIGENCE_BODY, KEYS_BODY, MEMORY_BODY, OVERVIEW_BODY, PANEL_CSS,
@@ -108,6 +109,15 @@ pub(super) static ROUTES: &[Route] = &[
         Sync(|_, _| Reply::page("Overview", OVERVIEW_BODY)),
     ),
     get("/voice", Sync(|_, _| Reply::page("Voice", VOICE_BODY))),
+    // Voice → Custom wake words (plans/WakeWordTrainingPlan.md).
+    get(
+        "/voice/wakeword.json",
+        Sync(|s, _| Reply::json(wakeword_status_json(s))),
+    ),
+    post(
+        "/voice/wakeword/action",
+        Sync(|s, r| with_json(r, |d| wakeword_action_json(s, d))),
+    ),
     get(
         "/intelligence",
         Sync(|_, _| Reply::page("Intelligence", INTELLIGENCE_BODY)),

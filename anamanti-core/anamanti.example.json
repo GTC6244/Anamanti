@@ -138,6 +138,14 @@
     "provider": "google"
   },
 
+  "wakeword": {
+    "enabled": true,
+    "tts_addr": "127.0.0.1:10210",
+    "tts_voice": "en_US-libritts_r-medium",
+    "max_threads": 3,
+    "target_fa_per_hour": 0.5
+  },
+
   "system1": {
     "backend": "none",
     "base_url": "http://127.0.0.1:8000",
