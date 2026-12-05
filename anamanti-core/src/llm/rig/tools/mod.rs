@@ -39,7 +39,7 @@ use crate::appsaid::PhoneMessenger;
 use crate::cadora::{CadoraController, HouseholdRecipes, ShoppingList, VoiceShoppingList};
 use crate::calendar::CalendarSource;
 use crate::directions::{DirectionsProvider, LiveHomeLocation};
-use crate::llm::{ActionSink, DeviceAction};
+use crate::llm::{ActionSink, DeviceAction, ToolKind};
 use crate::music::SpotifyController;
 
 /// Everything the tool set can be built from. Each integration is advertised only
@@ -91,6 +91,9 @@ pub struct ToolDeps {
     /// music tools record which display asked to play (shown full screen) and the
     /// `music_screen` tool's full-screen / compact choice for the speaking display.
     pub music_display: Option<Arc<crate::music::MusicDisplayRouter>>,
+    /// Every timer in the house, so the timer tools can check what is really running
+    /// (and find a display by name) before acting.
+    pub timers: Option<Arc<crate::timer::TimerService>>,
 }
 
 /// Per-call context handed to [`VoiceTool::invoke`].
@@ -231,6 +234,38 @@ impl VoiceTool for CloseTool {
     }
 }
 
+/// What a call to tool `name` with `args` is for (see [`ToolKind`]): the one table the
+/// pipeline's "is the conversation over?" decision reads. Anything not listed is
+/// [`ToolKind::Info`].
+pub(crate) fn tool_kind(name: &str, args: &Value) -> ToolKind {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match name {
+        device::END_CONVERSATION => ToolKind::EndConversation,
+        device::SET_TIMER
+        | device::CANCEL_TIMER
+        | device::ADJUST_TIMER
+        | device::SET_PERSONALITY
+        | device::ADJUST_FONT
+        | services::SPOTIFY_CONTROL
+        | services::SHOPPING_LIST_ADD
+        | services::CALENDAR_ADD
+        | services::SEND_PHONE_MESSAGE
+        | display::MUSIC_SCREEN
+        | display::SHOW_CAMERA
+        | display::CLOSE_CAMERA
+        | display::CLOSE_RECIPE
+        | display::CLOSE_WEATHER
+        | display::CLOSE_PLACES => ToolKind::Task,
+        // Listing the stations / reading a device's state is a lookup.
+        services::RADIO_CONTROL if action != "list" => ToolKind::Task,
+        home::HOME_CONTROL if !matches!(action, "status" | "list") => ToolKind::Task,
+        _ => ToolKind::Info,
+    }
+}
+
 /// The order tools' guidance paragraphs appear in the preamble. This predates the
 /// registry (it is not the advertised order) and is kept so the preamble the model
 /// sees is unchanged; a tool not listed here contributes its guidance after these,
@@ -268,7 +303,7 @@ impl Tools {
     /// Build the tool set `deps` describes. The device tools are always present;
     /// each integration is added only when its provider is configured.
     pub fn build(deps: ToolDeps) -> Self {
-        let mut tools = device::tools();
+        let mut tools = device::tools(deps.timers.clone());
         let search_key = crate::util::non_empty(deps.search_api_key.as_deref());
         if deps.web_search {
             tools.push(search::internet_search(search::build_search_provider(
@@ -500,6 +535,58 @@ mod tests {
     }
 
     #[test]
+    fn tool_kinds_tell_tasks_from_lookups() {
+        use serde_json::json;
+        let none = json!({});
+        for task in [
+            "set_timer",
+            "cancel_timer",
+            "adjust_timer",
+            "spotify_control",
+            "shopping_list_add",
+            "calendar_add",
+            "send_phone_message",
+            "close_weather",
+            "show_camera",
+        ] {
+            assert_eq!(tool_kind(task, &none), ToolKind::Task, "{task}");
+        }
+        for info in [
+            "weather_lookup",
+            "internet_search",
+            "recipe_lookup",
+            "places_lookup",
+        ] {
+            assert_eq!(tool_kind(info, &none), ToolKind::Info, "{info}");
+        }
+        assert_eq!(
+            tool_kind("end_conversation", &none),
+            ToolKind::EndConversation
+        );
+        // Action-dependent tools: listing / reading state is a lookup.
+        assert_eq!(
+            tool_kind("radio_control", &json!({"action": "play"})),
+            ToolKind::Task
+        );
+        assert_eq!(
+            tool_kind("radio_control", &json!({"action": "list"})),
+            ToolKind::Info
+        );
+        assert_eq!(
+            tool_kind("home_control", &json!({"action": "turn_on"})),
+            ToolKind::Task
+        );
+        assert_eq!(
+            tool_kind("home_control", &json!({"action": "status"})),
+            ToolKind::Info
+        );
+        assert_eq!(
+            tool_kind("home_control", &json!({"action": "list"})),
+            ToolKind::Info
+        );
+    }
+
+    #[test]
     fn default_deps_advertise_only_the_device_tools() {
         let tools = Tools::build(ToolDeps::default());
         assert_eq!(
@@ -509,7 +596,8 @@ mod tests {
                 "cancel_timer",
                 "adjust_timer",
                 "set_personality",
-                "adjust_font"
+                "adjust_font",
+                "end_conversation"
             ]
         );
         let guidance = tools.preamble("");

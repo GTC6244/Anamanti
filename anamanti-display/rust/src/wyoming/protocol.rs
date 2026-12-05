@@ -2,7 +2,7 @@
 //! format").
 //!
 //! The codec — event type, framing, frame-type constants, constructors, the
-//! device-action decoders (`timer_command`, `recipe_command`, …) and the bounded
+//! device-action decoders (`recipe_command`, `shared_timers`, …) and the bounded
 //! reader — lives in the shared `anamanti_protocol` crate (`../anamanti-protocol`),
 //! which the Mac-side Anamanti Core uses too, so the two ends cannot drift. It is
 //! re-exported here so `crate::wyoming::protocol::…` paths are unchanged.

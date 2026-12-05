@@ -581,8 +581,9 @@ Adding a capability = one `VoiceTool` registered in `Tools::build`
       times and multi-stop; (d) verify on hardware ("how long to drive downtown?" with a
       `MAPBOX_TOKEN` + `ANAMANTI_HOME_LOCATION` set → model calls `directions_lookup` and
       speaks a traffic-correct ETA).
-- [ ] **Query/list timers** by voice ("how long left?") — needs a device→Mac timer-state
-      report so the model can answer; today the countdown UI answers visually.
+- [x] **Query/list timers** by voice ("how long left?", "which timers are running?") —
+      done 2026-12-05: the Core owns the timers (`plans/TimersPlan.md`) and lists them in
+      every System-2 prompt; System-1 `timer_query` answers from the same list.
 - [x] **Calendar (read-only, web .ics)** — shipped: the `calendar_lookup` rig info tool
       reads one or more web iCalendar subscriptions (`ANAMANTI_CALENDARS`, `webcal://`
       accepted), expands `RRULE` recurrences in the query window, and filters by

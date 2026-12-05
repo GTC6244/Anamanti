@@ -69,13 +69,8 @@ fn golden_anamanti_frames() {
         b"{\"type\":\"anamanti-interrupt\"}\n"
     );
     assert_eq!(
-        WyomingEvent::timer_start(300, Some("pasta")).to_bytes(),
-        b"{\"type\":\"anamanti-timer\",\"data_length\":54}\n\
-{\"action\":\"start\",\"duration_secs\":300,\"label\":\"pasta\"}"
-    );
-    assert_eq!(
-        WyomingEvent::timer_cancel(None).to_bytes(),
-        b"{\"type\":\"anamanti-timer\",\"data_length\":32}\n{\"action\":\"cancel\",\"label\":null}"
+        WyomingEvent::timer_dismiss(&[3, 7]).to_bytes(),
+        b"{\"type\":\"anamanti-timer-dismiss\",\"data_length\":13}\n{\"ids\":[3,7]}"
     );
     assert_eq!(
         WyomingEvent::hello("echo-show-8", "", "Kitchen").to_bytes(),
@@ -134,8 +129,8 @@ fn type_constants_are_stable() {
         (types::INFO, "info"),
         (types::REPLY_TOKEN, "reply-token"),
         (types::INTERRUPT, "anamanti-interrupt"),
-        (types::TIMER, "anamanti-timer"),
         (types::TIMERS, "anamanti-timers"),
+        (types::TIMER_DISMISS, "anamanti-timer-dismiss"),
         (types::SPEAK, "anamanti-speak"),
         (types::LISTEN, "anamanti-listen"),
         (types::ANAMANTI_HELLO, "anamanti-hello"),
@@ -198,55 +193,6 @@ async fn interrupt_event_roundtrips() {
     assert!(back.is_interrupt());
     assert_eq!(back.data, Value::Null);
     assert!(back.payload.is_none());
-}
-
-#[tokio::test]
-async fn timer_frame_roundtrips_and_decodes_command() {
-    let start = WyomingEvent::timer_start(300, Some("pasta"));
-    let back = roundtrip(&start).await;
-    assert_eq!(back, start);
-    assert_eq!(
-        back.timer_command(),
-        Some(TimerCommand::Start {
-            label: Some("pasta".to_string()),
-            duration_secs: 300
-        })
-    );
-
-    // Cancel-all: null label decodes to `None`.
-    let cancel = roundtrip(&WyomingEvent::timer_cancel(None)).await;
-    assert_eq!(cancel.data["label"], Value::Null);
-    assert_eq!(
-        cancel.timer_command(),
-        Some(TimerCommand::Cancel { label: None })
-    );
-
-    // Adjust: a signed delta (add on a labeled timer) round-trips.
-    let add = roundtrip(&WyomingEvent::timer_adjust(120, Some("pasta"))).await;
-    assert_eq!(
-        add.timer_command(),
-        Some(TimerCommand::Adjust {
-            label: Some("pasta".to_string()),
-            delta_secs: 120
-        })
-    );
-    // Adjust-all with a negative delta (remove time) and a null label.
-    let remove = roundtrip(&WyomingEvent::timer_adjust(-60, None)).await;
-    assert_eq!(
-        remove.timer_command(),
-        Some(TimerCommand::Adjust {
-            label: None,
-            delta_secs: -60
-        })
-    );
-
-    // A non-timer frame yields no command; a start missing a duration is rejected,
-    // as is an adjust missing its delta.
-    assert_eq!(WyomingEvent::interrupt().timer_command(), None);
-    let bad = WyomingEvent::with_data(types::TIMER, json!({ "action": "start" }));
-    assert_eq!(bad.timer_command(), None);
-    let bad_adjust = WyomingEvent::with_data(types::TIMER, json!({ "action": "adjust" }));
-    assert_eq!(bad_adjust.timer_command(), None);
 }
 
 #[tokio::test]
@@ -420,6 +366,9 @@ async fn music_frames_roundtrip_and_decode() {
     assert_eq!(hello.hello_device_id(), Some("dev"));
     let ww = WyomingEvent::hello_wakeword("dev", "core", "Kitchen");
     assert_eq!(ww.data["role"], json!("wakeword"));
+    let timers = WyomingEvent::hello_timers("dev", "core", "Kitchen");
+    assert_eq!(timers.hello_role(), "timers");
+    assert_eq!(timers.hello_name(), Some("Kitchen"));
 }
 
 #[tokio::test]
@@ -714,37 +663,57 @@ async fn payload_at_the_cap_is_accepted() {
 }
 
 #[test]
-fn timers_report_round_trips_and_tolerates_bad_entries() {
-    let t = ReportedTimer {
+fn timers_frame_round_trips_and_tolerates_bad_entries() {
+    let t = SharedTimer {
         id: 3,
         label: "pasta".into(),
         duration_secs: 600,
-        remaining_secs: 125,
+        remaining_ms: 125_000,
         ringing: false,
+        device_id: "dev-k".into(),
+        display: "Kitchen".into(),
+        own: true,
     };
-    let ev = WyomingEvent::timers_report(std::slice::from_ref(&t));
+    let ev = WyomingEvent::timers(std::slice::from_ref(&t));
     assert_eq!(ev.event_type, "anamanti-timers");
     assert_eq!(
         ev.data,
         json!({ "timers": [{ "id": 3, "label": "pasta", "duration_secs": 600,
-                             "remaining_secs": 125, "ringing": false }] })
+                             "remaining_ms": 125_000, "ringing": false,
+                             "device_id": "dev-k", "display": "Kitchen", "own": true }] })
     );
-    assert_eq!(ev.reported_timers(), Some(vec![t]));
+    assert_eq!(ev.shared_timers(), Some(vec![t]));
 
     // Empty list = "no timers"; a different frame = None.
+    assert_eq!(WyomingEvent::timers(&[]).shared_timers(), Some(vec![]));
     assert_eq!(
-        WyomingEvent::timers_report(&[]).reported_timers(),
-        Some(vec![])
+        WyomingEvent::new(types::TIMER_DISMISS).shared_timers(),
+        None
     );
-    assert_eq!(WyomingEvent::new(types::TIMER).reported_timers(), None);
 
     // Missing optional fields default; an entry without an id is skipped.
     let loose = WyomingEvent::with_data(
         types::TIMERS,
         json!({ "timers": [{ "id": 1 }, { "label": "no id" }] }),
     );
-    let got = loose.reported_timers().unwrap();
+    let got = loose.shared_timers().unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].id, 1);
-    assert!(got[0].label.is_empty() && !got[0].ringing);
+    assert!(got[0].label.is_empty() && !got[0].ringing && !got[0].own);
+}
+
+#[test]
+fn timer_dismiss_round_trips_and_skips_bad_ids() {
+    let ev = WyomingEvent::timer_dismiss(&[4, 9]);
+    assert_eq!(ev.timer_dismiss_ids(), Some(vec![4, 9]));
+    assert_eq!(
+        WyomingEvent::timer_dismiss(&[]).timer_dismiss_ids(),
+        Some(vec![])
+    );
+    let loose = WyomingEvent::with_data(
+        types::TIMER_DISMISS,
+        json!({ "ids": [1, "x", -2, 5_000_000_000u64, 3] }),
+    );
+    assert_eq!(loose.timer_dismiss_ids(), Some(vec![1, 3]));
+    assert_eq!(WyomingEvent::interrupt().timer_dismiss_ids(), None);
 }

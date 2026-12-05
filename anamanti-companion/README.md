@@ -144,7 +144,7 @@ flutter run                                # attached Android phone or iOS simul
 | **Music now playing** | Show it (read-only in v1). | Web: `GET /music/nowplaying.json` (`{ok, linked, radio, now_playing}`). |
 | **System status** | Show the admin console's **Overview** page (live pipeline with Local/LAN/Cloud per stage, displays, latency). | Web: `GET /overview.json`. It returns status and tier labels, and only "is a key set" bits for secrets, never the keys. |
 | **Pipeline status** | Get it **through the web APIs** (not new Wyoming frames). | As above. But the web server is loopback-only (see the decision below). |
-| **Timers** | Show **every timer on every display**. | **Nothing.** Timers belong to each display (`anamanti-timer` is Core → device, fire-and-forget). The Core only sees a display's timers in the per-turn timer context. A new device → Core report is needed. |
+| **Timers** | Show **every timer on every display**. | **Nothing.** Timers belong to each display (`anamanti-timer` is Core → device, fire-and-forget). The Core only sees a display's timers in the per-turn timer context. A new device → Core report is needed. *(Superseded 2026-12-05: the Core now owns every timer and serves them from its own list — `plans/TimersPlan.md`.)* |
 | **Network** | **Home network only** (for now). Discovery through mDNS, no remote access. | Matches the locked mDNS / no-IP-fallback decision. |
 
 ## Build plan

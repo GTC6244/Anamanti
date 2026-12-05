@@ -188,13 +188,14 @@ pub(super) static ROUTES: &[Route] = &[
         }),
     ),
     get("/keys.json", Sync(|s, _| Reply::json(keys_json(s)))),
-    // Every display's reported timers (also on the Companion API).
+    // Every timer in the house, by display (also on the Companion API).
     get(
         "/timers.json",
         Sync(|s, _| {
             Reply::json(
-                s.display_timers
-                    .to_json(crate::clock::now_millis() as u64)
+                s.settings()
+                    .timers()
+                    .to_json(crate::timer::now_ms())
                     .to_string(),
             )
         }),

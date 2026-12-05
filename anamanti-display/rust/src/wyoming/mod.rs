@@ -27,6 +27,7 @@ pub mod notify;
 pub mod protocol;
 pub mod push_channel;
 pub mod state;
+pub mod timers_channel;
 pub mod wakeword_channel;
 pub mod weather;
 

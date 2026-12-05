@@ -37,11 +37,14 @@ pub(crate) enum Delivery {
 /// A fully-formed fast-path reply (memory command or System-1 intent): an optional
 /// device action to apply first, the spoken text, and whether to end the follow-up
 /// chain (`end_session`: close on a bare `audio-stop`, no `anamanti-listen`).
+/// `task_done` marks a reply that carried out a request (a timer, a light): it ends the
+/// chain too while `follow_up.end_after_task` is on.
 #[derive(Debug, Clone)]
 pub(crate) struct FastReply {
     pub action: Option<DeviceAction>,
     pub text: String,
     pub end_session: bool,
+    pub task_done: bool,
 }
 
 impl FastReply {
@@ -51,7 +54,14 @@ impl FastReply {
             action: None,
             text: text.into(),
             end_session: false,
+            task_done: false,
         }
+    }
+
+    /// This reply carried out a request (see [`Self::task_done`]).
+    pub fn completing_task(mut self) -> Self {
+        self.task_done = true;
+        self
     }
 
     /// Apply `action` on the device before speaking.
@@ -117,21 +127,16 @@ pub(crate) async fn with_barge_in<T>(
     }
 }
 
-/// The device frame for a [`DeviceAction`], or `None` for a Core-side action
-/// ([`DeviceAction::SetPersonality`]) that has no frame. The **single** mapping used by
-/// both the LLM tools' action channel and the System-1 fast paths, so the two can never
-/// drive the display differently.
+/// The device frame for a [`DeviceAction`], or `None` for a Core-side action (the
+/// personality and the timers, which reach the displays over their notify channels)
+/// that has no frame. The **single** mapping used by both the LLM tools' action channel
+/// and the System-1 fast paths, so the two can never drive the display differently.
 pub(crate) fn device_action_event(action: &DeviceAction) -> Option<WyomingEvent> {
     Some(match action {
-        DeviceAction::SetPersonality { .. } => return None,
-        DeviceAction::StartTimer {
-            label,
-            duration_secs,
-        } => WyomingEvent::timer_start(*duration_secs, label.as_deref()),
-        DeviceAction::CancelTimer { label } => WyomingEvent::timer_cancel(label.as_deref()),
-        DeviceAction::AdjustTimer { label, delta_secs } => {
-            WyomingEvent::timer_adjust(*delta_secs, label.as_deref())
-        }
+        DeviceAction::SetPersonality { .. }
+        | DeviceAction::StartTimer { .. }
+        | DeviceAction::CancelTimer { .. }
+        | DeviceAction::AdjustTimer { .. } => return None,
         DeviceAction::ShowRecipe(recipe) => {
             WyomingEvent::recipe(serde_json::to_value(recipe).unwrap_or(serde_json::Value::Null))
         }
@@ -170,26 +175,63 @@ pub(crate) fn device_action_event(action: &DeviceAction) -> Option<WyomingEvent>
 }
 
 /// Apply one [`DeviceAction`]: a Core-side personality change goes to the live
-/// settings (it takes effect on the next turn's snapshot); everything else is written
-/// to the device as its frame. A write failure is returned for the caller to log —
-/// the device dropping mid-turn is handled by the surrounding turn logic.
+/// settings (it takes effect on the next turn's snapshot), a timer action changes the
+/// household timer list (which every display hears about on its notify channel), and
+/// everything else is written to the device as its frame. `device_id` is the speaking
+/// display — where a new timer rings unless the action names another. A write failure
+/// is returned for the caller to log — the device dropping mid-turn is handled by the
+/// surrounding turn logic.
 pub(crate) async fn apply_device_action<W>(
     action: &DeviceAction,
     writer: &mut W,
     settings: &SharedSettings,
+    device_id: Option<&str>,
 ) -> Result<()>
 where
     W: tokio::io::AsyncWrite + Unpin,
 {
-    if let DeviceAction::SetPersonality { name } = action {
-        match settings.set_active_personality(name) {
-            Ok(label) => log::info!(
-                "personality set to {}",
-                label.as_deref().unwrap_or("normal (off)")
-            ),
-            Err(e) => log::warn!("set_personality ignored: {e}"),
+    let timers = settings.timers();
+    let now = crate::timer::now_ms();
+    match action {
+        DeviceAction::SetPersonality { name } => {
+            match settings.set_active_personality(name) {
+                Ok(label) => log::info!(
+                    "personality set to {}",
+                    label.as_deref().unwrap_or("normal (off)")
+                ),
+                Err(e) => log::warn!("set_personality ignored: {e}"),
+            }
+            return Ok(());
         }
-        return Ok(());
+        DeviceAction::StartTimer {
+            label,
+            duration_secs,
+            display,
+        } => {
+            let owner = display.as_deref().or(device_id).unwrap_or_default();
+            if owner.is_empty() {
+                // It could never ring; the tool and System-1 refuse this case up front.
+                log::warn!("timer not started: the display didn't identify itself");
+                return Ok(());
+            }
+            let t = timers.start(owner, label.as_deref(), *duration_secs, now);
+            log::info!("timer {} started: {}s on {owner:?}", t.id, t.duration_secs);
+            return Ok(());
+        }
+        DeviceAction::CancelTimer { label } => {
+            let gone = timers.cancel(label.as_deref(), device_id, now);
+            log::info!("cancelled {} timer(s) (label {label:?})", gone.len());
+            return Ok(());
+        }
+        DeviceAction::AdjustTimer { label, delta_secs } => {
+            let changed = timers.adjust(label.as_deref(), device_id, *delta_secs, now);
+            log::info!(
+                "adjusted {} timer(s) by {delta_secs}s (label {label:?})",
+                changed.len()
+            );
+            return Ok(());
+        }
+        _ => {}
     }
     if let Some(event) = device_action_event(action) {
         protocol::write_event(writer, &event).await?;
@@ -205,11 +247,12 @@ pub(crate) async fn drain_device_actions<W>(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<DeviceAction>,
     writer: &mut W,
     settings: &SharedSettings,
+    device_id: Option<&str>,
 ) where
     W: tokio::io::AsyncWrite + Unpin,
 {
     while let Ok(action) = rx.try_recv() {
-        if let Err(e) = apply_device_action(&action, writer, settings).await {
+        if let Err(e) = apply_device_action(&action, writer, settings, device_id).await {
             log::warn!("failed to relay device action to the device: {e:#}");
             break;
         }
@@ -217,20 +260,22 @@ pub(crate) async fn drain_device_actions<W>(
 }
 
 /// Close out a spoken turn: send the follow-up `anamanti-listen` frame (when enabled,
-/// audio was produced, and the chain cap allows it) **before** the final `audio-stop`
-/// (the device ends its turn on the first stop). Shared by the normal reply path and the
-/// fast path so both invite follow-ups identically.
+/// audio was produced, the chain cap allows it, and the conversation isn't over —
+/// `end_session`) **before** the final `audio-stop` (the device ends its turn on the
+/// first stop). Shared by the normal reply path and the fast path so both invite
+/// follow-ups identically.
 pub(crate) async fn emit_follow_up_and_stop<W>(
     writer: &mut W,
     follow_up: &FollowUpConfig,
     audio_started: bool,
     reply: &str,
     followup_depth: u32,
+    end_session: bool,
 ) where
     W: tokio::io::AsyncWrite + Unpin,
 {
     let within_cap = follow_up.max_chain == 0 || followup_depth < follow_up.max_chain;
-    if follow_up.enabled && audio_started && within_cap {
+    if follow_up.enabled && audio_started && within_cap && !end_session {
         let next_depth = followup_depth + 1;
         let wait_secs = if reply_is_question(reply) {
             follow_up.question_wait_secs
@@ -418,11 +463,12 @@ impl Pipeline {
         let connector = ctx.connector;
         let dump = ctx.dump.as_ref();
         let followup_depth = ctx.followup_depth;
+        let device_id = ctx.device_ctx.device_id.as_deref();
         let mut tts_ms = None;
 
         let drive = async {
             if let Some(action) = &reply.action {
-                if apply_device_action(action, writer, &self.settings)
+                if apply_device_action(action, writer, &self.settings, device_id)
                     .await
                     .is_err()
                 {
@@ -462,24 +508,18 @@ impl Pipeline {
                     }
                 }
             }
-            if reply.end_session {
-                // End the follow-up chain: no `listen` frame, just close the audio
-                // stream so the device leaves SPEAKING and returns to IDLE.
-                if audio_started {
-                    protocol::write_event(writer, &WyomingEvent::audio_stop(0))
-                        .await
-                        .ok();
-                }
-            } else {
-                emit_follow_up_and_stop(
-                    writer,
-                    &self.follow_up,
-                    audio_started,
-                    &reply.text,
-                    followup_depth,
-                )
-                .await;
-            }
+            // End the follow-up chain (no `listen` frame, just close the audio stream so
+            // the device returns to IDLE) when the reply says so or carried out a request.
+            let end = reply.end_session || (reply.task_done && self.follow_up.end_after_task);
+            emit_follow_up_and_stop(
+                writer,
+                &self.follow_up,
+                audio_started,
+                &reply.text,
+                followup_depth,
+                end,
+            )
+            .await;
             Delivery::Completed
         };
         let delivery = match with_barge_in(reader, drive).await {
@@ -564,16 +604,18 @@ mod tests {
     fn fast_path_actions_map_to_the_same_frames_as_before() {
         // The fast paths used to write these frames directly; routing them through the
         // shared DeviceAction mapping must leave the wire identical.
+        // Timers are Core-side now: no frame on the turn socket.
         assert_eq!(
             device_action_event(&DeviceAction::StartTimer {
                 label: None,
-                duration_secs: 600
+                duration_secs: 600,
+                display: None,
             }),
-            Some(WyomingEvent::timer_start(600, None))
+            None
         );
         assert_eq!(
             device_action_event(&DeviceAction::CancelTimer { label: None }),
-            Some(WyomingEvent::timer_cancel(None))
+            None
         );
         assert_eq!(
             device_action_event(&DeviceAction::DismissWeather),
@@ -616,12 +658,72 @@ mod tests {
             Some(WyomingEvent::music_screen("fullscreen"))
         );
         let mut wire: Vec<u8> = Vec::new();
-        apply_device_action(&action, &mut wire, &settings)
+        apply_device_action(&action, &mut wire, &settings, None)
             .await
             .unwrap();
         // The choice is per display (recorded by the `music_screen` tool), never a
         // household-wide setting.
         assert!(settings.music_display_pins().is_empty());
         assert_eq!(wire, WyomingEvent::music_screen("fullscreen").to_bytes());
+    }
+
+    #[tokio::test]
+    async fn timer_actions_change_the_core_timer_list_and_write_nothing() {
+        let settings = crate::settings::SharedSettings::fixed(
+            std::sync::Arc::new(crate::llm::mock::MockLlm::default()),
+            "mock",
+            None,
+        );
+        let mut wire: Vec<u8> = Vec::new();
+        let start = |label: &str, display: Option<&str>| DeviceAction::StartTimer {
+            label: Some(label.into()),
+            duration_secs: 300,
+            display: display.map(str::to_string),
+        };
+        apply_device_action(&start("pasta", None), &mut wire, &settings, Some("dev-k"))
+            .await
+            .unwrap();
+        apply_device_action(
+            &start("tea", Some("dev-b")),
+            &mut wire,
+            &settings,
+            Some("dev-k"),
+        )
+        .await
+        .unwrap();
+        let timers = settings.timers().list();
+        assert_eq!(timers.len(), 2);
+        assert_eq!(timers[0].device_id, "dev-k");
+        assert_eq!(timers[1].device_id, "dev-b", "a named display rings it");
+        apply_device_action(
+            &DeviceAction::AdjustTimer {
+                label: Some("pasta".into()),
+                delta_secs: 60,
+            },
+            &mut wire,
+            &settings,
+            Some("dev-k"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(settings.timers().list()[1].duration_secs, 360);
+        apply_device_action(
+            &DeviceAction::CancelTimer {
+                label: Some("tea".into()),
+            },
+            &mut wire,
+            &settings,
+            Some("dev-k"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(settings.timers().list().len(), 1);
+        assert!(wire.is_empty(), "timers never write to the turn socket");
+
+        // No display identity and no named display: nothing that could ring, so no timer.
+        apply_device_action(&start("ghost", None), &mut wire, &settings, None)
+            .await
+            .unwrap();
+        assert_eq!(settings.timers().list().len(), 1);
     }
 }

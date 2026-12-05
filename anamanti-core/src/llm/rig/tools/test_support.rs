@@ -305,6 +305,7 @@ pub(crate) fn fully_configured_deps() -> ToolDeps {
         )),
         camera: Some(crate::camera::tests::hub()),
         music_display: Some(Arc::new(crate::music::MusicDisplayRouter::new())),
+        timers: None,
     }
 }
 
@@ -356,7 +357,7 @@ pub(crate) fn fully_configured_tools() -> Tools {
 
 /// The device tools plus `internet_search` over a canned [`StaticSearch`] result.
 pub(crate) fn tools_with_search(result: &'static str) -> Tools {
-    let mut tools = super::device::tools();
+    let mut tools = super::device::tools(None);
     tools.push(super::search::internet_search(Arc::new(StaticSearch(
         result,
     ))));

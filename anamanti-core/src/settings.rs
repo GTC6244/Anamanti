@@ -1413,6 +1413,11 @@ pub struct LlmFactory {
     /// `music_screen` tools (which record the requesting display), the display's
     /// on-screen toggle, and the now-playing push. Created once per Core.
     pub music_display: Arc<MusicDisplayRouter>,
+    /// Every timer in the house (`plans/TimersPlan.md`), shared by every rebuilt
+    /// backend's timer tools, the System-1 timer fast paths, the prompt's timer block and
+    /// the displays' notify channels. Created once per Core; `main` points it at
+    /// `timers_path`.
+    pub timers: Arc<crate::timer::TimerService>,
 }
 
 impl LlmFactory {
@@ -1540,6 +1545,7 @@ impl LlmFactory {
             home_assistant: self.home_assistant.clone().filter(|h| h.is_configured()),
             camera: self.camera.clone(),
             music_display: Some(self.music_display.clone()),
+            timers: Some(self.timers.clone()),
         }
     }
 
@@ -2552,6 +2558,7 @@ impl SharedSettings {
             home_assistant: None,
             camera: None,
             music_display: Default::default(),
+            timers: Default::default(),
         };
         Self::new(
             factory,
@@ -2920,6 +2927,11 @@ impl SharedSettings {
     /// each display chose since). One per Core; see [`MusicDisplayRouter`].
     pub fn music_display_router(&self) -> Arc<MusicDisplayRouter> {
         self.factory.music_display.clone()
+    }
+
+    /// Every timer in the house. One per Core; see [`crate::timer::TimerService`].
+    pub fn timers(&self) -> &Arc<crate::timer::TimerService> {
+        &self.factory.timers
     }
 
     /// Set the active personality by spoken/typed name (the `set_personality` voice tool).
@@ -3402,6 +3414,7 @@ mod tests {
             home_assistant: None,
             camera: None,
             music_display: Default::default(),
+            timers: Default::default(),
         }
     }
 

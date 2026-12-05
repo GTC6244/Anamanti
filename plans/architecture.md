@@ -472,9 +472,9 @@ predictable memory use and no GC pauses under the 1 GB limit.
   `COMPANION_ROUTES` (`/overview.json`, `/music/nowplaying.json`, `/timers.json`), `GET`
   only, and any request with an `Origin` header is refused (no browser page can read it).
   No auth (read-only, owner decision 2026-10-22). Its port is advertised in the mDNS TXT
-  record as `companion_port`. `/timers.json` is the Core's mirror of every display's
-  `anamanti-timers` report (`timer::DisplayTimers`, keyed by `device_id`, dropped when that
-  display's notify channel closes; `remaining_secs` recomputed per request). The phone
+  record as `companion_port`. `/timers.json` is the Core's own household timer list
+  (`timer::TimerService`, grouped by display; `remaining_secs` recomputed per request —
+  see `plans/TimersPlan.md`). The phone
   lists/deletes memories over the Wyoming memory frames, exactly as the Display does.
 - **Household / home context** (`settings::Household`, editable at `GET /household`
   on the config page): a persisted record of the home **location + units** and a
@@ -584,6 +584,14 @@ predictable memory use and no GC pauses under the 1 GB limit.
   Anamanti Core ends the turn (empty transcript + `audio-stop`) and the device **sleeps**;
   the chain continues only while the user keeps responding (bounded by the optional
   `follow_up.max_chain`, default unlimited). See `Plan.MD` (Follow-up listening).
+  **The Core skips the `anamanti-listen` frame when the conversation is over**
+  (`orchestrator::closing`, `plans/EndConversationPlan.md`): after a reply whose tool calls
+  carried out a request with none failing (`follow_up.end_after_task`, default on — the rig
+  engine reports each call's `ToolOutcome`; a System-1 or Home Assistant fast reply marks
+  itself `completing_task`), after the model's `end_conversation` tool, and after a reply
+  that ended with a stock "anything else?" closer (dropped before TTS). A follow-up turn
+  whose transcript is only a dismissal ("thanks", "that's all", "no") closes with a bare
+  `audio-stop` before System-1 or the LLM.
 - **In-app AEC:** not shipped. Investigated on real hardware (Echo Show 8): the platform
   `VOICE_COMMUNICATION` AEC preset is reachable but doesn't actually cancel on this
   device, and a software NLMS canceller is net-negative for this flush-on-wake barge-in
@@ -613,23 +621,19 @@ predictable memory use and no GC pauses under the 1 GB limit.
 - **`anamanti-interrupt`** (device → Anamanti Core): a project-local barge-in frame that
   tells the Anamanti Core to abort the in-flight LLM generation + TTS at once, rather
   than only learning of the interruption when the socket drops.
-- **`anamanti-timer`** (Anamanti Core → device): a project-local **device-action** frame
-  (`data.action` = `start`/`cancel`/`adjust`; `duration_secs` or signed `delta_secs` +
-  optional `label`). Emitted when an LLM **tool** the model called on the Mac
-  (`set_timer` / `cancel_timer` / `adjust_timer`) asks to act on the device. The device
-  owns the resulting state — unlimited concurrent countdowns, the on-screen UI, and the
-  alarm — so a timer keeps running after the turn's socket closes and even if the Mac
-  disconnects. An `adjust` carries only the signed delta (the device holds the
-  authoritative deadline), which the device applies to the running timer's remaining
-  time (floored at 1s, capped at the 24h max) and re-emits `timerStarted` to re-anchor
-  the UI. When a timer fires it rings a loud
+- **Timers** (`plans/TimersPlan.md`): the Core owns every timer (`timer::TimerService`,
+  saved to `timers_path`). The timer tools and System-1 fast paths change that list
+  Core-side (no turn-socket frame); each display gets the full list on its own
+  `role=timers` channel (`anamanti-timers`, below) and runs its own timers' countdowns and alarm
+  locally, so an alarm still sounds when the Mac is unreachable. *(Before 2026-12-05 the
+  device owned its timers and an `anamanti-timer` start/cancel/adjust frame rode the turn
+  socket; that frame is gone.)* When a timer fires the display rings a loud
   two-strike **bell** locally, then (if the Mac is reachable) requests the spoken
   announcement over **`anamanti-speak`**; bell-only when offline. The alarm then
   **repeats every 5 s** (bell + the cached voice) until turned off — the display's
-  "Cancel timer" button (FRB `dismiss_timer(id)`) or a voice cancel (an unlabeled cancel
-  while one rings silences only the ringing timers). A ringing timer stays in the device's
-  timer registry (so it counts as running in the turn context), and a repeat is skipped
-  while a voice turn is in flight. See §8.
+  "Cancel timer" button (FRB `dismiss_timer(id)`, sent up as `anamanti-timer-dismiss`)
+  or a voice cancel from any display (an unlabeled cancel while one rings silences only
+  the ringing timers). A repeat is skipped while a voice turn is in flight. See §8.
 - **`anamanti-speak`** (device → Anamanti Core): a project-local frame (`data.text`)
   asking the Anamanti Core to synthesize the text with Piper and stream the audio
   (`audio-start`/`audio-chunk`…/`audio-stop`) straight back on the same socket. A
@@ -822,12 +826,17 @@ mDNS + `instance_id` pin the voice path uses):
 - **`anamanti-notify-ack`** (device → Anamanti Core): reserved for a later
   delivery-tracking phase (store-and-forward across reconnects); the constructor exists
   in the shared `anamanti-protocol` crate but nothing sends it yet.
-- **`anamanti-timers`** (device → Anamanti Core, up this same notify socket): the device's
-  **full** timer list (`data.timers[]` = `ReportedTimer {id, label, duration_secs,
-  remaining_secs, ringing}`; empty = none), sent right after the hello on every (re)connect
-  and again on each start/adjust/cancel/fire/dismiss, so the Core can show every display's
-  timers. `engine/timer.rs` signals a `watch` on each mutation and the push driver's optional
-  `Outbound` rebuilds the frame at send time; weather/music channels send nothing up.
+- **`anamanti-timers`** (Anamanti Core → device, on the display's **own** persistent
+  `role=timers` channel — opened beside the notify channel by `start_notify_channel`, so
+  the notify channel stays visual-only): the
+  household's **full** timer list (`data.timers[]` = `SharedTimer {id, label,
+  duration_secs, remaining_ms, ringing, device_id, display, own}`; empty = none), sent
+  when the channel opens and again on every change. `own` marks the timers the receiving
+  display rings; `remaining_ms` is relative so a skewed device clock can't misplace it.
+- **`anamanti-timer-dismiss`** (device → Anamanti Core, up the same timers channel): the
+  timer ids the display's "Cancel timer" button turned off (`data.ids[]`). The display
+  keeps them pending and resends them (the push driver's optional `Outbound`) after every
+  reconnect until the Core's list drops them. Weather/music channels send nothing up.
 - The **ambient weather push** reuses this same persistent-channel design: the device
   opens a *third* long-lived connection (`rust/src/wyoming/weather.rs`, started by
   `start_weather_channel`) with an `anamanti-hello` carrying `data.role="weather"`, which
@@ -1174,8 +1183,10 @@ No protocol, device, or Flutter changes are needed — build + test with
 ### 8.3 Adding a **device action** (spans all layers)
 
 Worked example: **timers** (`set_timer` / `cancel_timer` / `adjust_timer`). The flow is
-model → Mac tool → `DeviceAction` → `anamanti-timer` frame → device timer manager →
-FRB event → Flutter UI. To add a new action, mirror these steps (note `adjust_timer`
+model → Mac tool → `DeviceAction` → the Core's `TimerService` → `anamanti-timers` on the
+`role=timers` channel → device timer manager → FRB event → Flutter UI (since 2026-12-05 the
+Core owns the state; most device actions still go straight to the device as a turn-socket
+frame). To add a new action, mirror these steps (note `adjust_timer`
 reuses the existing `timerStarted` FRB event to re-anchor the UI rather than adding a
 new one — see step 6's "prefer an existing payload" note):
 

@@ -15,7 +15,7 @@
 //! FRB layer turns those into stream events for Flutter).
 //!
 //! A channel may also carry an optional [`Outbound`] report (the notify channel's
-//! `anamanti-timers` list): the driver sends its current frame right after the hello on
+//! `anamanti-timer-dismiss` list): the driver sends its current frame right after the hello on
 //! every (re)connect and again whenever its `watch` signals a change, alongside the read
 //! loop. The read future is kept alive across loop iterations (never dropped mid-frame),
 //! because `protocol::read_event` is not cancellation-safe.
@@ -226,7 +226,7 @@ async fn send_outbound(
 mod tests {
     use super::*;
     use crate::wyoming::discovery::WyomingEndpoint;
-    use crate::wyoming::protocol::{types, ReportedTimer};
+    use crate::wyoming::protocol::types;
     use std::net::{IpAddr, SocketAddr};
     use std::sync::atomic::AtomicU32;
     use tokio::io::AsyncWriteExt;
@@ -246,14 +246,8 @@ mod tests {
         cache
     }
 
-    fn timers_frame(id: u32) -> WyomingEvent {
-        WyomingEvent::timers_report(&[ReportedTimer {
-            id,
-            label: "pasta".into(),
-            duration_secs: 300,
-            remaining_secs: 120,
-            ringing: false,
-        }])
+    fn report_frame(id: u32) -> WyomingEvent {
+        WyomingEvent::timer_dismiss(&[id])
     }
 
     /// Drive `channel` against the mock until the first notify frame arrives, returning it.
@@ -304,7 +298,7 @@ mod tests {
                 hello: WyomingEvent::hello("dev-1", "", "Kitchen"),
                 outbound: Some(Outbound {
                     changes: rx,
-                    frame: Box::new(move || timers_frame(frame_id.load(Ordering::SeqCst))),
+                    frame: Box::new(move || report_frame(frame_id.load(Ordering::SeqCst))),
                 }),
             },
         );
@@ -314,12 +308,12 @@ mod tests {
         let mut reader = BufReader::new(r);
         // Hello first, then the current report immediately.
         assert_eq!(next(&mut reader).await.event_type, types::ANAMANTI_HELLO);
-        assert_eq!(next(&mut reader).await, timers_frame(1));
+        assert_eq!(next(&mut reader).await, report_frame(1));
 
         // A change resends the freshly built report.
         current.store(2, Ordering::SeqCst);
         tx.send_replace(());
-        assert_eq!(next(&mut reader).await, timers_frame(2));
+        assert_eq!(next(&mut reader).await, report_frame(2));
 
         // A push frame split mid-way, with an outbound change landing in between: the
         // report still goes out, and the half-read frame is not lost.
@@ -332,7 +326,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         current.store(3, Ordering::SeqCst);
         tx.send_replace(());
-        assert_eq!(next(&mut reader).await, timers_frame(3));
+        assert_eq!(next(&mut reader).await, report_frame(3));
         w.write_all(tail).await.unwrap();
         w.flush().await.unwrap();
 

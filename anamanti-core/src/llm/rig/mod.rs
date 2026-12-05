@@ -443,6 +443,7 @@ async fn run_tools(
     text: String,
     calls: Vec<ToolCall>,
     ctx: &tools::ToolCtx<'_>,
+    outcomes: Option<&crate::llm::OutcomeSink>,
 ) {
     let mut content: Vec<AssistantContent> = Vec::with_capacity(calls.len() + 1);
     if !text.trim().is_empty() {
@@ -460,10 +461,18 @@ async fn run_tools(
             call.function.arguments
         );
         let tool_start = Instant::now();
-        let result = tools
+        let outcome = tools
             .dispatch_with(&call.function.name, &call.function.arguments, ctx)
-            .await
-            .unwrap_or_else(|e| crate::http::redact_secrets(&format!("tool error: {e:#}")));
+            .await;
+        if let Some(sink) = outcomes {
+            let _ = sink.send(crate::llm::ToolOutcome {
+                tool: call.function.name.clone(),
+                kind: tools::tool_kind(&call.function.name, &call.function.arguments),
+                ok: outcome.is_ok(),
+            });
+        }
+        let result =
+            outcome.unwrap_or_else(|e| crate::http::redact_secrets(&format!("tool error: {e:#}")));
         log::info!(
             "rig tool result: {} in {}ms ({} chars): {}",
             call.function.name,
@@ -492,6 +501,7 @@ fn run_turn(
         let defs = tools.definitions().to_vec();
         let actions = turn.actions;
         let device_id = turn.device_id;
+        let outcomes = turn.outcomes;
         let stream_rounds = defs.is_empty() || model.streams_tool_calls();
         let mut messages = seed_messages(turn.history, turn.user_message);
         let mut reply = ReplyJoin::default();
@@ -574,7 +584,7 @@ fn run_turn(
                 actions: actions.as_ref(),
                 device_id: device_id.as_deref(),
             };
-            run_tools(&tools, &mut messages, text, calls, &ctx).await;
+            run_tools(&tools, &mut messages, text, calls, &ctx, outcomes.as_ref()).await;
         }
         log::info!("rig LLM turn complete in {}ms", started.elapsed().as_millis());
     };

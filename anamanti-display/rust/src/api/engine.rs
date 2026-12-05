@@ -1078,6 +1078,7 @@ static NOTIFY: ChannelSlot = std::sync::OnceLock::new();
 static WEATHER: ChannelSlot = std::sync::OnceLock::new();
 static MUSIC: ChannelSlot = std::sync::OnceLock::new();
 static WAKEWORD: ChannelSlot = std::sync::OnceLock::new();
+static TIMERS: ChannelSlot = std::sync::OnceLock::new();
 
 /// Start a persistent push channel on its own thread + current-thread runtime, replacing
 /// any channel already in `slot` (so it can be restarted when the pinned orchestrator
@@ -1157,7 +1158,8 @@ fn stop_channel(slot: &ChannelSlot) {
 /// Open the persistent proactive-notification channel and stream pushed
 /// notifications to Dart. Replaces any channel already running (so it can be
 /// restarted when the pinned orchestrator changes). The channel dials the pinned
-/// orchestrator and reconnects with backoff for the life of the subscription.
+/// orchestrator and reconnects with backoff for the life of the subscription. It also
+/// opens the household timers channel (`role=timers`) beside it.
 pub fn start_notify_channel(
     config: NotifyConfig,
     sink: StreamSink<NotifyEvent>,
@@ -1170,6 +1172,36 @@ pub fn start_notify_channel(
     } = config;
     // Remember this display's id for the per-turn `audio-start` + music-control stamps.
     crate::engine::set_device_id(&device_id);
+    // The household timers ride their own channel, opened and closed with this one so
+    // the Dart API is unchanged (plans/TimersPlan.md).
+    {
+        let device_id = device_id.clone();
+        let device_name = device_name.clone();
+        start_channel(
+            &TIMERS,
+            "timers",
+            &orchestrator_key,
+            discovery_timeout_secs,
+            move |cache, timeout, key, running| async move {
+                crate::wyoming::timers_channel::run(
+                    &cache,
+                    timeout,
+                    key,
+                    device_id,
+                    device_name,
+                    running,
+                    // This display's "Cancel timer" dismissals, up to the Core.
+                    crate::engine::timer::dismiss_outbound(),
+                    // The household list: run this display's timers from it.
+                    |timers| {
+                        crate::engine::timer::apply_core_timers(timers);
+                        true
+                    },
+                )
+                .await
+            },
+        )?;
+    }
     start_channel(
         &NOTIFY,
         "notify",
@@ -1183,8 +1215,6 @@ pub fn start_notify_channel(
                 device_id,
                 device_name,
                 running,
-                // Keep the Core's view of this display's timers current.
-                Some(crate::engine::timer::report_outbound()),
                 move |note| {
                     sink.add(NotifyEvent {
                         id: note.id,
@@ -1203,6 +1233,7 @@ pub fn start_notify_channel(
 /// Stop the proactive-notification channel (if any) and join its thread. Idempotent.
 pub fn stop_notify_channel() {
     stop_channel(&NOTIFY);
+    stop_channel(&TIMERS);
 }
 
 // ---------------------------------------------------------------------------

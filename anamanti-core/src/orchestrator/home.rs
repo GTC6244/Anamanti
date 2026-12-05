@@ -48,8 +48,33 @@ impl Pipeline {
         log::info!("home fast path: {transcript:?} → {text:?} in {elapsed}ms");
         ctx.timing.path = Some("home".to_string());
         ctx.timing.fetch_ms = Some(elapsed);
-        let reply = FastReply::say(text);
+        let reply = home_reply(text);
         let delivery = self.speak_fast_reply(ctx, &reply).await;
         Some((reply.text, delivery))
+    }
+}
+
+/// The fast reply for a home command's spoken result: a command carried out closes the
+/// mic; a failure ("couldn't reach Home Assistant") keeps it open for a retry.
+fn home_reply(text: String) -> FastReply {
+    let failed = crate::home_assistant::is_failure_reply(&text);
+    let reply = FastReply::say(text);
+    if failed {
+        reply
+    } else {
+        reply.completing_task()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home_assistant::{pt, UNREACHABLE};
+
+    #[test]
+    fn a_carried_out_command_completes_the_task_and_a_failure_does_not() {
+        assert!(home_reply("Turned off the office lights.".into()).task_done);
+        assert!(!home_reply(UNREACHABLE.into()).task_done);
+        assert!(!home_reply(pt::UNREACHABLE.into()).task_done);
     }
 }

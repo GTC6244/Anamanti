@@ -18,6 +18,7 @@
   "promptlog_path": "anamanti_promptlog.jsonl",
   "helix_path": "anamanti_helix",
   "settings_path": "anamanti_settings.json",
+  "timers_path": "anamanti_timers.json",
   "audio_dump_dir": null,
   "system_prompt": null,
   "home_address": {
@@ -97,7 +98,8 @@
     "question_wait_secs": 10,
     "reply_wait_secs": 5,
     "history_turns": 5,
-    "history_window_secs": 600
+    "history_window_secs": 600,
+    "end_after_task": true
   },
 
   "music": {

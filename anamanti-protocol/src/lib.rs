@@ -235,26 +235,24 @@ pub mod types {
     /// failure a speakable `message`). Never carries the claimed `user_key`.
     pub const PAIR_RESULT: &str = "anamanti-pair-result";
 
-    // ---- Device-action frames (Phase 2: on-device timers/alarms) ----
+    // ---- Timers (Core-owned; plans/TimersPlan.md) ----
     //
-    // A tool the LLM calls on the Mac emits a **device action** that the pipeline
-    // relays to the Echo Show as this project-local frame. The device owns the
-    // action's state (unlimited concurrent timers, the countdown UI, and the alarm
-    // sound), so it keeps working if the Mac disconnects.
+    // The Core owns every timer in the household. Each display gets the full list on
+    // its own persistent `role=timers` channel and runs its own timers' countdowns and
+    // alarms locally from it, so an alarm still rings if the Mac drops off the LAN.
 
-    /// orchestrator → device: start or cancel a timer (data: `action` =
-    /// `"start"`/`"cancel"`; for `start`: `duration_secs` + optional `label`; for
-    /// `cancel`: optional `label`, where an absent/null label cancels all timers).
-    pub const TIMER: &str = "anamanti-timer";
-
-    /// device → orchestrator, on the persistent `role=notify` channel: the device's
-    /// **full** current timer list (data: `timers` = array of
-    /// `{id, label, duration_secs, remaining_secs, ringing}`; an empty array = no
-    /// timers). Sent right after the channel's `anamanti-hello` and again whenever the
-    /// set changes, so the Core can show every display's timers (the Companion app's
-    /// Timers screen). Purely informational — the device still owns its timers. See
-    /// [`ReportedTimer`](crate::ReportedTimer).
+    /// orchestrator → device, on the persistent `role=timers` channel: the household's
+    /// **full** current timer list (data: `timers` = array of [`SharedTimer`]
+    /// (crate::SharedTimer); an empty array = no timers). Sent right after the channel
+    /// opens and again whenever the set changes. A display counts down and rings the
+    /// timers marked `own`; the rest are other displays' timers.
     pub const TIMERS: &str = "anamanti-timers";
+
+    /// device → orchestrator, on the persistent `role=timers` channel: timers the
+    /// display's "Cancel timer" button turned off (data: `ids` = array of timer ids).
+    /// Resent on every reconnect until the Core's list no longer carries them, so a
+    /// dismissal made while the Mac was unreachable still lands.
+    pub const TIMER_DISMISS: &str = "anamanti-timer-dismiss";
 
     /// device → orchestrator: synthesize `text` with Piper and stream the audio
     /// back on the same socket (data: `text`). Lets a fired on-device timer speak its
@@ -430,26 +428,6 @@ impl Default for AudioFormat {
 // Decoded device-action commands (device side)
 // ---------------------------------------------------------------------------
 
-/// A device-action timer command decoded from an `anamanti-timer` frame (Phase 2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TimerCommand {
-    /// Start a countdown timer for `duration_secs` with an optional spoken `label`.
-    Start {
-        label: Option<String>,
-        duration_secs: u64,
-    },
-    /// Cancel timers matching `label`, or *all* timers when `label` is `None`.
-    Cancel { label: Option<String> },
-    /// Add (`delta_secs > 0`) or remove (`delta_secs < 0`) time on timers matching
-    /// `label`, or on *all* timers when `label` is `None`. The device holds the
-    /// authoritative deadline, so the Mac sends only the signed delta; the device
-    /// re-anchors each timer's remaining time (floored at 1s, capped at the 24h max).
-    Adjust {
-        label: Option<String>,
-        delta_secs: i64,
-    },
-}
-
 /// A recipe-mode command decoded from an `anamanti-recipe` frame. `Show` carries the
 /// recipe object (surfaced to Flutter as a JSON string it parses into the tabs);
 /// `Dismiss` closes the screen.
@@ -523,13 +501,13 @@ pub enum MusicCommand {
     Screen(String),
 }
 
-/// One on-device timer as reported in an `anamanti-timers` frame (device →
-/// orchestrator). Remaining time is relative (`remaining_secs`, at send time) rather
-/// than a wall-clock deadline so a skewed device clock can't misplace it; the Core
-/// anchors it to its own clock on receipt.
+/// One household timer as pushed in an `anamanti-timers` frame (orchestrator →
+/// device). Remaining time is relative (`remaining_ms`, at send time) rather than a
+/// wall-clock deadline so a skewed device clock can't misplace it; the display anchors
+/// it to its own monotonic clock on receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReportedTimer {
-    /// The device-assigned id (stable for the timer's life on that device).
+pub struct SharedTimer {
+    /// The Core-assigned id (stable for the timer's life, across Core restarts).
     pub id: u32,
     /// Spoken label ("pasta"), empty when unlabeled.
     #[serde(default)]
@@ -537,12 +515,21 @@ pub struct ReportedTimer {
     /// Full duration in seconds (after any adjust).
     #[serde(default)]
     pub duration_secs: u64,
-    /// Whole seconds left when the report was sent (0 once due/ringing).
+    /// Milliseconds left when the frame was sent (0 once due).
     #[serde(default)]
-    pub remaining_secs: u64,
-    /// True while the alarm is sounding (fired, not yet dismissed).
+    pub remaining_ms: u64,
+    /// True once the timer is due (its alarm rings until it is dismissed).
     #[serde(default)]
     pub ringing: bool,
+    /// The `device_id` of the display that rings this timer.
+    #[serde(default)]
+    pub device_id: String,
+    /// That display's friendly name ("Kitchen"), may be empty.
+    #[serde(default)]
+    pub display: String,
+    /// True when the receiving display is the one that rings this timer.
+    #[serde(default)]
+    pub own: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -778,17 +765,17 @@ impl WyomingEvent {
         }
     }
 
-    // ---- timer report (device → orchestrator, notify channel) ----
+    // ---- timers (notify channel) ----
 
-    /// An `anamanti-timers` frame carrying the device's full current timer list
+    /// An `anamanti-timers` frame carrying the household's full current timer list
     /// (an empty slice = "no timers").
-    pub fn timers_report(timers: &[ReportedTimer]) -> Self {
+    pub fn timers(timers: &[SharedTimer]) -> Self {
         Self::with_data(types::TIMERS, json!({ "timers": timers }))
     }
 
     /// The timer list from an `anamanti-timers` frame, or `None` for any other frame.
     /// Malformed entries are skipped; a missing/invalid `timers` array reads as empty.
-    pub fn reported_timers(&self) -> Option<Vec<ReportedTimer>> {
+    pub fn shared_timers(&self) -> Option<Vec<SharedTimer>> {
         if self.event_type != types::TIMERS {
             return None;
         }
@@ -804,6 +791,32 @@ impl WyomingEvent {
             })
             .unwrap_or_default();
         Some(entries)
+    }
+
+    /// An `anamanti-timer-dismiss` frame (device → orchestrator): the display turned
+    /// these timers off (an empty slice is a harmless no-op).
+    pub fn timer_dismiss(ids: &[u32]) -> Self {
+        Self::with_data(types::TIMER_DISMISS, json!({ "ids": ids }))
+    }
+
+    /// The timer ids from an `anamanti-timer-dismiss` frame, or `None` for any other
+    /// frame. Non-numeric entries are skipped.
+    pub fn timer_dismiss_ids(&self) -> Option<Vec<u32>> {
+        if self.event_type != types::TIMER_DISMISS {
+            return None;
+        }
+        Some(
+            self.data
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(Value::as_u64)
+                        .filter_map(|id| u32::try_from(id).ok())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
     }
 
     // ---- persistent channels (notify / weather) ----
@@ -850,6 +863,18 @@ impl WyomingEvent {
         name: impl Into<String>,
     ) -> Self {
         Self::hello_with_role("wakeword", device_id, instance_id, name)
+    }
+
+    /// An `anamanti-hello` frame opening the persistent **timers** channel (device →
+    /// orchestrator): `role = "timers"`, so the orchestrator sends the household timer
+    /// list ([`types::TIMERS`]) and accepts the display's dismissals
+    /// ([`types::TIMER_DISMISS`]).
+    pub fn hello_timers(
+        device_id: impl Into<String>,
+        instance_id: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        Self::hello_with_role("timers", device_id, instance_id, name)
     }
 
     fn hello_with_role(
@@ -928,65 +953,6 @@ impl WyomingEvent {
             types::ANAMANTI_NOTIFY_ACK,
             json!({ "id": id.into(), "result": result.into() }),
         )
-    }
-
-    // ---- device actions: timer ----
-
-    /// An `anamanti-timer` **start** action (orchestrator → device): begin a timer for
-    /// `duration_secs` with an optional spoken `label` ("pasta"). The device assigns
-    /// the timer's id and owns its countdown/alarm.
-    pub fn timer_start(duration_secs: u64, label: Option<&str>) -> Self {
-        Self::with_data(
-            types::TIMER,
-            json!({ "action": "start", "duration_secs": duration_secs, "label": label }),
-        )
-    }
-
-    /// An `anamanti-timer` **cancel** action (orchestrator → device): cancel timers
-    /// matching `label`, or *all* timers when `label` is `None`.
-    pub fn timer_cancel(label: Option<&str>) -> Self {
-        Self::with_data(types::TIMER, json!({ "action": "cancel", "label": label }))
-    }
-
-    /// An `anamanti-timer` **adjust** action (orchestrator → device): add
-    /// (`delta_secs > 0`) or remove (`delta_secs < 0`) time on timers matching
-    /// `label`, or on *all* timers when `label` is `None`. The device applies the
-    /// signed delta to its own deadline (it owns the authoritative countdown).
-    pub fn timer_adjust(delta_secs: i64, label: Option<&str>) -> Self {
-        Self::with_data(
-            types::TIMER,
-            json!({ "action": "adjust", "delta_secs": delta_secs, "label": label }),
-        )
-    }
-
-    /// Decode an `anamanti-timer` frame into a [`TimerCommand`], or `None` if this is
-    /// not a timer frame or its `action` is unrecognized. A `start` with no/invalid
-    /// `duration_secs` is rejected (returns `None`).
-    pub fn timer_command(&self) -> Option<TimerCommand> {
-        if self.event_type != types::TIMER {
-            return None;
-        }
-        let label = self
-            .data
-            .get("label")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string);
-        match self.data.get("action").and_then(Value::as_str)? {
-            "start" => {
-                let duration_secs = self.data.get("duration_secs").and_then(Value::as_u64)?;
-                Some(TimerCommand::Start {
-                    label,
-                    duration_secs,
-                })
-            }
-            "cancel" => Some(TimerCommand::Cancel { label }),
-            "adjust" => {
-                let delta_secs = self.data.get("delta_secs").and_then(Value::as_i64)?;
-                Some(TimerCommand::Adjust { label, delta_secs })
-            }
-            _ => None,
-        }
     }
 
     // ---- device actions: recipe ----

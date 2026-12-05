@@ -89,6 +89,10 @@ current STT engine and the current memory embedder, and English must not regress
 on English non-regression + pt parity). Core-only: the Display is left as is (English chrome;
 streamed text may be pt), and the weather screen + ambient push stay English. System-1 handles pt
 after Phase 2 calibration), and
+[`TimersPlan.md`](./plans/TimersPlan.md) (timers owned by the Core: one saved household
+list, pushed to every display over its notify channel and listed in every System-2 prompt;
+a timer rings on the display it was set from unless another is named, and any display can
+query, adjust or turn off any timer), and
 [`CameraPlan.md`](./plans/CameraPlan.md) (live NVR camera view: a pre-System-1 camera fast
 path + `show_camera`/`close_camera` → the `anamanti-camera` frame on the speaking display;
 the device fetches the RTSP URL via `anamanti-get-camera-stream` and plays it through the
@@ -366,8 +370,10 @@ anamanti-core/scripts/build-webui-css.sh
 # GET only (else 405), and refuses any request with an Origin header (403). No auth by
 # owner decision (2026-10-22): it is read-only. Add pairing BEFORE giving it any write.
 # Memory list/delete for the phone go over the existing Wyoming memory frames, as the
-# Display does. /timers.json mirrors what each display reports (`anamanti-timers` up its
-# notify channel; crate::timer::DisplayTimers) — displays still own their timers.
+# Display does. /timers.json is the Core's own timer list (crate::timer::TimerService):
+# the CORE OWNS EVERY TIMER (plans/TimersPlan.md) and pushes the list to each display on
+# its own persistent `role=timers` channel (`anamanti-timers`, opened beside the notify
+# channel, which stays visual-only); each display rings its own timers locally.
 #
 # Information architecture (plans/CoreWebUIPlan.md, 2026-10-14): ten pages tuned to fit
 # one 1920x1080 screen each — Overview `/` (live pipeline with a Local/LAN/Cloud chip
@@ -436,8 +442,11 @@ anamanti-core/scripts/build-webui-css.sh
 #     disables the loopback config+debug pages. A second/test Anamanti Core on the same
 #     Mac needs distinct bind_addr + config_addr + companion_addr (or "off") + service_name; sharing prod's data
 #     files means memory_backend="sqlite" — two processes can't share an embedded Helix graph.)
-#   db_path / chatlog_path / promptlog_path / helix_path / settings_path / audio_dump_dir
-#     (settings_path is the runtime OVERLAY file — see below; "off"/"none" disables persistence)
+#   db_path / chatlog_path / promptlog_path / helix_path / settings_path / timers_path /
+#   audio_dump_dir
+#     (settings_path is the runtime OVERLAY file — see below; "off"/"none" disables persistence.
+#     timers_path, default anamanti_timers.json, saves the household timer list —
+#     plans/TimersPlan.md; "off"/"none" keeps it in memory only)
 #   system_prompt / home_address / weather_units / turn_timeout_secs / memory_backend
 #     (home_address is a discrete-field object {address1,address2,city,state,postal,country};
 #     directions + nearby-places geocode the full combined address, weather + the prompt's
@@ -978,8 +987,11 @@ Android toolchain again.
   with **no wake word**, and that turn's prompt is fed recent conversation history. The
   Anamanti Core sizes the follow-up turn's no-speech VAD window to `wait_secs` and
   **sleeps on silence**; the chain continues only while the user keeps talking (optional
-  `follow_up.max_chain`, default unlimited). See `plans/Plan.MD` (Follow-up listening) +
-  §4 of `architecture.md`.
+  `follow_up.max_chain`, default unlimited). The mic stays **closed** after a request that
+  was carried out (`follow_up.end_after_task`), after `end_conversation`, after a stock
+  "anything else?" closer (never spoken), and a follow-up "thanks"/"that's all"/"no" ends
+  quietly — `orchestrator::closing`, `plans/EndConversationPlan.md`. See `plans/Plan.MD`
+  (Follow-up listening) + §4 of `architecture.md`.
 
 Full diagram and wire format: [`architecture.md`](./plans/architecture.md) §4.
 

@@ -23,6 +23,12 @@ use anamanti_core::server;
 use anamanti_core::wyoming::protocol::{read_event, types, write_event, AudioFormat, WyomingEvent};
 use anamanti_core::wyoming::DynConnection;
 
+/// The mock display's opening `audio-start`. Like every real display it names itself
+/// (`device_id`), which is where its timers ring.
+fn test_start(fmt: AudioFormat) -> WyomingEvent {
+    WyomingEvent::audio_start(fmt, 0).with_device_id("dev-test")
+}
+
 const EN_VOICE: &str = "en_US-amy-medium";
 const PT_VOICE: &str = "pt_BR-faber-medium";
 
@@ -162,9 +168,7 @@ async fn drive_device(io: DuplexStream) -> (String, String) {
     let mut reader = BufReader::new(r);
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
-    write_event(&mut writer, &WyomingEvent::audio_start(fmt, 0))
-        .await
-        .unwrap();
+    write_event(&mut writer, &test_start(fmt)).await.unwrap();
     write_event(
         &mut writer,
         &WyomingEvent::audio_chunk(fmt, 0, voiced_chunk_bytes(180.0, 1500)),

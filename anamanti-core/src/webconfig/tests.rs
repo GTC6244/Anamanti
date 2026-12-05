@@ -346,6 +346,11 @@ fn boot_info_snapshot_is_redacted() {
     }
     assert_eq!(b.stt_addr, c.stt_addr.to_string());
     assert!(b.config["identity"]["instance_id"].is_string());
+    // The timer list's file and the end-after-task switch show in the effective config.
+    assert!(b.config["paths"]["timers_path"]
+        .as_str()
+        .is_some_and(|p| p.ends_with("anamanti_timers.json")));
+    assert_eq!(b.config["follow_up"]["end_after_task"], true);
 }
 
 #[test]
@@ -2759,19 +2764,9 @@ fn companion_services() -> AppServices {
 #[tokio::test]
 async fn companion_serves_timers_to_a_lan_host() {
     let services = companion_services();
-    services.display_timers.report(
-        1,
-        "dev-k",
-        "Kitchen",
-        vec![crate::wyoming::protocol::ReportedTimer {
-            id: 4,
-            label: "pasta".into(),
-            duration_secs: 600,
-            remaining_secs: 300,
-            ringing: false,
-        }],
-        crate::clock::now_millis() as u64,
-    );
+    let timers = services.settings().timers();
+    timers.display_seen("dev-k", "Kitchen");
+    timers.start("dev-k", Some("pasta"), 600, crate::timer::now_ms());
     // A LAN Host (which the admin console would refuse) is fine here.
     let resp = companion_request(
         services,

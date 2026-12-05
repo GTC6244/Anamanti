@@ -51,6 +51,11 @@ const CATALOG_TTL: Duration = Duration::from_secs(60);
 /// Spoken when HA can't be reached or rejects a call.
 pub const UNREACHABLE: &str = "Sorry, I couldn't reach Home Assistant.";
 
+/// Whether a fast-path reply reports that the command failed (in any language).
+pub fn is_failure_reply(text: &str) -> bool {
+    text == UNREACHABLE || text == pt::UNREACHABLE
+}
+
 /// The Jinja template rendered by `POST /api/template`: every controllable entity as a
 /// JSON array of `{id, name, area, state}`. One call, ~40 ms warm.
 const CATALOG_TEMPLATE: &str = "[{%- for s in states if s.domain in \

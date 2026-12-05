@@ -1,6 +1,8 @@
 //! Always-on device tools: countdown timers, the output personality, and the
-//! on-screen font scale. They need no provider or config — each just emits a
-//! [`DeviceAction`] on the per-turn sink and returns a spoken confirmation.
+//! on-screen font scale. They need no provider or config — each emits a
+//! [`DeviceAction`] on the per-turn sink and returns a spoken confirmation. The timer
+//! tools first check the household timer list, so a cancel or adjust of a timer that
+//! doesn't exist says so instead of confirming.
 
 use std::sync::Arc;
 
@@ -13,30 +15,78 @@ use serde_json::{json, Value};
 use super::{definition, emit, parse_args, parse_args_or_default, ToolCtx, VoiceTool};
 use crate::llm::{DeviceAction, FontDirection};
 use crate::speech::DurationStyle;
+use crate::timer::TimerService;
 
 /// Tool name: start a countdown timer on the device.
 pub(super) const SET_TIMER: &str = "set_timer";
 /// Tool name: cancel one or all countdown timers on the device.
-const CANCEL_TIMER: &str = "cancel_timer";
+pub(super) const CANCEL_TIMER: &str = "cancel_timer";
 /// Tool name: add or remove time on a running countdown timer on the device.
-const ADJUST_TIMER: &str = "adjust_timer";
+pub(super) const ADJUST_TIMER: &str = "adjust_timer";
 /// Tool name: switch the assistant's output personality (voice style), or turn it off.
 pub(super) const SET_PERSONALITY: &str = "set_personality";
 /// Tool name: adjust the global on-screen font scale ("increase/decrease font").
 pub(super) const ADJUST_FONT: &str = "adjust_font";
+/// Tool name: the conversation is over, so stop listening after this reply.
+pub(super) const END_CONVERSATION: &str = "end_conversation";
 
 // Hard cap on a timer duration (24h), shared with the System-1 timer fast path.
 use crate::timer::MAX_TIMER_SECS;
 
-/// The always-on device tools, in advertised order.
-pub(super) fn tools() -> Vec<Arc<dyn VoiceTool>> {
+/// The always-on device tools, in advertised order. `timers` is the household timer
+/// list the timer tools check before acting (absent in tests that don't need it).
+pub(super) fn tools(timers: Option<Arc<TimerService>>) -> Vec<Arc<dyn VoiceTool>> {
     vec![
-        Arc::new(SetTimer),
-        Arc::new(CancelTimer),
-        Arc::new(AdjustTimer),
+        Arc::new(SetTimer {
+            timers: timers.clone(),
+        }),
+        Arc::new(CancelTimer {
+            timers: timers.clone(),
+        }),
+        Arc::new(AdjustTimer { timers }),
         Arc::new(SetPersonality),
         Arc::new(AdjustFont),
+        Arc::new(EndConversation),
     ]
+}
+
+// ---------------------------------------------------------------------------
+// Ending the conversation
+// ---------------------------------------------------------------------------
+
+/// The conversation is finished: the pipeline won't reopen the mic after this reply
+/// (`orchestrator::closing`). Needs no device — it only marks the turn.
+struct EndConversation;
+
+#[async_trait]
+impl VoiceTool for EndConversation {
+    fn name(&self) -> &'static str {
+        END_CONVERSATION
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        definition(
+            END_CONVERSATION,
+            "Stop listening after this reply: the conversation is over. Call it when the \
+             user is done (\"thanks\", \"that's all\", \"no\", \"goodbye\") or when you \
+             have fully answered a simple one-off request and are not asking anything back.",
+            json!({ "type": "object", "properties": {} }),
+        )
+    }
+
+    fn guidance(&self) -> Option<&'static str> {
+        Some(
+            "After you reply, the device keeps listening for a follow-up unless you call \
+             `end_conversation`. Call it whenever the exchange is finished — the user thanks \
+             you, says that's all, says no to more help, or asked a simple one-off question \
+             you have fully answered. Then keep the spoken reply to the answer itself or a \
+             two-or-three-word sign-off.",
+        )
+    }
+
+    async fn invoke(&self, _args: &Value, _ctx: &ToolCtx<'_>) -> Result<String> {
+        Ok("The device will stop listening after this reply. Do not ask a question.".into())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -51,18 +101,38 @@ struct SetTimerArgs {
     /// Optional spoken label ("pasta", "laundry").
     #[serde(default)]
     label: Option<String>,
+    /// Optional display to ring on ("kitchen"); absent = the display being spoken to.
+    #[serde(default)]
+    display: Option<String>,
 }
 
 /// Typed args for `cancel_timer`.
 #[derive(Debug, Deserialize, Default)]
 struct CancelTimerArgs {
-    /// Which timer to cancel by label; absent/empty cancels *all* timers.
+    /// Which timer to cancel by label; absent/empty cancels per the unnamed rules.
     #[serde(default)]
     label: Option<String>,
 }
 
-/// Start a countdown timer on the device.
-struct SetTimer;
+/// A trimmed, non-empty label argument.
+fn label_arg(label: Option<String>) -> Option<String> {
+    label
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+}
+
+/// What a timer is called aloud: "the pasta timer" / "the timer".
+fn spoken_timer(label: Option<&str>) -> String {
+    match label {
+        Some(l) => format!("the {l} timer"),
+        None => "the timer".to_string(),
+    }
+}
+
+/// Start a countdown timer.
+struct SetTimer {
+    timers: Option<Arc<TimerService>>,
+}
 
 #[async_trait]
 impl VoiceTool for SetTimer {
@@ -73,8 +143,9 @@ impl VoiceTool for SetTimer {
     fn definition(&self) -> ToolDefinition {
         definition(
             SET_TIMER,
-            "Start a countdown timer on the device. Use for any \"set a timer for …\" / \
-             \"remind me in …\" request. Convert the requested time to whole seconds.",
+            "Start a countdown timer. Use for any \"set a timer for …\" / \"remind me in …\" \
+             request. Convert the requested time to whole seconds. It rings on the display \
+             being spoken to unless the user names another display.",
             json!({
                 "type": "object",
                 "properties": {
@@ -86,6 +157,10 @@ impl VoiceTool for SetTimer {
                     "label": {
                         "type": "string",
                         "description": "Optional short name for the timer, e.g. \"pasta\"."
+                    },
+                    "display": {
+                        "type": "string",
+                        "description": "Only when the user asks for the timer on another display (e.g. \"kitchen\"): that display's name. Omit otherwise."
                     }
                 },
                 "required": ["duration_seconds"]
@@ -96,13 +171,16 @@ impl VoiceTool for SetTimer {
     /// Covers all three timer tools (they are always advertised together).
     fn guidance(&self) -> Option<&'static str> {
         Some(
-            "You can start, cancel, and adjust countdown timers on the device with the `set_timer` \
-             (convert the requested time to whole seconds), `cancel_timer`, and `adjust_timer` \
-             tools. When the user asks to set, start, cancel, or add/remove time on a timer, call \
-             the matching tool — never say you are unable to manage timers. To add or take time \
-             off a timer that is already running (\"add five minutes\", \"give me two more \
-             minutes\", \"take a minute off\"), use `adjust_timer` rather than starting a new one. \
-             There can be any number of timers running at once.",
+            "You can start, cancel, and adjust countdown timers with the `set_timer` (convert \
+             the requested time to whole seconds), `cancel_timer`, and `adjust_timer` tools. When \
+             the user asks to set, start, cancel, or add/remove time on a timer, call the matching \
+             tool — never say you are unable to manage timers. To add or take time off a timer \
+             that is already running (\"add five minutes\", \"give me two more minutes\", \"take \
+             a minute off\"), use `adjust_timer` rather than starting a new one. There can be any \
+             number of timers running at once, on any display in the house. A timer rings on the \
+             display it was set from unless the user names another display. Every running timer \
+             is listed under \"Timers right now\" — answer questions about timers (which are \
+             running, how long is left, where) only from that list.",
         )
     }
 
@@ -110,25 +188,56 @@ impl VoiceTool for SetTimer {
         let args: SetTimerArgs = parse_args(args, SET_TIMER)?;
         let sink = ctx.require_sink("no device is connected to run a timer on right now")?;
         let secs = args.duration_seconds.clamp(1, MAX_TIMER_SECS);
-        let label = args.label.filter(|s| !s.trim().is_empty());
+        let label = label_arg(args.label);
+        // A named display other than the speaking one: find it by name.
+        let target = match (label_arg(args.display), &self.timers) {
+            (Some(spoken), Some(timers)) => match timers.find_display(&spoken) {
+                Ok((id, name)) if Some(id.as_str()) != ctx.device_id => Some((id, name)),
+                Ok(_) => None,
+                Err(e) if e.known.is_empty() => {
+                    anyhow::bail!("there is no display called \"{spoken}\"")
+                }
+                Err(e) => anyhow::bail!(
+                    "there is no display called \"{spoken}\"; the displays are: {}",
+                    e.known.join(", ")
+                ),
+            },
+            _ => None,
+        };
+        // A timer rings on a display; one that didn't identify itself would never ring
+        // it. (Without the household list — unit tests — there is nothing to route.)
+        if target.is_none() && ctx.device_id.is_none() && self.timers.is_some() {
+            anyhow::bail!(
+                "this display hasn't identified itself to the Core yet, so a timer set on it \
+                 couldn't ring; try again in a moment or name another display"
+            );
+        }
         emit(
             Some(sink),
             DeviceAction::StartTimer {
                 label: label.clone(),
                 duration_secs: secs,
+                display: target.as_ref().map(|(id, _)| id.clone()),
             },
             "the timer could start",
         )?;
         let spoken = crate::speech::duration(secs as f64, DurationStyle::Exact);
-        Ok(match &label {
-            Some(l) => format!("Started a {spoken} timer for {l}."),
-            None => format!("Started a {spoken} timer."),
-        })
+        let mut reply = match &label {
+            Some(l) => format!("Started a {spoken} timer for {l}"),
+            None => format!("Started a {spoken} timer"),
+        };
+        if let Some((_, name)) = target {
+            reply.push_str(&format!(" on the {name} display"));
+        }
+        reply.push('.');
+        Ok(reply)
     }
 }
 
-/// Cancel one or all countdown timers on the device.
-struct CancelTimer;
+/// Cancel one or more countdown timers.
+struct CancelTimer {
+    timers: Option<Arc<TimerService>>,
+}
 
 #[async_trait]
 impl VoiceTool for CancelTimer {
@@ -139,14 +248,16 @@ impl VoiceTool for CancelTimer {
     fn definition(&self) -> ToolDefinition {
         definition(
             CANCEL_TIMER,
-            "Cancel a running countdown timer. Pass the timer's label to cancel just \
-             that one, or omit it to cancel all timers.",
+            "Cancel a countdown timer, or turn off a ringing one. Pass the timer's label to \
+             cancel just that one (on any display). Without a label it turns off whatever is \
+             ringing; if nothing is ringing it cancels this display's timers. A timer on another \
+             display is only cancelled by its label.",
             json!({
                 "type": "object",
                 "properties": {
                     "label": {
                         "type": "string",
-                        "description": "Label of the timer to cancel; omit to cancel every timer."
+                        "description": "Label of the timer to cancel; omit it for an unnamed request."
                     }
                 }
             }),
@@ -156,7 +267,20 @@ impl VoiceTool for CancelTimer {
     async fn invoke(&self, args: &Value, ctx: &ToolCtx<'_>) -> Result<String> {
         let args: CancelTimerArgs = parse_args_or_default(args, CANCEL_TIMER)?;
         let sink = ctx.require_sink("no device is connected to manage timers on right now")?;
-        let label = args.label.filter(|s| !s.trim().is_empty());
+        let label = label_arg(args.label);
+        // Check the live list first so the reply says what really happened.
+        let targets = self
+            .timers
+            .as_ref()
+            .map(|t| t.cancel_targets(label.as_deref(), ctx.device_id, crate::timer::now_ms()));
+        if targets.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(match &label {
+                Some(l) => format!("There is no timer called {l}, so nothing was cancelled."),
+                None => "Nothing is ringing and this display has no timers, so nothing was \
+                         cancelled. Ask which timer they mean, by name."
+                    .to_string(),
+            });
+        }
         emit(
             Some(sink),
             DeviceAction::CancelTimer {
@@ -164,9 +288,20 @@ impl VoiceTool for CancelTimer {
             },
             "the timer could be cancelled",
         )?;
-        Ok(match &label {
-            Some(l) => format!("Cancelled the {l} timer."),
-            None => "Cancelled all timers.".to_string(),
+        let now = crate::timer::now_ms();
+        Ok(match targets.as_deref() {
+            Some([one]) if one.ringing(now) => {
+                format!("Turned off {}.", spoken_timer(one.name()))
+            }
+            Some([one]) => format!("Cancelled {}.", spoken_timer(one.name())),
+            Some(many) if many.iter().all(|t| t.ringing(now)) => {
+                format!("Turned off {} ringing timers.", many.len())
+            }
+            Some(many) => format!("Cancelled {} timers.", many.len()),
+            None => match &label {
+                Some(l) => format!("Cancelled the {l} timer."),
+                None => "Cancelled the timers.".to_string(),
+            },
         })
     }
 }
@@ -178,13 +313,15 @@ struct AdjustTimerArgs {
     action: String,
     /// How many whole seconds to add or remove (the model converts "5 minutes" → 300).
     seconds: u64,
-    /// Which running timer to adjust by label; absent/empty adjusts *all* timers.
+    /// Which running timer to adjust by label; absent/empty adjusts per the unnamed rules.
     #[serde(default)]
     label: Option<String>,
 }
 
 /// Add or remove time on an already-running countdown timer.
-struct AdjustTimer;
+struct AdjustTimer {
+    timers: Option<Arc<TimerService>>,
+}
 
 #[async_trait]
 impl VoiceTool for AdjustTimer {
@@ -214,7 +351,7 @@ impl VoiceTool for AdjustTimer {
                     },
                     "label": {
                         "type": "string",
-                        "description": "Label of the timer to adjust; omit to adjust every running timer."
+                        "description": "Label of the timer to adjust; omit to adjust this display's running timers."
                     }
                 },
                 "required": ["action", "seconds"]
@@ -233,7 +370,17 @@ impl VoiceTool for AdjustTimer {
             "remove" => (-magnitude, "Took", "off"),
             other => anyhow::bail!("unknown adjust_timer action `{other}`"),
         };
-        let label = args.label.filter(|s| !s.trim().is_empty());
+        let label = label_arg(args.label);
+        let targets = self
+            .timers
+            .as_ref()
+            .map(|t| t.adjust_targets(label.as_deref(), ctx.device_id, crate::timer::now_ms()));
+        if targets.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(match &label {
+                Some(l) => format!("There is no running timer called {l}, so nothing was changed."),
+                None => "There are no running timers to change.".to_string(),
+            });
+        }
         emit(
             Some(sink),
             DeviceAction::AdjustTimer {
@@ -243,10 +390,12 @@ impl VoiceTool for AdjustTimer {
             "the timer could be adjusted",
         )?;
         let spoken = crate::speech::duration(magnitude as f64, DurationStyle::Exact);
-        Ok(match &label {
-            Some(l) => format!("{verb} {spoken} {preposition} the {l} timer."),
-            None => format!("{verb} {spoken} {preposition} the timer."),
-        })
+        let what = match targets.as_deref() {
+            Some([one]) => spoken_timer(one.name()),
+            Some(many) => format!("{} timers", many.len()),
+            None => spoken_timer(label.as_deref()),
+        };
+        Ok(format!("{verb} {spoken} {preposition} {what}."))
     }
 }
 
@@ -411,7 +560,7 @@ mod tests {
     async fn set_timer_emits_start_action_and_confirms() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let out = call(
-            &SetTimer,
+            &SetTimer { timers: None },
             json!({ "duration_seconds": 300, "label": "pasta" }),
             Some(&tx),
         )
@@ -421,13 +570,18 @@ mod tests {
             rx.try_recv().unwrap(),
             DeviceAction::StartTimer {
                 label: Some("pasta".to_string()),
-                duration_secs: 300
+                duration_secs: 300,
+                display: None,
             }
         );
         assert_eq!(out, "Started a 5 minutes timer for pasta.");
-        let out = call(&SetTimer, json!({ "duration_seconds": 3661 }), Some(&tx))
-            .await
-            .unwrap();
+        let out = call(
+            &SetTimer { timers: None },
+            json!({ "duration_seconds": 3661 }),
+            Some(&tx),
+        )
+        .await
+        .unwrap();
         assert_eq!(out, "Started a 1 hour 1 minute 1 second timer.");
     }
 
@@ -435,7 +589,7 @@ mod tests {
     async fn set_timer_clamps_and_without_device_errors() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         call(
-            &SetTimer,
+            &SetTimer { timers: None },
             json!({ "duration_seconds": 999999999u64 }),
             Some(&tx),
         )
@@ -445,13 +599,18 @@ mod tests {
             rx.try_recv().unwrap(),
             DeviceAction::StartTimer {
                 label: None,
-                duration_secs: MAX_TIMER_SECS
+                duration_secs: MAX_TIMER_SECS,
+                display: None,
             }
         );
         // No device attached → the tool reports an error the model can relay.
-        let err = call(&SetTimer, json!({ "duration_seconds": 60 }), None)
-            .await
-            .unwrap_err();
+        let err = call(
+            &SetTimer { timers: None },
+            json!({ "duration_seconds": 60 }),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             err.to_string(),
             "no device is connected to run a timer on right now"
@@ -459,27 +618,157 @@ mod tests {
         // A closed sink → the device disconnected mid-turn.
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         drop(rx);
-        let err = call(&SetTimer, json!({ "duration_seconds": 60 }), Some(&tx))
-            .await
-            .unwrap_err();
+        let err = call(
+            &SetTimer { timers: None },
+            json!({ "duration_seconds": 60 }),
+            Some(&tx),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             err.to_string(),
             "the device disconnected before the timer could start"
         );
     }
 
+    /// A household timer list with a pasta timer (Kitchen) and an unnamed one (Bedroom).
+    fn household() -> Arc<TimerService> {
+        let timers = Arc::new(TimerService::new());
+        timers.display_seen("dev-k", "Kitchen");
+        timers.display_seen("dev-b", "Bedroom");
+        let now = crate::timer::now_ms();
+        timers.start("dev-k", Some("pasta"), 600, now);
+        timers.start("dev-b", None, 600, now);
+        timers
+    }
+
+    #[tokio::test]
+    async fn cancel_and_adjust_say_so_when_no_timer_matches() {
+        let timers = Some(household());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = ToolCtx {
+            actions: Some(&tx),
+            device_id: Some("dev-k"),
+        };
+        let cancel = CancelTimer {
+            timers: timers.clone(),
+        };
+        let out = cancel
+            .invoke(&json!({ "label": "eggs" }), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            "There is no timer called eggs, so nothing was cancelled."
+        );
+        let adjust = AdjustTimer { timers };
+        let out = adjust
+            .invoke(
+                &json!({ "action": "add", "seconds": 60, "label": "eggs" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            "There is no running timer called eggs, so nothing was changed."
+        );
+        assert!(rx.try_recv().is_err(), "nothing was emitted");
+
+        // A real match is confirmed by its name and emitted.
+        let out = cancel
+            .invoke(&json!({ "label": "the Pasta timer" }), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(out, "Cancelled the pasta timer.");
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn set_timer_can_target_another_display_by_name() {
+        let timers = Some(household());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = ToolCtx {
+            actions: Some(&tx),
+            device_id: Some("dev-k"),
+        };
+        let set = SetTimer { timers };
+        let out = set
+            .invoke(
+                &json!({ "duration_seconds": 300, "label": "tea", "display": "bedroom" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            "Started a 5 minutes timer for tea on the Bedroom display."
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            DeviceAction::StartTimer {
+                label: Some("tea".into()),
+                duration_secs: 300,
+                display: Some("dev-b".into()),
+            }
+        );
+        // Naming the display being spoken to is just a normal timer.
+        set.invoke(
+            &json!({ "duration_seconds": 60, "display": "Kitchen" }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            DeviceAction::StartTimer { display: None, .. }
+        ));
+        // A display that didn't identify itself can't ring a timer: refused, not faked.
+        let anonymous = ToolCtx {
+            actions: Some(&tx),
+            device_id: None,
+        };
+        let err = set
+            .invoke(&json!({ "duration_seconds": 60 }), &anonymous)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("hasn't identified itself"),
+            "{err}"
+        );
+        assert!(rx.try_recv().is_err(), "nothing emitted");
+        // An unknown display is an error naming the real ones.
+        let err = set
+            .invoke(
+                &json!({ "duration_seconds": 60, "display": "garage" }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "there is no display called \"garage\"; the displays are: Bedroom, Kitchen"
+        );
+    }
+
     #[tokio::test]
     async fn cancel_timer_null_args_cancels_all() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let out = call(&CancelTimer, Value::Null, Some(&tx)).await.unwrap();
-        assert_eq!(out, "Cancelled all timers.");
+        let out = call(&CancelTimer { timers: None }, Value::Null, Some(&tx))
+            .await
+            .unwrap();
+        assert_eq!(out, "Cancelled the timers.");
         assert_eq!(
             rx.try_recv().unwrap(),
             DeviceAction::CancelTimer { label: None }
         );
-        call(&CancelTimer, json!({ "label": "pasta" }), Some(&tx))
-            .await
-            .unwrap();
+        call(
+            &CancelTimer { timers: None },
+            json!({ "label": "pasta" }),
+            Some(&tx),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             rx.try_recv().unwrap(),
             DeviceAction::CancelTimer {
@@ -493,7 +782,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         // Add time to a labeled timer.
         let out = call(
-            &AdjustTimer,
+            &AdjustTimer { timers: None },
             json!({ "action": "add", "seconds": 300, "label": "pasta" }),
             Some(&tx),
         )
@@ -510,7 +799,7 @@ mod tests {
 
         // Remove time from all timers (no label) → a negative delta.
         let out = call(
-            &AdjustTimer,
+            &AdjustTimer { timers: None },
             json!({ "action": "remove", "seconds": 60 }),
             Some(&tx),
         )
@@ -531,7 +820,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         // The magnitude is clamped to the 24h cap so the signed delta can't overflow.
         call(
-            &AdjustTimer,
+            &AdjustTimer { timers: None },
             json!({ "action": "add", "seconds": 999999999u64 }),
             Some(&tx),
         )
@@ -546,7 +835,7 @@ mod tests {
         );
         // Unknown action → an error the model can relay.
         let err = call(
-            &AdjustTimer,
+            &AdjustTimer { timers: None },
             json!({ "action": "halve", "seconds": 60 }),
             Some(&tx),
         )
@@ -555,7 +844,7 @@ mod tests {
         assert_eq!(err.to_string(), "unknown adjust_timer action `halve`");
         // No device attached → the tool reports an error the model can relay.
         let err = call(
-            &AdjustTimer,
+            &AdjustTimer { timers: None },
             json!({ "action": "add", "seconds": 60 }),
             None,
         )

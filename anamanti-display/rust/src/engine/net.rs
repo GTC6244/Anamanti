@@ -72,8 +72,6 @@ struct Shared {
     pending_restart: AtomicBool,
     /// Speaker playback sink for returned TTS frames (absent if no output device).
     playback: Option<Arc<PlaybackSink>>,
-    /// On-device timers (Phase 2). Long-lived so countdowns outlive the turn socket.
-    timers: TimerManager,
     discovery_timeout: Duration,
     turn_timeout: Duration,
     /// Stable selection key of the pinned orchestrator; `None` = Auto (first
@@ -140,8 +138,9 @@ impl Network {
             orchestrator_key.clone(),
             active.clone(),
         );
-        // Publish it so the display's "Cancel timer" button can turn a timer off.
-        crate::engine::timer::set_manager(Some(timers.clone()));
+        // Publish it so the Core's timer list (notify channel) and the display's "Cancel
+        // timer" button reach it.
+        crate::engine::timer::set_manager(Some(timers));
 
         Ok(Self {
             runtime,
@@ -153,7 +152,6 @@ impl Network {
                 interrupt_tx: Mutex::new(None),
                 pending_restart: AtomicBool::new(false),
                 playback,
-                timers,
                 discovery_timeout,
                 turn_timeout,
                 orchestrator_key,
@@ -330,12 +328,6 @@ async fn run_turn_task(
     // `audio-start`, so the orchestrator's LLM knows what the display is showing and can
     // drive it (switch tabs / scroll / close). `None` on an idle screen.
     conn.set_display_context(crate::engine::display_context());
-    // Stamp the active-timer context (running count / soonest-remaining / labels) as
-    // `screen.timers`, orthogonal to the widget above, so the Core/System-1 sees a timer
-    // counting in the background regardless of what screen is foreground. `None` (no
-    // `timers` block) when nothing is running. See plans/system1-fast-decisions.md §17/§19.
-    let timer_snapshot = shared.timers.snapshot();
-    conn.set_timer_context((timer_snapshot.running > 0).then(|| timer_snapshot.to_json()));
     // Stamp the orthogonal font-scaling state (`scalable` + current global scale) as
     // `screen.font`, set by the UI via `api::engine::set_font_context`, so the Core can
     // resolve "increase/decrease font" only when there's something to resize. `None`
@@ -355,7 +347,6 @@ async fn run_turn_task(
     };
 
     let playback = shared.playback.clone();
-    let timers = shared.timers.clone();
     // Set when this turn reaches SPEAKING, so we only watch for playback drain on a
     // turn that actually produced audio (see the drain watcher below).
     let spoke = AtomicBool::new(false);
@@ -379,13 +370,6 @@ async fn run_turn_task(
                 log::info!("turn: speaking (TTS playback started)");
                 spoke.store(true, Ordering::SeqCst);
                 WakeWordEvent::speaking()
-            }
-            // A device action: hand it to the long-lived timer manager, which emits
-            // its own timer events + alarm. Nothing to add on the sink here.
-            TurnUpdate::Timer(cmd) => {
-                log::info!("turn: timer command {cmd:?}");
-                timers.apply(cmd);
-                return;
             }
             // A recipe command: surface it to the UI (which owns the recipe screen).
             // `Show` carries the recipe object, serialized to a JSON string for the

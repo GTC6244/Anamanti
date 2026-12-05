@@ -31,25 +31,26 @@ use futures_util::{Stream, StreamExt};
 /// and the concatenation is sent to Piper for synthesis (Phase 4).
 pub type ReplyStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
 
-/// A **device action** a tool asks the pipeline to relay to the Echo Show (Phase 2).
-/// Info tools (web search) just return text to the model; *action* tools (timers)
-/// additionally emit one of these onto the per-turn [`ActionSink`], which the
-/// orchestrator drains and writes to the device as an `ambient-timer` frame. The
-/// device owns the resulting state (unlimited concurrent timers + the countdown UI
-/// and alarm), so actions are fire-and-forget from the Mac's side.
+/// A **device action** a tool asks the pipeline to apply (Phase 2). Info tools (web
+/// search) just return text to the model; *action* tools additionally emit one of these
+/// onto the per-turn [`ActionSink`], which the orchestrator drains: screen actions are
+/// written to the display as their frame, while timer and personality actions change
+/// Core-side state (the household [`crate::timer::TimerService`], the live settings).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceAction {
-    /// Start a timer for `duration_secs` with an optional spoken `label`.
+    /// Start a timer for `duration_secs` with an optional spoken `label`, ringing on
+    /// the display `display` (a `device_id`), or on the speaking display when `None`.
     StartTimer {
         label: Option<String>,
         duration_secs: u64,
+        display: Option<String>,
     },
-    /// Cancel timers matching `label`, or *all* timers when `label` is `None`.
+    /// Cancel the timers a cancel of `label` means ([`crate::timer::TimerService::cancel`]):
+    /// those named `label`, or — with `None` — the ringing ones, else this display's,
+    /// else all.
     CancelTimer { label: Option<String> },
-    /// Add (`delta_secs > 0`) or remove (`delta_secs < 0`) time on timers matching
-    /// `label`, or on *all* timers when `label` is `None`. The device owns the running
-    /// countdown, so the Mac relays only the signed delta and the device re-anchors the
-    /// remaining time (floored at 1s, capped at the 24h max).
+    /// Add (`delta_secs > 0`) or remove (`delta_secs < 0`) time on the countdowns an
+    /// adjust of `label` means ([`crate::timer::TimerService::adjust`]).
     AdjustTimer {
         label: Option<String>,
         delta_secs: i64,
@@ -157,6 +158,30 @@ pub enum RecipeNav {
 /// action tools degrade to a spoken "I can't do that here".
 pub type ActionSink = tokio::sync::mpsc::UnboundedSender<DeviceAction>;
 
+/// What a tool call was for, so the pipeline can tell when a conversation is over
+/// (see `orchestrator::closing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    /// Looked something up (weather, search, a recipe…): the user may follow up.
+    Info,
+    /// Carried out a request (a timer, music, a light, a list item…).
+    Task,
+    /// The model judged the conversation finished (`end_conversation`).
+    EndConversation,
+}
+
+/// One tool call's result, reported by a tool-capable backend after it runs the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutcome {
+    pub tool: String,
+    pub kind: ToolKind,
+    /// False when the tool returned an error (e.g. "couldn't find that on Spotify").
+    pub ok: bool,
+}
+
+/// Where a backend reports each [`ToolOutcome`] for the turn.
+pub type OutcomeSink = tokio::sync::mpsc::UnboundedSender<ToolOutcome>;
+
 /// One request to a backend: a system prompt (which carries the persistent-memory
 /// context) plus the user's transcript for this turn. Ordinary turns are **single-turn**
 /// (cross-session continuity comes from the memory store, not a message history); the
@@ -180,6 +205,8 @@ pub struct LlmTurn {
     /// (e.g. so a play request shows full screen on the display that asked). `None`
     /// when the display doesn't identify itself.
     pub device_id: Option<String>,
+    /// Where each tool call's [`ToolOutcome`] is reported. `None` = not tracked.
+    pub outcomes: Option<OutcomeSink>,
 }
 
 impl LlmTurn {
@@ -190,7 +217,14 @@ impl LlmTurn {
             history: Vec::new(),
             actions: None,
             device_id: None,
+            outcomes: None,
         }
+    }
+
+    /// Attach the per-turn tool-outcome sink (see [`Self::outcomes`]).
+    pub fn with_outcomes(mut self, outcomes: OutcomeSink) -> Self {
+        self.outcomes = Some(outcomes);
+        self
     }
 
     /// Record which display this turn came from (see [`Self::device_id`]).
