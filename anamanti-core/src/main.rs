@@ -115,6 +115,21 @@ async fn run() -> Result<()> {
         .shared_settings()
         .context("initializing LLM backend")?;
 
+    // Household timers (plans/TimersPlan.md): reload the saved list so timers survive a
+    // restart; one that came due while the Core was down rings when its display
+    // reconnects.
+    if let Some(path) = &config.timers_path {
+        settings
+            .timers()
+            .open(path)
+            .with_context(|| format!("opening timers file {}", path.display()))?;
+        log::info!(
+            "timers at {} ({} saved)",
+            path.display(),
+            settings.timers().list().len()
+        );
+    }
+
     // Household languages (plans/BilingualPlan.md): log the live setup and anything it
     // still needs (a missing per-language voice, STT engine setup).
     {

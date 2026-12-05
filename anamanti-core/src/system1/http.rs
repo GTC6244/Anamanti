@@ -481,6 +481,8 @@ mod tests {
             screen: Some("recipe".into()),
             timers: TimerContext {
                 running: 2,
+                here: 2,
+                ringing: 0,
                 next_remaining_secs: Some(90),
                 labels: vec![],
             },

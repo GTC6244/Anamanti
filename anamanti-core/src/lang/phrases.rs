@@ -151,6 +151,15 @@ pub fn timer_remaining(lang: Lang, secs: Option<u64>) -> String {
     }
 }
 
+/// "You don't have any timers running."
+pub fn no_timers(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "You don't have any timers running.",
+        Lang::PtBr => "Você não tem nenhum timer ativo.",
+        Lang::FrCa => "Vous n'avez aucune minuterie en cours.",
+    }
+}
+
 /// "Added 5 minutes to your timer." / "Took 1 minute off your timer."
 pub fn timer_adjusted(lang: Lang, added: bool, secs: u64) -> String {
     let d = duration(lang, secs);

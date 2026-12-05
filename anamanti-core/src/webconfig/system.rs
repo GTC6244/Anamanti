@@ -124,6 +124,7 @@ impl BootInfo {
                 "reply_wait_secs": c.follow_up.reply_wait_secs,
                 "history_turns": c.follow_up.history_turns,
                 "history_window_secs": c.follow_up.history_window_secs,
+                "end_after_task": c.follow_up.end_after_task,
             },
             "speaker": {
                 "enabled": c.speaker.enabled,
@@ -184,6 +185,7 @@ impl BootInfo {
                 "promptlog_path": path(&c.promptlog_path),
                 "helix_path": path(&c.helix_path),
                 "settings_path": c.settings_path.as_deref().map(path),
+                "timers_path": c.timers_path.as_deref().map(path),
                 "audio_dump_dir": c.audio_dump_dir.as_deref().map(path),
             },
         });

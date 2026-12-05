@@ -3,7 +3,8 @@
 How to let the user **end a conversation with a vocal command** instead of relying
 on silence.
 
-Status: **design / options** (not yet built). Read alongside
+Status: **implemented 2026-12-05** — see "As built" below; the options and the
+2026-09-24 decisions are kept for the reasoning. Read alongside
 [`architecture.md`](./architecture.md) §4 (state machine + follow-up listening) and
 [`Plan.MD`](./Plan.MD).
 
@@ -143,7 +144,36 @@ a reply. The device side needs **no changes**: it already just obeys whether
 
 ---
 
-## Open questions (decide before implementation)
+## As built (2026-12-05)
+
+`anamanti-core/src/orchestrator/closing.rs` decides; the device is unchanged (it already
+just obeys whether `anamanti-listen` arrives). The Core does **not** reopen the mic when:
+
+1. **A request was carried out.** The rig engine reports each tool call as a
+   `ToolOutcome {tool, kind, ok}` (`kind` from `llm::rig::tools::tool_kind`: `Task` for
+   timers, music, lights, list/calendar adds, phone messages, screen closes; `Info` for
+   lookups). A reply with at least one successful task, no failed call, and no question
+   back closes the mic. Any failed call ("couldn't find that on Spotify") keeps it open
+   for a retry. Fast paths do the same: the System-1 timer / cancel / adjust / screen-close
+   replies and a successful Home Assistant command are `completing_task`. Switch:
+   `follow_up.end_after_task` (default `true`).
+2. **The model calls `end_conversation`** (always-on tool). Its guidance: call it when the
+   user is done or a simple one-off question has been fully answered, and keep any
+   sign-off to a couple of words.
+3. **The reply ended with a stock closer.** Every prompt now says never to end by offering
+   more help; if one slips through ("Is there anything else I can help you with?", "Let me
+   know if you need anything else", "Hope that helps!", plus pt-BR/fr-CA forms), the
+   sentence is dropped before TTS (it still shows on screen) and, when it was the last
+   sentence, the mic closes. Only offers made of help-filler words count, so "Is there
+   anything else you'd like to add to the list?" is still spoken.
+4. **A follow-up turn is only a dismissal** ("thanks", "okay thank you", "that's all", "no",
+   "nope", "I'm good", "never mind", "goodbye", "obrigado", "merci", …). It closes with a
+   bare `audio-stop` — **silent**, no System-1 and no LLM. A first (wake-word) turn is not
+   matched, so "Jarvis, thanks" still gets a reply (and the model can call
+   `end_conversation`). "stop"/"cancel" are deliberately absent so they keep reaching the
+   timer/stop ladder.
+
+## Open questions (originally; resolved as built above)
 
 - **Exact dismiss-phrase list** for the deterministic matcher, and whether the
   wake word must lead.

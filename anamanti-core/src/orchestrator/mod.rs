@@ -19,6 +19,7 @@
 //! logic is identical either way.
 
 mod camera;
+mod closing;
 mod home;
 mod language;
 mod prompt;
@@ -518,6 +519,18 @@ impl Pipeline {
             return Ok(TurnOutcome::Completed);
         }
 
+        // "Thanks" / "that's all" / "no" on a follow-up: the conversation is over. Close
+        // quietly — no System-1, no LLM, no spoken reply — so the device goes back to
+        // waiting for the wake word.
+        if ctx.followup_depth > 0 {
+            if let Some(lang) = closing::is_dismissal(&transcript) {
+                log::info!("follow-up dismissal ({lang}) {transcript:?}: ending the conversation");
+                ctx.device.send(&WyomingEvent::audio_stop(0)).await.ok();
+                (ctx.on_event)(TurnEvent::Finished);
+                return Ok(TurnOutcome::Completed);
+            }
+        }
+
         // 2. Identify who is speaking (and how sure we are), so memory writes/recall and
         //    the reply are per-person. A follow-up turn too short to identify may
         //    inherit the previous turn's identified speaker as tentative.
@@ -821,6 +834,14 @@ impl Pipeline {
             &memory,
             !history.is_empty(),
         );
+        // Every timer in the house, live, so timer questions are answered from fact.
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(
+            &self
+                .settings
+                .timers()
+                .prompt_block(ctx.device_ctx.device_id.as_deref(), crate::timer::now_ms()),
+        );
         // Bilingual mode: name the reply language (empty in single-language mode, so the
         // prompt is unchanged there).
         system_prompt.push_str(&crate::lang::prompt_block(&ctx.runtime.language, &ctx.lang));
@@ -867,6 +888,10 @@ impl Pipeline {
         // push `DeviceAction`s here and the drive loop relays them to the device on the
         // same socket. Unbounded so a tool's `invoke` never blocks.
         let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel::<DeviceAction>();
+        // Each tool call's outcome (task / lookup, ok / failed), read once the reply is
+        // done to decide whether the conversation is over (`closing`).
+        let (outcome_tx, mut outcome_rx) =
+            tokio::sync::mpsc::unbounded_channel::<crate::llm::ToolOutcome>();
         // Which display this turn came from, for tools that act per display (a play
         // request shows full screen on the display that asked).
         let device_id = ctx.device_ctx.device_id.clone();
@@ -879,6 +904,10 @@ impl Pipeline {
         let mut first_tts_ms: Option<u64> = None;
         let mut reply = String::new();
         let mut pending = String::new();
+        // What was actually spoken (the reply minus any dropped stock closer), and
+        // whether the last sentence was such a closer (`closing::is_filler_closer`).
+        let mut spoken = String::new();
+        let mut dropped_closer = false;
         // Whether the single, coalesced device-facing `audio-start` has been sent.
         // Piper emits an `audio-start`/`audio-stop` per sentence, but the device ends
         // its turn on the *first* `audio-stop` — so we forward exactly one
@@ -917,6 +946,7 @@ impl Pipeline {
                     None => {
                         let turn = LlmTurn::new(system_prompt, transcript)
                             .with_actions(action_tx)
+                            .with_outcomes(outcome_tx)
                             .with_device_id(device_id.clone())
                             .with_history(history);
                         tokio::time::timeout_at(first_deadline, runtime.llm.respond(turn))
@@ -943,7 +973,13 @@ impl Pipeline {
                     let Some(tok) = next else { break };
                     // Relay any device actions a tool emitted (e.g. a timer) before
                     // rendering more of the reply.
-                    drain_device_actions(&mut action_rx, writer, &self.settings).await;
+                    drain_device_actions(
+                        &mut action_rx,
+                        writer,
+                        &self.settings,
+                        ctx.device_ctx.device_id.as_deref(),
+                    )
+                    .await;
                     let tok = tok?;
                     if first_token_ms.is_none() {
                         first_token_ms = Some(gen_start.elapsed().as_millis() as u64);
@@ -957,6 +993,16 @@ impl Pipeline {
 
                     // Flush every complete sentence that has formed so far.
                     while let Some(sentence) = take_speakable(&mut pending, false) {
+                        // A stock "anything else I can help with?" is shown but not
+                        // spoken; ending on one closes the mic.
+                        if closing::is_filler_closer(&sentence) {
+                            log::info!("not speaking a stock closer: {sentence:?}");
+                            dropped_closer = true;
+                            continue;
+                        }
+                        dropped_closer = false;
+                        spoken.push_str(&sentence);
+                        spoken.push(' ');
                         if !speaking {
                             on_event(TurnEvent::Speaking);
                             speaking = true;
@@ -987,9 +1033,25 @@ impl Pipeline {
                 }
                 // Relay any device actions emitted late in the reply (e.g. a tool call on
                 // the final round) before closing the turn.
-                drain_device_actions(&mut action_rx, writer, &self.settings).await;
+                drain_device_actions(
+                    &mut action_rx,
+                    writer,
+                    &self.settings,
+                    ctx.device_ctx.device_id.as_deref(),
+                )
+                .await;
                 // Speak any trailing clause left without terminal punctuation.
-                if let Some(rest) = take_speakable(&mut pending, true) {
+                let rest = take_speakable(&mut pending, true).filter(|rest| {
+                    let closer = closing::is_filler_closer(rest);
+                    if closer {
+                        log::info!("not speaking a stock closer: {rest:?}");
+                    }
+                    dropped_closer = closer || dropped_closer;
+                    !closer
+                });
+                if let Some(rest) = rest {
+                    dropped_closer = false;
+                    spoken.push_str(&rest);
                     if !speaking {
                         on_event(TurnEvent::Speaking);
                     }
@@ -1014,17 +1076,37 @@ impl Pipeline {
                         return Ok(Delivery::DeviceClosed);
                     }
                 }
-                // Follow-up listen (after EVERY reply) + the final `audio-stop`. Reaching
-                // here means the reply completed (a barge-in would have dropped this
-                // whole future), so we never reopen over an interruption.
+                // Follow-up listen + the final `audio-stop`. Reaching here means the reply
+                // completed (a barge-in would have dropped this whole future), so we never
+                // reopen over an interruption. The mic stays closed when the conversation
+                // is over: a request carried out, `end_conversation`, or a stock closer.
+                let outcomes: Vec<crate::llm::ToolOutcome> =
+                    std::iter::from_fn(|| outcome_rx.try_recv().ok()).collect();
+                let end = closing::ends_conversation(
+                    &outcomes,
+                    &spoken,
+                    dropped_closer,
+                    self.follow_up.end_after_task,
+                );
+                if let Some(why) = end {
+                    log::info!("follow-up: not listening ({why})");
+                }
                 emit_follow_up_and_stop(
                     writer,
                     &self.follow_up,
                     audio_started,
-                    &reply,
+                    &spoken,
                     followup_depth,
+                    end.is_some(),
                 )
                 .await;
+                if !audio_started {
+                    // Nothing was spoken (an empty reply, or only a stock closer): a bare
+                    // `audio-stop` still returns the device to idle.
+                    protocol::write_event(writer, &WyomingEvent::audio_stop(0))
+                        .await
+                        .ok();
+                }
                 Ok(Delivery::Completed)
             };
             with_barge_in(reader, drive).await

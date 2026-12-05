@@ -56,6 +56,7 @@ async fn start_server() -> (std::net::SocketAddr, Arc<MemoryStore>, Arc<SharedSe
         home_assistant: None,
         camera: None,
         music_display: Default::default(),
+        timers: Default::default(),
     };
     let (llm, backend, model) = factory
         .build(
@@ -245,4 +246,77 @@ async fn multiple_control_requests_reuse_one_connection() {
         .unwrap();
     let second = read_event(&mut reader).await.unwrap().unwrap();
     assert_eq!(second.event_type, types::SETTINGS);
+}
+
+/// Read the next frame within 5 s.
+async fn next_frame(reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) -> WyomingEvent {
+    tokio::time::timeout(Duration::from_secs(5), read_event(reader))
+        .await
+        .expect("frame within 5 s")
+        .unwrap()
+        .expect("socket open")
+}
+
+/// The timers channel (`role=timers`, plans/TimersPlan.md): the list arrives on
+/// connect with `own` set for this display, again on every change, and a dismissal from
+/// the display removes the timer.
+#[tokio::test]
+async fn timers_channel_pushes_the_list_and_takes_dismissals() {
+    let (addr, _mem, settings) = start_server().await;
+    let timers = settings.timers().clone();
+    let now = anamanti_core::timer::now_ms();
+    timers.start("dev-b", Some("tea"), 600, now);
+
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    write_event(&mut w, &WyomingEvent::hello_timers("dev-k", "", "Kitchen"))
+        .await
+        .unwrap();
+
+    // On connect: the house list, none of it ours yet; the display's name is learned.
+    let list = next_frame(&mut reader).await.shared_timers().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(!list[0].own && list[0].label == "tea");
+    assert_eq!(timers.display_name("dev-k"), "Kitchen");
+
+    // A new timer for this display is pushed with `own` set.
+    let pasta = timers.start("dev-k", Some("pasta"), 300, now);
+    let list = next_frame(&mut reader).await.shared_timers().unwrap();
+    let mine: Vec<_> = list.iter().filter(|t| t.own).collect();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].id, pasta.id);
+
+    // The display's "Cancel timer" button: the Core drops it and pushes the new list.
+    write_event(&mut w, &WyomingEvent::timer_dismiss(&[pasta.id]))
+        .await
+        .unwrap();
+    let list = next_frame(&mut reader).await.shared_timers().unwrap();
+    assert!(list.iter().all(|t| t.id != pasta.id));
+    assert_eq!(timers.list().len(), 1);
+}
+
+/// The notify channel no longer carries timers: no timer frame arrives on it, and a
+/// dismissal sent there is ignored (timers have their own channel).
+#[tokio::test]
+async fn notify_channel_carries_no_timers() {
+    let (addr, _mem, settings) = start_server().await;
+    let timers = settings.timers().clone();
+    let t = timers.start("dev-k", None, 600, anamanti_core::timer::now_ms());
+
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    write_event(&mut w, &WyomingEvent::hello("dev-k", "", "Kitchen"))
+        .await
+        .unwrap();
+    write_event(&mut w, &WyomingEvent::timer_dismiss(&[t.id]))
+        .await
+        .unwrap();
+    let got = tokio::time::timeout(Duration::from_millis(300), read_event(&mut reader)).await;
+    assert!(
+        got.is_err(),
+        "nothing is pushed on the notify channel: {got:?}"
+    );
+    assert_eq!(timers.list().len(), 1, "the dismissal was ignored");
 }

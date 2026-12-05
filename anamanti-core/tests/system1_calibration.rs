@@ -164,6 +164,8 @@ async fn calibrate_against_corpus() {
             screen: c.screen.map(String::from),
             timers: TimerContext {
                 running: c.timers_running,
+                here: c.timers_running,
+                ringing: 0,
                 next_remaining_secs: (c.timers_running > 0).then_some(300),
                 labels: Vec::new(),
             },
@@ -433,6 +435,8 @@ async fn calibrate_portuguese() {
             screen: c.screen.map(String::from),
             timers: TimerContext {
                 running: c.timers_running,
+                here: c.timers_running,
+                ringing: 0,
                 next_remaining_secs: (c.timers_running > 0).then_some(300),
                 labels: Vec::new(),
             },

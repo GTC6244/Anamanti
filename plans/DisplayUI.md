@@ -286,13 +286,14 @@ Full-screen views are exempt (they hide the clock anyway).
   `timerCancelled`). A **ringing** card shows a big **"Cancel timer"** button (key
   `cancel-timer-<id>`; the card/chip is tappable too) → `onDismiss(id)` →
   `AssistantController.dismissTimer`, which calls the native `dismiss_timer(id)` to stop
-  the engine's repeating alarm; running timers are not dismissible.
+  the engine's repeating alarm (and tell the Core, which owns the timers —
+  `plans/TimersPlan.md`); running timers are not dismissible. The cards show only the
+  timers this display rings; the Core's list also carries other displays' timers.
   `resolveTimerNames` shows the spoken label (from either the Core's System-1 timer
   fast path or the `set_timer` tool) and labels only unnamed timers "Timer" / "Timer N".
-- **Add/remove time:** the Core's `adjust_timer` tool sends an `anamanti-timer`
-  `adjust` frame carrying a signed `delta_secs`; the device applies it to the running
-  timer's own deadline (floored at 1s, capped at 24h) and re-emits `timerStarted` for
-  the same id, which re-anchors the countdown + ring to the new deadline.
+- **Add/remove time:** the Core adjusts the timer in its list and pushes the new list;
+  the device re-arms that countdown and re-emits `timerStarted` for the same id, which
+  re-anchors the countdown + ring to the new deadline.
 
 ---
 

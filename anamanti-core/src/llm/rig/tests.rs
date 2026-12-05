@@ -349,7 +349,8 @@ async fn rig_ollama_runs_set_timer_and_relays_the_action() {
         rx.try_recv().unwrap(),
         DeviceAction::StartTimer {
             label: Some("pasta".to_string()),
-            duration_secs: 300
+            duration_secs: 300,
+            display: None,
         }
     );
 }
@@ -474,7 +475,7 @@ async fn a_plain_text_turn_streams_token_by_token() {
         1
     );
     let req = &model.requests.lock().unwrap()[0];
-    assert_eq!(req.tools.len(), 5);
+    assert_eq!(req.tools.len(), 6);
     assert!(!req.forbid_tools);
     assert!(req
         .preamble
@@ -510,7 +511,8 @@ async fn a_tool_turn_yields_lead_in_tool_effect_and_answer_exactly_once() {
         rx.try_recv().unwrap(),
         DeviceAction::StartTimer {
             label: Some("pasta".into()),
-            duration_secs: 300
+            duration_secs: 300,
+            display: None,
         }
     );
     assert!(rx.try_recv().is_err());
@@ -558,7 +560,7 @@ async fn hitting_the_round_cap_makes_one_final_round_with_tools_forbidden() {
     assert!(requests[..MAX_TOOL_ROUNDS].iter().all(|r| !r.forbid_tools));
     let last = requests.last().unwrap();
     assert!(last.forbid_tools);
-    assert_eq!(last.tools.len(), 5, "tools stay defined for the history");
+    assert_eq!(last.tools.len(), 6, "tools stay defined for the history");
 }
 
 #[tokio::test]
@@ -781,7 +783,8 @@ async fn rig_anthropic_streams_text_then_tool_call_then_answer() {
         actions,
         vec![DeviceAction::StartTimer {
             label: Some("tea".into()),
-            duration_secs: 300
+            duration_secs: 300,
+            display: None,
         }]
     );
     let requests = requests.lock().unwrap();
@@ -963,7 +966,8 @@ async fn rig_openai_streams_a_tool_call_then_the_answer() {
         actions,
         vec![DeviceAction::StartTimer {
             label: None,
-            duration_secs: 120
+            duration_secs: 120,
+            display: None,
         }]
     );
     let requests = requests.lock().unwrap();

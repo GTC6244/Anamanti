@@ -147,10 +147,19 @@ pub(crate) fn build_system_prompt(
         prompt.push_str("\n\n");
         prompt.push_str(&font_context_line(&device_ctx.font));
     }
+    prompt.push_str("\n\n");
+    prompt.push_str(REPLY_ENDINGS);
     // Output personality (pure output tuning — never memory, recall or tool use).
     prompt.push_str(&personality_prompt(&runtime.personality));
     prompt
 }
+
+/// How a spoken reply should end. The device listens for a follow-up after a reply, so a
+/// stock "anything else?" both wastes the listener's time and holds the mic open for
+/// nothing (`orchestrator::closing` also drops such a sentence if it slips through).
+const REPLY_ENDINGS: &str = "Never end a reply by offering more help (\"Is there anything \
+else I can help you with?\", \"Let me know if you need anything else.\"). Ask a question only \
+when you need the answer to carry on.";
 
 /// The recalled past exchanges, framed as context only. Each turn is
 /// `"{transcript}\n{reply}"` (just the transcript when the reply is empty); it is

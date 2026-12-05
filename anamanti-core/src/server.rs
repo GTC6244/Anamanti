@@ -226,14 +226,31 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                 );
                 let (conn_id, mut rx) = channel.register(&device_id, &device_name);
                 let (reader, writer) = device.split_mut();
-                let is_notify = matches!(channel, PushChannel::Notify(_));
+                // The timers channel carries the household timer list down to the
+                // display (sent now, then on every change) and the display's "Cancel
+                // timer" dismissals back up.
+                let is_timers = matches!(channel, PushChannel::Timers);
+                let timers = services.settings().timers().clone();
+                let mut timer_changes = is_timers.then(|| {
+                    timers.display_seen(&device_id, &device_name);
+                    let mut rx = timers.subscribe();
+                    rx.borrow_and_update();
+                    rx
+                });
+                if is_timers {
+                    let frame = timers.frame_for(&device_id, crate::timer::now_ms());
+                    if protocol::write_event(&mut *writer, &frame).await.is_err() {
+                        channel.deregister(conn_id);
+                        return Ok(());
+                    }
+                }
                 // Pump enqueued pushes out to the device while reading what the device
-                // sends up the channel: today only the notify channel's
-                // `anamanti-timers` report (every display's timers, for the Companion
-                // app); anything else is ignored. `read_event` is not cancellation-safe
-                // mid-frame, so the reads run inside a stream whose in-flight read
-                // survives the `select!` picking the write branch (`StreamExt::next` is
-                // cancellation-safe; the unfold state keeps the partial read).
+                // sends up the channel: today only the timers channel's
+                // `anamanti-timer-dismiss`; anything else is ignored. `read_event` is not
+                // cancellation-safe mid-frame, so the reads run inside a stream whose
+                // in-flight read survives the `select!` picking the write branch
+                // (`StreamExt::next` is cancellation-safe; the unfold state keeps the
+                // partial read).
                 let inbound = futures_util::stream::unfold(reader, |r| async move {
                     match protocol::read_event(&mut *r).await {
                         Ok(Some(ev)) => Some((ev, r)),
@@ -245,21 +262,24 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     tokio::select! {
                         incoming = inbound.next() => {
                             let Some(ev) = incoming else { break };
-                            if is_notify {
-                                if let Some(timers) = ev.reported_timers() {
-                                    log::debug!(
-                                        "[{}] {device_id:?} reported {} timer(s)",
+                            if is_timers {
+                                if let Some(ids) = ev.timer_dismiss_ids() {
+                                    let n = timers.dismiss(&ids);
+                                    log::info!(
+                                        "[{}] {device_id:?} dismissed timer(s) {ids:?} ({n} removed)",
                                         peer_str(peer.as_ref()),
-                                        timers.len()
-                                    );
-                                    services.display_timers.report(
-                                        conn_id,
-                                        &device_id,
-                                        &device_name,
-                                        timers,
-                                        crate::clock::now_millis() as u64,
                                     );
                                 }
+                            }
+                        }
+                        changed = timers_changed(&mut timer_changes) => {
+                            if !changed {
+                                timer_changes = None; // service gone: stop watching
+                                continue;
+                            }
+                            let frame = timers.frame_for(&device_id, crate::timer::now_ms());
+                            if protocol::write_event(&mut *writer, &frame).await.is_err() {
+                                break;
                             }
                         }
                         outgoing = rx.recv() => {
@@ -274,9 +294,6 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                         }
                     }
                 }
-                if is_notify {
-                    services.display_timers.connection_closed(conn_id);
-                }
                 channel.deregister(conn_id);
                 log::info!(
                     "[{}] {} channel closed",
@@ -290,9 +307,19 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
     }
 }
 
+/// Wait for the timer list to change (`true`), or `false` once its service is gone.
+/// Never resolves for a channel that doesn't carry timers. Cancellation-safe.
+async fn timers_changed(changes: &mut Option<tokio::sync::watch::Receiver<()>>) -> bool {
+    match changes {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
 /// The persistent push service an `anamanti-hello` frame opens, looked up by its
 /// `role`: `weather` → the ambient weather push, `music` → the now-playing push,
-/// anything else (the default `notify`) → proactive notifications.
+/// `wakeword` → the custom wake word, `timers` → the household timer list, anything else
+/// (the default `notify`) → proactive notifications.
 enum PushChannel<'a> {
     Notify(&'a NotificationService),
     Weather(&'a WeatherService),
@@ -300,6 +327,9 @@ enum PushChannel<'a> {
     /// The household's custom wake word + training progress; `None` when the studio
     /// is off (the channel then stays open but quiet).
     WakeWord(Option<&'a crate::wakeword::Studio>),
+    /// The household timer list (`plans/TimersPlan.md`). Its frames come from the
+    /// [`crate::timer::TimerService`] change signal, not a push registry.
+    Timers,
 }
 
 impl<'a> PushChannel<'a> {
@@ -308,6 +338,7 @@ impl<'a> PushChannel<'a> {
             "weather" => PushChannel::Weather(&services.weather),
             "music" => PushChannel::Music(&services.now_playing),
             "wakeword" => PushChannel::WakeWord(services.wakeword.as_deref()),
+            "timers" => PushChannel::Timers,
             _ => PushChannel::Notify(&services.notify),
         }
     }
@@ -318,6 +349,7 @@ impl<'a> PushChannel<'a> {
             PushChannel::Weather(_) => "weather",
             PushChannel::Music(_) => "music",
             PushChannel::WakeWord(_) => "wakeword",
+            PushChannel::Timers => "timers",
         }
     }
 
@@ -337,7 +369,7 @@ impl<'a> PushChannel<'a> {
             PushChannel::Weather(svc) => svc.register(),
             PushChannel::Music(svc) => svc.register(device_id, name),
             PushChannel::WakeWord(Some(studio)) => studio.register(),
-            PushChannel::WakeWord(None) => idle_channels().register((), None),
+            PushChannel::WakeWord(None) | PushChannel::Timers => idle_channels().register((), None),
         }
     }
 
@@ -347,7 +379,9 @@ impl<'a> PushChannel<'a> {
             PushChannel::Weather(svc) => svc.deregister(conn_id),
             PushChannel::Music(svc) => svc.deregister(conn_id),
             PushChannel::WakeWord(Some(studio)) => studio.deregister(conn_id),
-            PushChannel::WakeWord(None) => idle_channels().deregister(conn_id),
+            PushChannel::WakeWord(None) | PushChannel::Timers => {
+                idle_channels().deregister(conn_id)
+            }
         }
     }
 }

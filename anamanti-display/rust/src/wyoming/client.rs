@@ -94,14 +94,8 @@ pub struct WyomingConnection<R, W> {
     /// drive it (switch tabs / scroll / close). `None` on an idle screen. A general,
     /// per-screen concept — see `plans/architecture.md` §4 ("Display context").
     display_context: Option<serde_json::Value>,
-    /// Active-timer state (running/remaining/labels), stamped as `screen.timers` —
-    /// **orthogonal** to `display_context`: a timer counts in the background regardless of
-    /// which widget is foreground, so this is emitted even on an idle screen. Lets the
-    /// Core answer "how much time is left?" and route bare "stop"/"cancel" to the timer.
-    /// See `plans/system1-fast-decisions.md` §17/§19. `None` when no timer is running.
-    timer_context: Option<serde_json::Value>,
     /// Font-scaling state (`scalable` + current global `scale`), stamped as `screen.font`
-    /// — **orthogonal** to `display_context`, like `timer_context`: it describes whether a
+    /// — **orthogonal** to `display_context`: it describes whether a
     /// resizable text surface is on screen regardless of which widget is foreground, so it
     /// is emitted even on an idle screen. Lets the Core resolve "increase/decrease font"
     /// only when there is something to resize. `None` when never set.
@@ -149,7 +143,6 @@ where
             followup_depth: 0,
             followup_wait_secs: 0,
             display_context: None,
-            timer_context: None,
             font_context: None,
             device_id: String::new(),
         }
@@ -185,18 +178,10 @@ where
         self.display_context = screen;
     }
 
-    /// Set the active-timer context stamped as `screen.timers` on this turn's
-    /// `audio-start` (the serialized `TimerManager::snapshot`). `None` when no timer is
-    /// running. Orthogonal to [`Self::set_display_context`] — both may be set. Call before
-    /// [`Self::send_audio_start`].
-    pub fn set_timer_context(&mut self, timers: Option<serde_json::Value>) {
-        self.timer_context = timers;
-    }
-
     /// Set the font-scaling context stamped as `screen.font` on this turn's `audio-start`
     /// (`scalable` + current global `scale` + at-min/at-max). `None` leaves it off.
-    /// Orthogonal to [`Self::set_display_context`] / [`Self::set_timer_context`] — all may
-    /// be set. Call before [`Self::send_audio_start`].
+    /// Orthogonal to [`Self::set_display_context`] — both may be set. Call before
+    /// [`Self::send_audio_start`].
     pub fn set_font_context(&mut self, font: Option<serde_json::Value>) {
         self.font_context = font;
     }
@@ -228,18 +213,13 @@ where
         )
         .with_device_id(&self.device_id);
         // Stamp the turn's `screen` block: the foreground widget context (e.g. recipe
-        // tab/scroll state) so the orchestrator's LLM can drive the display, PLUS the
-        // orthogonal `timers` state so the Core/System-1 can see a background timer. The
-        // block is sent whenever EITHER is present — a running timer must be reported even
-        // on an idle screen (no widget context).
+        // tab/scroll state) so the orchestrator's LLM can drive the display. (The Core
+        // owns the timers, so they are not reported here.)
         let mut screen = self
             .display_context
             .as_ref()
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
-        if let Some(timers) = &self.timer_context {
-            screen.insert("timers".into(), timers.clone());
-        }
         // The orthogonal font-scaling state (resizable? current scale?) — also reported
         // regardless of the foreground widget, so "increase/decrease font" can resolve.
         if let Some(font) = &self.font_context {
@@ -304,10 +284,6 @@ pub enum TurnUpdate {
     /// The reply's TTS audio has started arriving and is now being played back
     /// through the speakers (Phase 5 SPEAKING).
     Speaking,
-    /// A device-action **timer** command relayed from the orchestrator (Phase 2):
-    /// start or cancel a countdown. Handled by the engine's on-device timer manager,
-    /// which owns the countdown + alarm and outlives the turn's socket.
-    Timer(protocol::TimerCommand),
     /// A device-action **recipe** command relayed from the orchestrator: show a
     /// parsed recipe on the recipe-mode screen, or dismiss it. Handled by the UI
     /// (the recipe screen outlives the turn's socket), so it does not change the
@@ -528,14 +504,6 @@ where
             let actions = session.on_input(ControlInput::PlaybackFinished);
             run_actions(conn, actions, on_update).await?;
         }
-        // A device action (timer start/cancel) relayed from the orchestrator. It does
-        // not change the turn's state machine — the engine's timer manager owns the
-        // countdown/alarm — so just surface it and keep going.
-        types::TIMER => {
-            if let Some(cmd) = event.timer_command() {
-                on_update(TurnUpdate::Timer(cmd));
-            }
-        }
         // A device action (recipe show/dismiss) relayed from the orchestrator. The
         // recipe screen is owned by the UI and outlives the turn, so just surface it
         // and keep going.
@@ -678,34 +646,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn audio_start_stamps_timer_context_even_on_idle_screen() {
-        // A timer running with NO foreground widget: the `screen` block must still be
-        // emitted, carrying only `timers` (orthogonal to `kind`).
-        let (mut conn, server_io) = duplex_conn();
-        conn.set_timer_context(Some(json!({
-            "running": 2, "next_remaining_secs": 90, "labels": ["pasta"]
-        })));
-        let start = audio_start_frame(conn, server_io).await;
-        assert_eq!(start.data["screen"]["timers"]["running"], json!(2));
-        assert_eq!(
-            start.data["screen"]["timers"]["next_remaining_secs"],
-            json!(90)
-        );
-        assert_eq!(start.data["screen"]["timers"]["labels"], json!(["pasta"]));
-        assert!(start.data["screen"].get("kind").is_none());
-    }
-
-    #[tokio::test]
-    async fn audio_start_merges_widget_and_timer_context() {
+    async fn audio_start_carries_the_widget_context() {
         let (mut conn, server_io) = duplex_conn();
         conn.set_display_context(Some(
             json!({ "kind": "recipe", "recipe": { "tab": "steps" } }),
         ));
-        conn.set_timer_context(Some(json!({ "running": 1 })));
         let start = audio_start_frame(conn, server_io).await;
         assert_eq!(start.data["screen"]["kind"], json!("recipe"));
         assert_eq!(start.data["screen"]["recipe"]["tab"], json!("steps"));
-        assert_eq!(start.data["screen"]["timers"]["running"], json!(1));
+        assert!(start.data["screen"].get("timers").is_none());
     }
 
     #[tokio::test]

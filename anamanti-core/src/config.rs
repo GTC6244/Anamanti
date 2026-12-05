@@ -200,6 +200,10 @@ pub struct Config {
     /// to `anamanti_settings.json`. This is a **separate** file from the boot config:
     /// the config page writes it and it overlays these seed values at the next boot.
     pub settings_path: Option<PathBuf>,
+    /// Where the household timer list is saved (`timers_path` in the config file), so
+    /// timers survive a Core restart, or `None` to keep it in memory only. Defaults to
+    /// `anamanti_timers.json` (plans/TimersPlan.md).
+    pub timers_path: Option<PathBuf>,
     /// Debug-only per-turn audio capture directory (AEC corpus). `None` disables it.
     pub audio_dump_dir: Option<PathBuf>,
     /// Initial Anthropic auth mode (`apikey`/`subscription`). Runtime-swappable.
@@ -533,6 +537,10 @@ pub struct FollowUpConfig {
     /// Only include history turns completed within this many seconds of the follow-up
     /// (`follow_up.history_window_secs`, default 600 = 10 minutes).
     pub history_window_secs: i64,
+    /// Stop listening after a reply that carried out a request (a timer, music, a
+    /// light…) with every step succeeding (`follow_up.end_after_task`, default on). A
+    /// failure keeps listening so the user can retry. See `orchestrator::closing`.
+    pub end_after_task: bool,
 }
 
 impl Default for FollowUpConfig {
@@ -544,6 +552,7 @@ impl Default for FollowUpConfig {
             reply_wait_secs: 5,
             history_turns: 5,
             history_window_secs: 600,
+            end_after_task: true,
         }
     }
 }
@@ -869,6 +878,7 @@ impl Default for Config {
             wakeword: WakeWordSettings::default(),
             system1: System1Config::default(),
             settings_path: Some(PathBuf::from("anamanti_settings.json")),
+            timers_path: Some(PathBuf::from("anamanti_timers.json")),
             audio_dump_dir: None,
             anthropic_auth: AnthropicAuth::ApiKey,
             engine: LlmEngine::Rig,
@@ -1031,6 +1041,8 @@ pub struct FileConfig {
     pub helix_path: Option<PathBuf>,
     /// Runtime settings overlay path, or the disable sentinel `off`/`none`/(empty).
     pub settings_path: Option<String>,
+    /// Timer list path, or the disable sentinel `off`/`none`/(empty).
+    pub timers_path: Option<String>,
     pub audio_dump_dir: Option<PathBuf>,
     pub system_prompt: Option<String>,
     /// Discrete home-address fields (Address 1/2, City, State/Prov, Zip/Postal, Country).
@@ -1206,6 +1218,7 @@ pub struct FileFollowUp {
     pub reply_wait_secs: Option<u32>,
     pub history_turns: Option<usize>,
     pub history_window_secs: Option<i64>,
+    pub end_after_task: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1641,6 +1654,7 @@ impl Config {
                 .follow_up
                 .history_window_secs
                 .unwrap_or(fud.history_window_secs),
+            end_after_task: fc.follow_up.end_after_task.unwrap_or(fud.end_after_task),
         };
 
         let md = MusicConfig::default();
@@ -1759,6 +1773,10 @@ impl Config {
 
         let settings_path = match fc.settings_path {
             None => d.settings_path.clone(),
+            Some(v) => disable_sentinel(&v).map(PathBuf::from),
+        };
+        let timers_path = match fc.timers_path {
+            None => d.timers_path.clone(),
             Some(v) => disable_sentinel(&v).map(PathBuf::from),
         };
 
@@ -1925,6 +1943,7 @@ impl Config {
             wakeword,
             system1,
             settings_path,
+            timers_path,
             audio_dump_dir: fc.audio_dump_dir,
             anthropic_auth: fc
                 .llm
@@ -2189,6 +2208,7 @@ impl Config {
             // REOLINK_PASSWORD secret; `None` (feature off) when anything is missing.
             camera: crate::camera::from_config(&self.camera, self.camera_password().as_deref()),
             music_display: Default::default(),
+            timers: Default::default(),
             // Prebuilt from the config: the calendar source (web .ics) and the
             // directions provider (Mapbox). The Mapbox token is seeded from the env
             // secret here but is runtime-settable (Tools tab) — `shared_settings`
@@ -3035,6 +3055,29 @@ mod tests {
         let u =
             Config::from_file(parse(r#"{ "graphrag": { "embed_backend": "weirdo" } }"#)).unwrap();
         assert_eq!(u.graphrag.embed_backend, EmbedBackend::Local);
+    }
+
+    #[test]
+    fn timers_path_defaults_is_overridable_and_can_be_switched_off() {
+        let d = Config::from_file(parse(r#"{ "settings_path": "none" }"#)).unwrap();
+        assert_eq!(d.timers_path, Some(PathBuf::from("anamanti_timers.json")));
+        let c = Config::from_file(parse(r#"{ "timers_path": "/tmp/t.json" }"#)).unwrap();
+        assert_eq!(c.timers_path, Some(PathBuf::from("/tmp/t.json")));
+        for off in ["off", "none", ""] {
+            let c = Config::from_file(parse(&format!(r#"{{ "timers_path": "{off}" }}"#))).unwrap();
+            assert!(c.timers_path.is_none(), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn follow_up_end_after_task_defaults_on_and_can_be_turned_off() {
+        let d = Config::from_file(parse("{}")).unwrap();
+        assert!(d.follow_up.end_after_task);
+        let c =
+            Config::from_file(parse(r#"{ "follow_up": { "end_after_task": false } }"#)).unwrap();
+        assert!(!c.follow_up.end_after_task);
+        // Its siblings keep their defaults.
+        assert_eq!(c.follow_up.reply_wait_secs, 5);
     }
 
     #[test]

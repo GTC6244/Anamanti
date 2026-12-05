@@ -29,6 +29,12 @@ use anamanti_core::wyoming::protocol::{read_event, types, write_event, AudioForm
 use anamanti_core::wyoming::DynConnection;
 use serde_json::json;
 
+/// The mock display's opening `audio-start`. Like every real display it names itself
+/// (`device_id`), which is where its timers ring.
+fn test_start(fmt: AudioFormat) -> WyomingEvent {
+    WyomingEvent::audio_start(fmt, 0).with_device_id("dev-test")
+}
+
 /// A connector backed by in-process mock STT/TTS servers over duplex pipes.
 struct MockConnector {
     transcript: String,
@@ -138,9 +144,7 @@ async fn drive_device(io: DuplexStream) -> (String, String, Vec<String>) {
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
 
-    write_event(&mut writer, &WyomingEvent::audio_start(fmt, 0))
-        .await
-        .unwrap();
+    write_event(&mut writer, &test_start(fmt)).await.unwrap();
     write_event(
         &mut writer,
         // Voiced audio (clears the energy gate for MIN_SPEECH_ONSET) so the
@@ -200,9 +204,7 @@ async fn drive_device_until_close(io: DuplexStream) -> (String, String, usize, u
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
 
-    write_event(&mut writer, &WyomingEvent::audio_start(fmt, 0))
-        .await
-        .unwrap();
+    write_event(&mut writer, &test_start(fmt)).await.unwrap();
     write_event(
         &mut writer,
         // Voiced audio (clears the energy gate for MIN_SPEECH_ONSET) so the
@@ -244,9 +246,7 @@ async fn drive_device_silent(io: DuplexStream) -> (String, String, bool) {
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
 
-    write_event(&mut writer, &WyomingEvent::audio_start(fmt, 0))
-        .await
-        .unwrap();
+    write_event(&mut writer, &test_start(fmt)).await.unwrap();
     // Sub-threshold audio: below `voice_rms_threshold`, so the orchestrator's VAD
     // never latches speech and this finalizes as a no-speech turn — even though the
     // mock STT still "hears" (hallucinates) a transcript from it.
@@ -294,7 +294,7 @@ async fn drive_device_diagnostics(io: DuplexStream) -> (String, String, bool) {
 
     // Stamp the diagnostics display context onto the turn's `audio-start`, exactly as the
     // device does when the Audio Diagnostics screen is foreground.
-    let mut start = WyomingEvent::audio_start(fmt, 0);
+    let mut start = test_start(fmt);
     start.data["screen"] = json!({ "kind": "diagnostics" });
     write_event(&mut writer, &start).await.unwrap();
     // Voiced audio so the VAD latches speech and STT returns a real transcript.
@@ -621,9 +621,7 @@ async fn drive_device_and_barge_in(io: DuplexStream) {
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
 
-    write_event(&mut writer, &WyomingEvent::audio_start(fmt, 0))
-        .await
-        .unwrap();
+    write_event(&mut writer, &test_start(fmt)).await.unwrap();
     write_event(
         &mut writer,
         // Voiced audio (clears the energy gate for MIN_SPEECH_ONSET) so the
@@ -774,7 +772,7 @@ async fn drive_device_voiced(io: DuplexStream, hz: f32, followup_depth: u32) -> 
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
 
-    let mut start = WyomingEvent::audio_start(fmt, 0);
+    let mut start = test_start(fmt);
     if followup_depth > 0 {
         if let serde_json::Value::Object(map) = &mut start.data {
             map.insert("followup".into(), json!(true));
@@ -1101,12 +1099,21 @@ async fn drive_device_collect_kinds(
     io: DuplexStream,
     followup_depth: u32,
 ) -> (Vec<String>, Option<u32>) {
+    drive_device_collect_kinds_from(io, followup_depth, test_start(AudioFormat::PCM_16K_MONO)).await
+}
+
+/// [`drive_device_collect_kinds`] opening with `start` (e.g. a display that sends no
+/// `device_id`).
+async fn drive_device_collect_kinds_from(
+    io: DuplexStream,
+    followup_depth: u32,
+    mut start: WyomingEvent,
+) -> (Vec<String>, Option<u32>) {
     let (r, w) = split(io);
     let mut reader = BufReader::new(r);
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
 
-    let mut start = WyomingEvent::audio_start(fmt, 0);
     if followup_depth > 0 {
         if let serde_json::Value::Object(map) = &mut start.data {
             map.insert("followup".into(), json!(true));
@@ -1127,9 +1134,11 @@ async fn drive_device_collect_kinds(
 
     let ev = read_event(&mut reader).await.unwrap().unwrap();
     assert!(ev.is_transcript());
+    // A turn that ends straight after the transcript (a follow-up "thanks") may already
+    // have closed the socket, so this stop can fail harmlessly.
     write_event(&mut writer, &WyomingEvent::audio_stop(40))
         .await
-        .unwrap();
+        .ok();
 
     let mut kinds = Vec::new();
     let mut listen_wait: Option<u32> = None;
@@ -1241,6 +1250,7 @@ async fn followup_chain_stops_at_max_chain_when_capped() {
         reply_wait_secs: 5,
         history_turns: 5,
         history_window_secs: 600,
+        end_after_task: true,
     });
     let connector = MockConnector::new("play some music");
 
@@ -1685,8 +1695,8 @@ async fn system1_weather_tomorrow_fetches_tomorrows_forecast() {
     );
 }
 
-/// System-1 fast path: a clear "set a timer for N" resolves on-device (a timer frame +
-/// spoken confirmation) without the LLM; an unclear timer request would defer. A
+/// System-1 fast path: a clear "set a timer for N" resolves on the fast path (a timer in
+/// the Core's list + spoken confirmation) without the LLM; an unclear timer request would defer. A
 /// panicking LLM proves System-2 is skipped. (plans/system1-fast-decisions.md, M3)
 #[tokio::test]
 async fn system1_timer_resolve_starts_timer_and_skips_the_llm() {
@@ -1717,10 +1727,9 @@ async fn system1_timer_resolve_starts_timer_and_skips_the_llm() {
     let ((transcript, reply, kinds), _events) = run_one_turn(&pipeline, &connector).await;
 
     assert_eq!(transcript, "set a timer for 10 minutes");
-    assert!(
-        kinds.iter().any(|k| k == types::TIMER),
-        "expected an anamanti-timer frame, got {kinds:?}"
-    );
+    let timers = pipeline.settings().timers().list();
+    assert_eq!(timers.len(), 1, "expected a timer in the Core's list");
+    assert_eq!(timers[0].duration_secs, 600);
     assert_eq!(reply, "Timer set for 10 minutes.");
     assert_eq!(kinds.last().map(String::as_str), Some(types::AUDIO_STOP));
 }
@@ -1805,7 +1814,7 @@ async fn drive_device_ctx(
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
 
-    let mut start = WyomingEvent::audio_start(fmt, 0);
+    let mut start = test_start(fmt);
     if let (Some(s), serde_json::Value::Object(map)) = (screen, &mut start.data) {
         map.insert("screen".into(), s);
     }
@@ -1863,34 +1872,46 @@ async fn run_turn_with_screen(
     task.await.unwrap()
 }
 
-/// `timer_cancel` cancels a running timer (ground truth from the reported context) and
+/// Start a timer in the pipeline's (Core-owned) timer list, `secs` from now.
+fn seed_timer(pipeline: &Pipeline, secs: u64) {
+    pipeline
+        .settings()
+        .timers()
+        .start("dev-test", None, secs, anamanti_core::timer::now_ms());
+}
+
+/// `timer_cancel` cancels a running timer (ground truth from the Core's timer list) and
 /// speaks a confirmation, skipping the LLM. (plans/system1-fast-decisions.md, M5.2)
 #[tokio::test]
 async fn system1_timer_cancel_cancels_running_timer_and_skips_the_llm() {
     let pipeline = panic_llm_system1("timer_cancel");
+    seed_timer(&pipeline, 300);
     let connector = MockConnector::new("cancel my timer");
-    let screen = json!({ "timers": { "running": 1, "next_remaining_secs": 300 } });
     let (transcript, reply, kinds, _listen) =
-        run_turn_with_screen(&pipeline, &connector, Some(screen)).await;
+        run_turn_with_screen(&pipeline, &connector, None).await;
 
     assert_eq!(transcript, "cancel my timer");
     assert!(
-        kinds.iter().any(|k| k == types::TIMER),
-        "expected an anamanti-timer (cancel) frame, got {kinds:?}"
+        pipeline.settings().timers().list().is_empty(),
+        "the timer should be cancelled"
     );
     assert!(reply.contains("cancelled"), "got {reply:?}");
     assert_eq!(kinds.last().map(String::as_str), Some(types::AUDIO_STOP));
 }
 
-/// `timer_query` answers from the device-reported remaining time. (M5.2)
+/// `timer_query` answers from the Core's timer list, and says so when there are no
+/// timers instead of deferring. (M5.2)
 #[tokio::test]
-async fn system1_timer_query_answers_from_reported_remaining() {
+async fn system1_timer_query_answers_from_the_core_timer_list() {
     let pipeline = panic_llm_system1("timer_query");
     let connector = MockConnector::new("how much time is left");
-    let screen = json!({ "timers": { "running": 1, "next_remaining_secs": 120 } });
-    let (_transcript, reply, kinds, _listen) =
-        run_turn_with_screen(&pipeline, &connector, Some(screen)).await;
+    let (_transcript, reply, _kinds, _listen) =
+        run_turn_with_screen(&pipeline, &connector, None).await;
+    assert_eq!(reply, "You don't have any timers running.");
 
+    seed_timer(&pipeline, 120);
+    let (_transcript, reply, kinds, _listen) =
+        run_turn_with_screen(&pipeline, &connector, None).await;
     assert!(
         reply.contains("left"),
         "expected a remaining-time reply, got {reply:?}"
@@ -1902,14 +1923,14 @@ async fn system1_timer_query_answers_from_reported_remaining() {
 #[tokio::test]
 async fn system1_stop_dismiss_ladder_cancels_running_timer() {
     let pipeline = panic_llm_system1("stop_dismiss");
+    seed_timer(&pipeline, 300);
     let connector = MockConnector::new("stop");
-    let screen = json!({ "timers": { "running": 1, "next_remaining_secs": 300 } });
-    let (_transcript, _reply, kinds, _listen) =
-        run_turn_with_screen(&pipeline, &connector, Some(screen)).await;
+    let (_transcript, _reply, _kinds, _listen) =
+        run_turn_with_screen(&pipeline, &connector, None).await;
 
     assert!(
-        kinds.iter().any(|k| k == types::TIMER),
-        "stop with a running timer should cancel it, got {kinds:?}"
+        pipeline.settings().timers().list().is_empty(),
+        "stop with a running timer should cancel it"
     );
 }
 
@@ -2057,7 +2078,7 @@ async fn drive_device_lenient(io: DuplexStream) -> Vec<String> {
     let mut reader = BufReader::new(r);
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
-    let _ = write_event(&mut writer, &WyomingEvent::audio_start(fmt, 0)).await;
+    let _ = write_event(&mut writer, &test_start(fmt)).await;
     let _ = write_event(
         &mut writer,
         &WyomingEvent::audio_chunk(fmt, 0, voiced_chunk_bytes(180.0, 1500)),
@@ -2185,9 +2206,7 @@ async fn drive_device_interrupt_on_reply(io: DuplexStream) {
     let mut reader = BufReader::new(r);
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
-    write_event(&mut writer, &WyomingEvent::audio_start(fmt, 0))
-        .await
-        .unwrap();
+    write_event(&mut writer, &test_start(fmt)).await.unwrap();
     write_event(
         &mut writer,
         &WyomingEvent::audio_chunk(fmt, 0, voiced_chunk_bytes(180.0, 1500)),
@@ -2237,9 +2256,7 @@ async fn drive_device_hang_up_mid_reply(io: DuplexStream) {
     let mut reader = BufReader::new(r);
     let mut writer = w;
     let fmt = AudioFormat::PCM_16K_MONO;
-    write_event(&mut writer, &WyomingEvent::audio_start(fmt, 0))
-        .await
-        .unwrap();
+    write_event(&mut writer, &test_start(fmt)).await.unwrap();
     write_event(
         &mut writer,
         &WyomingEvent::audio_chunk(fmt, 0, voiced_chunk_bytes(180.0, 1500)),
@@ -2339,4 +2356,260 @@ async fn system1_recipe_ingredient_defers_when_nothing_matches() {
         run_turn_with_screen(&pipeline, &connector, Some(salsa_screen(0))).await;
 
     assert_eq!(reply, "You said: how much butter");
+}
+
+// ---------------------------------------------------------------------------
+// Ending the conversation (orchestrator::closing): when the mic stays closed.
+// ---------------------------------------------------------------------------
+
+/// An LLM backend that "ran" the given tools (reporting each outcome the way the rig
+/// engine does) and then replied with `reply`.
+struct ToolOutcomeLlm {
+    reply: &'static str,
+    outcomes: Vec<anamanti_core::llm::ToolOutcome>,
+}
+
+#[async_trait]
+impl LlmBackend for ToolOutcomeLlm {
+    fn name(&self) -> &str {
+        "tool-outcomes"
+    }
+    async fn respond(&self, turn: LlmTurn) -> Result<ReplyStream> {
+        if let Some(sink) = &turn.outcomes {
+            for o in &self.outcomes {
+                sink.send(o.clone()).unwrap();
+            }
+        }
+        let reply = self.reply.to_string();
+        Ok(Box::pin(futures_util::stream::once(
+            async move { Ok(reply) },
+        )))
+    }
+}
+
+fn outcome(
+    tool: &str,
+    kind: anamanti_core::llm::ToolKind,
+    ok: bool,
+) -> anamanti_core::llm::ToolOutcome {
+    anamanti_core::llm::ToolOutcome {
+        tool: tool.into(),
+        kind,
+        ok,
+    }
+}
+
+/// Drive one turn (at follow-up `depth`) and return the frame kinds the device saw
+/// plus every sentence Piper was asked to speak.
+async fn kinds_and_speech(
+    llm: Arc<dyn LlmBackend>,
+    transcript: &str,
+    depth: u32,
+) -> (Vec<String>, Vec<String>) {
+    let memory = Arc::new(MemoryStore::open_in_memory().unwrap());
+    let pipeline = Pipeline::new(llm, memory, "test persona", None, Duration::from_secs(5));
+    let connector = MockConnector::new(transcript);
+    let (dev_pipeline, dev_test) = tokio::io::duplex(64 * 1024);
+    let (pr, pw) = split(dev_pipeline);
+    let mut device = DynConnection::from_io(pr, pw);
+    let device_task = tokio::spawn(drive_device_collect_kinds(dev_test, depth));
+    {
+        let mut on_event = |_e: TurnEvent| {};
+        run_turn(&pipeline, &mut device, &connector, &mut on_event)
+            .await
+            .expect("turn runs");
+    }
+    drop(device);
+    let (kinds, _) = device_task.await.unwrap();
+    let spoken = connector.synthesized.lock().unwrap().clone();
+    (kinds, spoken)
+}
+
+#[tokio::test]
+async fn a_successful_task_closes_the_mic_and_a_failed_one_keeps_it_open() {
+    use anamanti_core::llm::ToolKind;
+    let done = Arc::new(ToolOutcomeLlm {
+        reply: "Playing Abbey Road.",
+        outcomes: vec![outcome("spotify_control", ToolKind::Task, true)],
+    });
+    let (kinds, _) = kinds_and_speech(done, "play abbey road", 0).await;
+    assert!(!kinds.iter().any(|k| k == types::LISTEN), "saw {kinds:?}");
+    assert_eq!(kinds.last().map(String::as_str), Some(types::AUDIO_STOP));
+
+    let failed = Arc::new(ToolOutcomeLlm {
+        reply: "I couldn't find that on Spotify.",
+        outcomes: vec![outcome("spotify_control", ToolKind::Task, false)],
+    });
+    let (kinds, _) = kinds_and_speech(failed, "play abbey road", 0).await;
+    assert!(kinds.iter().any(|k| k == types::LISTEN), "saw {kinds:?}");
+}
+
+#[tokio::test]
+async fn end_conversation_closes_the_mic_after_a_lookup() {
+    use anamanti_core::llm::ToolKind;
+    let llm = Arc::new(ToolOutcomeLlm {
+        reply: "It's 72 and sunny.",
+        outcomes: vec![
+            outcome("weather_lookup", ToolKind::Info, true),
+            outcome("end_conversation", ToolKind::EndConversation, true),
+        ],
+    });
+    let (kinds, _) = kinds_and_speech(llm, "what's the weather", 0).await;
+    assert!(!kinds.iter().any(|k| k == types::LISTEN), "saw {kinds:?}");
+}
+
+#[tokio::test]
+async fn a_stock_closer_is_not_spoken_and_closes_the_mic() {
+    let llm = Arc::new(MockLlm::new(
+        "It's 72 and sunny. Is there anything else I can help you with?",
+    ));
+    let (kinds, spoken) = kinds_and_speech(llm, "what's the weather", 0).await;
+    assert_eq!(spoken, vec!["It's 72 and sunny.".to_string()]);
+    assert!(!kinds.iter().any(|k| k == types::LISTEN), "saw {kinds:?}");
+}
+
+#[tokio::test]
+async fn a_reply_that_is_only_a_closer_says_nothing_and_still_closes_the_turn() {
+    let llm = Arc::new(MockLlm::new("Is there anything else I can help you with?"));
+    let (kinds, spoken) = kinds_and_speech(llm, "hmm", 0).await;
+    assert!(spoken.is_empty(), "spoke {spoken:?}");
+    assert!(!kinds.iter().any(|k| k == types::LISTEN), "saw {kinds:?}");
+    assert_eq!(kinds.last().map(String::as_str), Some(types::AUDIO_STOP));
+}
+
+#[tokio::test]
+async fn thanks_on_a_follow_up_ends_quietly_without_the_llm() {
+    struct PanicLlm;
+    #[async_trait]
+    impl LlmBackend for PanicLlm {
+        fn name(&self) -> &str {
+            "panic"
+        }
+        async fn respond(&self, _turn: LlmTurn) -> Result<ReplyStream> {
+            panic!("a follow-up \"thanks\" must not reach the LLM");
+        }
+    }
+    let (kinds, spoken) = kinds_and_speech(Arc::new(PanicLlm), "Thanks!", 1).await;
+    assert!(spoken.is_empty());
+    assert_eq!(kinds, vec![types::AUDIO_STOP.to_string()]);
+}
+
+#[tokio::test]
+async fn system1_timer_closes_the_mic() {
+    use anamanti_core::system1::mock::MockDecider;
+    let memory = Arc::new(MemoryStore::open_in_memory().unwrap());
+    let pipeline = Pipeline::new(
+        Arc::new(MockLlm::new("unused")),
+        memory,
+        "test persona",
+        None,
+        Duration::from_secs(5),
+    )
+    .with_system1(Arc::new(MockDecider::resolve("timer", 0.99)));
+    let connector = MockConnector::new("set a timer for 10 minutes");
+    let (dev_pipeline, dev_test) = tokio::io::duplex(64 * 1024);
+    let (pr, pw) = split(dev_pipeline);
+    let mut device = DynConnection::from_io(pr, pw);
+    let device_task = tokio::spawn(drive_device_collect_kinds(dev_test, 0));
+    {
+        let mut on_event = |_e: TurnEvent| {};
+        run_turn(&pipeline, &mut device, &connector, &mut on_event)
+            .await
+            .expect("turn runs");
+    }
+    drop(device);
+    let (kinds, _) = device_task.await.unwrap();
+    assert!(!kinds.iter().any(|k| k == types::LISTEN), "saw {kinds:?}");
+}
+
+/// Every System-2 prompt carries the live timer block (or "No timers are running.") and
+/// the instruction not to end a reply by offering more help.
+#[tokio::test]
+async fn the_prompt_lists_live_timers_and_forbids_stock_closers() {
+    let seen = Arc::new(Mutex::new(None));
+    let memory = Arc::new(MemoryStore::open_in_memory().unwrap());
+    let pipeline = Pipeline::new(
+        Arc::new(CapturingLlm { seen: seen.clone() }),
+        memory,
+        "test persona",
+        None,
+        Duration::from_secs(5),
+    );
+    let connector = MockConnector::new("what timers are running");
+    run_one_turn(&pipeline, &connector).await;
+    let prompt = seen.lock().unwrap().take().unwrap().system_prompt;
+    assert!(prompt.contains("# Timers right now"), "{prompt}");
+    assert!(prompt.contains("No timers are running."), "{prompt}");
+    assert!(
+        prompt.contains("Never end a reply by offering more help"),
+        "{prompt}"
+    );
+
+    seed_timer(&pipeline, 300);
+    run_one_turn(&pipeline, &connector).await;
+    let prompt = seen.lock().unwrap().take().unwrap().system_prompt;
+    assert!(prompt.contains("- unnamed timer: "), "{prompt}");
+    assert!(prompt.contains("on this display"), "{prompt}");
+}
+
+/// A display that doesn't send its `device_id` can't ring a timer, so the System-1 timer
+/// fast path defers instead of setting a timer that would never ring.
+#[tokio::test]
+async fn system1_timer_from_an_anonymous_display_sets_no_timer() {
+    use anamanti_core::system1::mock::MockDecider;
+    let memory = Arc::new(MemoryStore::open_in_memory().unwrap());
+    let pipeline = Pipeline::new(
+        Arc::new(MockLlm::new("Sorry, I can't set a timer on this display.")),
+        memory,
+        "test persona",
+        None,
+        Duration::from_secs(5),
+    )
+    .with_system1(Arc::new(MockDecider::resolve("timer", 0.99)));
+    let connector = MockConnector::new("set a timer for 10 minutes");
+    let (dev_pipeline, dev_test) = tokio::io::duplex(64 * 1024);
+    let (pr, pw) = split(dev_pipeline);
+    let mut device = DynConnection::from_io(pr, pw);
+    let anonymous = WyomingEvent::audio_start(AudioFormat::PCM_16K_MONO, 0);
+    let device_task = tokio::spawn(drive_device_collect_kinds_from(dev_test, 0, anonymous));
+    {
+        let mut on_event = |_e: TurnEvent| {};
+        run_turn(&pipeline, &mut device, &connector, &mut on_event)
+            .await
+            .expect("turn runs");
+    }
+    drop(device);
+    device_task.await.unwrap();
+    assert!(pipeline.settings().timers().list().is_empty());
+    let spoken = connector.synthesized.lock().unwrap().clone();
+    assert_eq!(
+        spoken,
+        vec!["Sorry, I can't set a timer on this display.".to_string()]
+    );
+}
+
+/// The stop ladder end to end: "stop" with a weather screen open here and a countdown
+/// on another display closes the screen and leaves the other display's timer alone.
+#[tokio::test]
+async fn stop_here_never_cancels_another_displays_timer() {
+    let pipeline = panic_llm_system1("stop_dismiss");
+    pipeline.settings().timers().start(
+        "dev-other",
+        Some("pasta"),
+        1200,
+        anamanti_core::timer::now_ms(),
+    );
+    let connector = MockConnector::new("stop");
+    let screen = json!({ "kind": "weather", "weather": { "location": "Austin", "units": "imperial", "temp": 90, "description": "sunny" } });
+    let (_t, _reply, kinds, _listen) =
+        run_turn_with_screen(&pipeline, &connector, Some(screen)).await;
+    assert!(
+        kinds.iter().any(|k| k == types::WEATHER),
+        "the weather screen is dismissed: {kinds:?}"
+    );
+    assert_eq!(
+        pipeline.settings().timers().list().len(),
+        1,
+        "pasta keeps counting"
+    );
 }

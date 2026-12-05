@@ -205,23 +205,22 @@ fn parse_enroll_screen(obj: &serde_json::Map<String, Value>) -> Option<EnrollScr
     })
 }
 
-/// Active-timer state the device reports on **every** turn, **orthogonal to the
-/// foreground widget** (`DisplayContext`): a timer can be counting down while a recipe,
-/// the weather, or the idle slideshow is front-and-center, so this rides as a `timers`
-/// sibling of `kind` inside the `screen` block rather than as a `kind` variant. The
-/// device owns timers (countdown + alarm), so this is the Core's only view of them — it
-/// unblocks the System-1 `timer_query` / `timer_cancel` / `stop_dismiss` decisions
-/// (plans/system1-fast-decisions.md §17, §19). `ringing` is intentionally absent in this
-/// phase (today's alarm is a finite bell that self-removes — see §19.7).
+/// The household timer summary a turn's System-1 decisions see (the timer query /
+/// cancel / adjust and the stop ladder — plans/system1-fast-decisions.md §17, §19).
+/// The Core owns the timers, so the pipeline fills this from
+/// [`crate::timer::TimerService::context_for`] rather than from the device.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TimerContext {
-    /// How many timers are currently running (0 = none).
+    /// How many timers exist in the house, ringing ones included (0 = none).
     pub running: u32,
-    /// Whole seconds until the *soonest-to-fire* timer, so "how much time is left?" can
-    /// be answered without any Core-side timer state. `None` when nothing is running.
+    /// How many of them ring on the speaking display.
+    pub here: u32,
+    /// How many are ringing right now (on any display).
+    pub ringing: u32,
+    /// Whole seconds until the *soonest-to-fire* timer (the speaking display's own when
+    /// it has any; 0 when one is ringing). `None` when there are no timers.
     pub next_remaining_secs: Option<u64>,
-    /// Labels of the running timers (only the non-empty ones), for future labeled
-    /// query/cancel. May be empty even when `running > 0` (unlabeled timers).
+    /// Names of the timers (only the named ones). May be empty even when `running > 0`.
     pub labels: Vec<String>,
 }
 
@@ -229,6 +228,17 @@ impl TimerContext {
     /// Whether any timer is currently running.
     pub fn any_running(&self) -> bool {
         self.running > 0
+    }
+
+    /// How many timers a bare "stop" / "cancel the timer" from this display turns off
+    /// on the fast path: the ringing ones (on any display) when any is ringing, else this
+    /// display's own. Another display's countdowns are never cancelled by a bare request.
+    pub fn cancellable(&self) -> u32 {
+        if self.ringing > 0 {
+            self.ringing
+        } else {
+            self.here
+        }
     }
 }
 
@@ -263,14 +273,15 @@ impl FontContext {
 }
 
 /// The full device context for a turn: the foreground widget (if any) **plus** the
-/// orthogonal background state (active timers now; media later). Parsed once from the
-/// `audio-start` data via [`device_context`]. Keeping [`display_context`] separate lets
+/// orthogonal background state (the household timers, filled in by the pipeline from the
+/// Core's own list; media later). Parsed once from the `audio-start` data via
+/// [`device_context`]. Keeping [`display_context`] separate lets
 /// the System-2 prompt line stay widget-only while System-1 sees the superset.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeviceContext {
     /// The foreground widget, discriminated by `screen.kind`. `None` on an idle screen.
     pub widget: Option<DisplayContext>,
-    /// Background timer state, reported regardless of `widget`.
+    /// The household timer summary (from the Core's timer list), regardless of `widget`.
     pub timers: TimerContext,
     /// Font-scaling state, reported regardless of `widget`.
     pub font: FontContext,
@@ -303,40 +314,6 @@ impl DeviceContext {
             Some(DisplayContext::Diagnostics) | Some(DisplayContext::Enroll(_)) => None,
             None => None,
         }
-    }
-}
-
-/// Parse the active-timer state from an `audio-start` data block's `screen.timers`
-/// object. Missing/absent → an empty [`TimerContext`] (older device, or no timers),
-/// **independently of `screen.kind`** — so a timer running behind another widget (or an
-/// idle screen with no `kind`) is still seen, which [`display_context`] alone would drop.
-pub fn timer_context(data: &Value) -> TimerContext {
-    let Some(timers) = data
-        .as_object()
-        .and_then(|o| o.get("screen"))
-        .and_then(Value::as_object)
-        .and_then(|s| s.get("timers"))
-        .and_then(Value::as_object)
-    else {
-        return TimerContext::default();
-    };
-    let running = timers.get("running").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let next_remaining_secs = timers.get("next_remaining_secs").and_then(Value::as_u64);
-    let labels = timers
-        .get("labels")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    TimerContext {
-        running,
-        next_remaining_secs,
-        labels,
     }
 }
 
@@ -379,7 +356,8 @@ pub fn font_context(data: &Value) -> FontContext {
 pub fn device_context(data: &Value) -> DeviceContext {
     DeviceContext {
         widget: display_context(data),
-        timers: timer_context(data),
+        // Filled in by the pipeline from the Core's own timer list.
+        timers: TimerContext::default(),
         font: font_context(data),
         room: trimmed_str(data, "room"),
         device_id: trimmed_str(data, "device_id"),
@@ -533,18 +511,16 @@ mod tests {
         // display_context sees nothing here (no `kind`), proving orthogonality.
         assert_eq!(display_context(&idle_with_font), None);
 
-        // Font reported alongside a widget + timers: device_context carries all three.
+        // Font reported alongside a widget: device_context carries both.
         let combined = json!({
             "screen": {
                 "kind": "recipe",
                 "recipe": { "title": "Carbonara", "tab": "steps", "at_top": false, "at_bottom": true, "ingredient_count": 5, "step_count": 7 },
-                "timers": { "running": 1, "next_remaining_secs": 30 },
                 "font": { "scalable": true, "scale": 1.6, "at_min": false, "at_max": true }
             }
         });
         let dev = device_context(&combined);
         assert_eq!(dev.widget_label(), Some("recipe"));
-        assert_eq!(dev.timers.running, 1);
         assert!(dev.font.scalable);
         assert!(dev.font.at_max);
         assert_eq!(dev.font.scale_permille, 1600);
@@ -724,48 +700,6 @@ mod tests {
             "screen": { "kind": "music", "music": { "playing": false, "screen": "up_next" } }
         }));
         assert_eq!(ctx.widget_label(), Some("music"));
-    }
-
-    #[test]
-    fn timer_context_parses_orthogonally_to_widget_kind() {
-        // No screen block at all → empty timer context.
-        let plain = WyomingEvent::audio_start(AudioFormat::PCM_16K_MONO, 0);
-        assert_eq!(timer_context(&plain.data), TimerContext::default());
-        assert!(!timer_context(&plain.data).any_running());
-
-        // A screen block with a widget but no timers → still empty.
-        let widget_only = json!({ "screen": { "kind": "recipe" } });
-        assert_eq!(timer_context(&widget_only), TimerContext::default());
-
-        // Timers reported WITHOUT any `kind` (idle screen, timer in background) must
-        // still be seen — this is exactly what display_context() alone would drop.
-        let idle_with_timer = json!({
-            "screen": { "timers": { "running": 2, "next_remaining_secs": 125, "labels": ["pasta", ""] } }
-        });
-        assert_eq!(
-            timer_context(&idle_with_timer),
-            TimerContext {
-                running: 2,
-                next_remaining_secs: Some(125),
-                labels: vec!["pasta".to_string()], // the empty label is filtered out
-            }
-        );
-        // display_context sees nothing here (no `kind`), proving orthogonality.
-        assert_eq!(display_context(&idle_with_timer), None);
-
-        // Timers reported ALONGSIDE a foreground widget: device_context carries both.
-        let recipe_plus_timer = json!({
-            "screen": {
-                "kind": "weather",
-                "weather": { "location": "Austin", "units": "imperial", "temp": 90, "description": "sunny" },
-                "timers": { "running": 1, "next_remaining_secs": 30 }
-            }
-        });
-        let dev = device_context(&recipe_plus_timer);
-        assert_eq!(dev.widget_label(), Some("weather"));
-        assert_eq!(dev.timers.running, 1);
-        assert_eq!(dev.timers.next_remaining_secs, Some(30));
-        assert!(dev.timers.labels.is_empty());
     }
 
     #[test]

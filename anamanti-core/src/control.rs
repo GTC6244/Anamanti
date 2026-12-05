@@ -1382,6 +1382,7 @@ mod tests {
                 home_assistant: None,
                 camera: None,
                 music_display: Default::default(),
+                timers: Default::default(),
             },
             RuntimeSettings {
                 llm: Arc::new(crate::llm::mock::MockLlm::default()),

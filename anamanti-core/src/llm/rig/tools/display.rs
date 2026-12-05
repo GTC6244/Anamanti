@@ -24,7 +24,7 @@ use crate::recipe::RecipeProvider;
 /// Tool name: show a recipe on the display.
 pub(super) const RECIPE_LOOKUP: &str = "recipe_lookup";
 /// Tool name: dismiss the recipe screen.
-const CLOSE_RECIPE: &str = "close_recipe";
+pub(super) const CLOSE_RECIPE: &str = "close_recipe";
 /// Tool name: navigate the already-open recipe screen (switch tab / scroll).
 const RECIPE_CONTROL: &str = "recipe_control";
 /// Tool name: the household's saved recipes (Cadora / NextHaul).
@@ -32,11 +32,11 @@ pub(super) const SAVED_RECIPES: &str = "saved_recipes";
 /// Tool name: show the weather forecast on the display.
 pub(super) const WEATHER_LOOKUP: &str = "weather_lookup";
 /// Tool name: dismiss the weather screen.
-const CLOSE_WEATHER: &str = "close_weather";
+pub(super) const CLOSE_WEATHER: &str = "close_weather";
 /// Tool name: look up a place and show its card on the display.
 pub(super) const PLACES_LOOKUP: &str = "places_lookup";
 /// Tool name: dismiss the place card.
-const CLOSE_PLACES: &str = "close_places";
+pub(super) const CLOSE_PLACES: &str = "close_places";
 /// Tool name: drive the on-screen music player (show now-playing / up-next / close).
 pub(super) const MUSIC_SCREEN: &str = "music_screen";
 
@@ -998,7 +998,7 @@ impl VoiceTool for PlacesLookup {
 // ---------------------------------------------------------------------------
 
 pub(super) const SHOW_CAMERA: &str = "show_camera";
-const CLOSE_CAMERA: &str = "close_camera";
+pub(super) const CLOSE_CAMERA: &str = "close_camera";
 
 /// `show_camera` and `close_camera`, in advertised order. The LLM fallback for wordings
 /// the camera fast path (`orchestrator::camera`) doesn't catch.
