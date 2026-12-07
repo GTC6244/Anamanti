@@ -804,6 +804,37 @@ async fn rig_anthropic_streams_text_then_tool_call_then_answer() {
     );
 }
 
+/// The model answers and calls `end_conversation` in the same round: the turn ends
+/// there. A second round would only say the answer again (seen live: "You have three
+/// timers running: …" spoken twice).
+#[tokio::test]
+async fn rig_an_answer_with_end_conversation_is_not_repeated() {
+    let mut round1 = vec![anthropic_message_start()];
+    round1.extend(anthropic_text_block(0, &["Three timers are running."]));
+    round1.extend([
+        serde_json::json!({"type": "content_block_start", "index": 1,
+            "content_block": {"type": "tool_use", "id": "toolu_e", "name": "end_conversation", "input": {}}}),
+        serde_json::json!({"type": "content_block_delta", "index": 1,
+            "delta": {"type": "input_json_delta", "partial_json": ""}}),
+        serde_json::json!({"type": "content_block_stop", "index": 1}),
+    ]);
+    round1.extend(anthropic_end("tool_use"));
+    // Only one response is served: a second request would never be answered.
+    let (url, requests, server) = serve("text/event-stream", vec![anthropic_sse(&round1)]);
+    let backend = RigBackend::anthropic(
+        &url,
+        "k",
+        "claude-haiku-4-5",
+        256,
+        Arc::new(Tools::build(ToolDeps::default())),
+    )
+    .unwrap();
+    let (out, _) = turn_chunks(&backend, "how many timers are running?").await;
+    server.await.unwrap();
+    assert_eq!(out.concat(), "Three timers are running.");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
 /// A tool call with no arguments at all (an empty `input_json_delta`) still
 /// dispatches — `cancel_timer` and the close_* tools take none.
 #[tokio::test]
@@ -835,7 +866,13 @@ async fn rig_anthropic_streams_an_argumentless_tool_call() {
     let (out, actions) = turn_chunks(&backend, "cancel").await;
     server.await.unwrap();
     assert_eq!(out.concat(), "Cancelled.");
-    assert_eq!(actions, vec![DeviceAction::CancelTimer { label: None }]);
+    assert_eq!(
+        actions,
+        vec![DeviceAction::CancelTimer {
+            label: None,
+            ids: vec![]
+        }]
+    );
 }
 
 // ===========================================================================

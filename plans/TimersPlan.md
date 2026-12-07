@@ -31,6 +31,13 @@ the display that set it, so no other display could ask about it, change it, or t
     display's friendly name (from its timers-channel `anamanti-hello`; at most 64 are
     kept, and an idle one makes room for a new one, since the channel is open to the LAN) so a timer can target a
     display by name and an offline display's name is kept.
+  - **Picking timers by id (2026-12-06):** every timer has an id, shown in the
+    System-2 prompt's timer list with its name, length, time left and display.
+    `cancel_timer` / `adjust_timer` take `ids`, so the model works out which timers the user
+    means ("the egg timer", "the ten-minute one", "the eggs and the bread", "all of them")
+    and only those change. Ids win over a label. A request with neither, which would
+    cancel or adjust several countdowns, changes nothing: the tool returns the list so the
+    model asks which one. Several *ringing* timers can still be turned off together.
   - **Which timers a request means:** a labelled cancel or adjust matches that name on
     any display ("the pasta timer" also matches "pasta"). An unlabelled cancel (or a bare
     "stop") turns off whatever is ringing anywhere; if nothing is ringing, it cancels the
@@ -52,9 +59,12 @@ the display that set it, so no other display could ask about it, change it, or t
   timers are running." The timer-tool guidance tells the model to answer timer
   questions only from that block.
 - **System-1** reads the same list (`TimerService::context_for`), so "how much time is
-  left?" works from any display and prefers the speaking display's own timer. With no
-  timers, `timer_query` now answers "You don't have any timers running." instead of
-  deferring to the LLM.
+  left?" works from any display. With no timers, `timer_query` answers "You don't have
+  any timers running."; with more than one it defers to the LLM, which lists them all.
+  The `timer_cancel` fast path only acts on a bare "stop / cancel the timer" (no name or
+  description — `is_bare_timer_cancel`), and only when that means the ringing timers or
+  this display's only timer. Anything else ("cancel the egg timer", several countdowns
+  here) defers to the LLM, which cancels by id.
 - **Wire — a dedicated persistent `role=timers` channel** (`anamanti-hello` with
   `role="timers"`), opened by the display beside its notify channel (`start_notify_channel`
   starts and stops both, so the Dart API is unchanged). It is separate so the locked

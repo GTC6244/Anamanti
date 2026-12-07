@@ -218,15 +218,22 @@ where
             log::info!("timer {} started: {}s on {owner:?}", t.id, t.duration_secs);
             return Ok(());
         }
-        DeviceAction::CancelTimer { label } => {
-            let gone = timers.cancel(label.as_deref(), device_id, now);
-            log::info!("cancelled {} timer(s) (label {label:?})", gone.len());
+        DeviceAction::CancelTimer { label, ids } => {
+            let gone = timers.cancel(label.as_deref(), ids, device_id, now);
+            log::info!(
+                "cancelled {} timer(s) (label {label:?}, ids {ids:?})",
+                gone.len()
+            );
             return Ok(());
         }
-        DeviceAction::AdjustTimer { label, delta_secs } => {
-            let changed = timers.adjust(label.as_deref(), device_id, *delta_secs, now);
+        DeviceAction::AdjustTimer {
+            label,
+            ids,
+            delta_secs,
+        } => {
+            let changed = timers.adjust(label.as_deref(), ids, device_id, *delta_secs, now);
             log::info!(
-                "adjusted {} timer(s) by {delta_secs}s (label {label:?})",
+                "adjusted {} timer(s) by {delta_secs}s (label {label:?}, ids {ids:?})",
                 changed.len()
             );
             return Ok(());
@@ -614,7 +621,10 @@ mod tests {
             None
         );
         assert_eq!(
-            device_action_event(&DeviceAction::CancelTimer { label: None }),
+            device_action_event(&DeviceAction::CancelTimer {
+                label: None,
+                ids: vec![],
+            }),
             None
         );
         assert_eq!(
@@ -698,6 +708,7 @@ mod tests {
         apply_device_action(
             &DeviceAction::AdjustTimer {
                 label: Some("pasta".into()),
+                ids: vec![],
                 delta_secs: 60,
             },
             &mut wire,
@@ -710,6 +721,7 @@ mod tests {
         apply_device_action(
             &DeviceAction::CancelTimer {
                 label: Some("tea".into()),
+                ids: vec![],
             },
             &mut wire,
             &settings,

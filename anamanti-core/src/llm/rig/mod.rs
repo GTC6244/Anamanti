@@ -580,11 +580,22 @@ fn run_turn(
             if calls.is_empty() {
                 break;
             }
+            // The model answered and only called `end_conversation`: the reply is
+            // already spoken, and another round just repeats it (seen live: a timer
+            // answer said twice).
+            let answered_and_closed = !text.trim().is_empty()
+                && calls.iter().all(|c| {
+                    tools::tool_kind(&c.function.name, &c.function.arguments)
+                        == crate::llm::ToolKind::EndConversation
+                });
             let ctx = tools::ToolCtx {
                 actions: actions.as_ref(),
                 device_id: device_id.as_deref(),
             };
             run_tools(&tools, &mut messages, text, calls, &ctx, outcomes.as_ref()).await;
+            if answered_and_closed {
+                break;
+            }
         }
         log::info!("rig LLM turn complete in {}ms", started.elapsed().as_millis());
     };
