@@ -155,7 +155,7 @@ impl Pipeline {
             // Clock queries answer from the wall clock (no tool, no network, no widget).
             // Always resolvable → always commit.
             Intent::Time | Intent::Date => Some(FastReply::say(spoken_clock_reply(intent, lang))),
-            Intent::TimerCancel => timer_cancel_reply(&ctx.device_ctx, lang),
+            Intent::TimerCancel => timer_cancel_reply(Some(transcript), &ctx.device_ctx, lang),
             Intent::TimerQuery => timer_query_reply(&ctx.device_ctx, lang),
             Intent::TimerAdjust => timer_adjust_reply(transcript, &ctx.device_ctx, lang),
             Intent::WeatherDismiss | Intent::RecipeDismiss | Intent::PlaceDismiss => {
@@ -337,31 +337,167 @@ fn capitalize(s: &str) -> String {
 }
 
 /// The System-1 `timer_cancel` fast path: turn off what a bare "cancel my timer"
-/// means and confirm. **Precondition (ground truth):** there must be something to turn
-/// off from here — a ringing timer (on any display) or a timer on this display
-/// ([`TimerContext::cancellable`](crate::wyoming::protocol::TimerContext::cancellable)).
-/// Otherwise defer to System-2, which sees every timer and can cancel one by name or say
-/// there is none. A labeled cancel needs a free-form slot and stays on System-2.
-fn timer_cancel_reply(device_ctx: &DeviceContext, lang: Lang) -> Option<FastReply> {
-    let n = device_ctx.timers.cancellable();
-    if n == 0 {
-        return None; // nothing of ours to cancel → defer
+/// means and confirm. **Preconditions (ground truth):**
+/// - the request names no timer (`transcript` is [`is_bare_timer_cancel`]; `None` is a
+///   bare "stop" from the stop ladder). "Cancel the egg timer", "the ten-minute one",
+///   "all of them" defer, so System-2 picks the timers by id and never cancels the
+///   others;
+/// - it means exactly what would be turned off: the ringing timers (on any display), or
+///   else this display's **only** timer. With several countdowns here and nothing
+///   ringing, which one is meant is a question for System-2.
+fn timer_cancel_reply(
+    transcript: Option<&str>,
+    device_ctx: &DeviceContext,
+    lang: Lang,
+) -> Option<FastReply> {
+    if transcript.is_some_and(|t| !is_bare_timer_cancel(t)) {
+        log::debug!("system1 timer_cancel: the request names a timer; deferring to System-2");
+        return None;
+    }
+    let timers = &device_ctx.timers;
+    let n = timers.cancellable();
+    if n == 0 || (timers.ringing == 0 && n > 1) {
+        return None; // nothing of ours to cancel, or which one is ambiguous → defer
     }
     let text = phrases::timers_cancelled(lang, n > 1);
     Some(
         FastReply::say(text)
-            .with_action(DeviceAction::CancelTimer { label: None })
+            .with_action(DeviceAction::CancelTimer {
+                label: None,
+                ids: Vec::new(),
+            })
             .completing_task(),
     )
 }
 
+/// Whether a cancel request is bare — "stop the timer", "cancel my timer please",
+/// "desliga o timer" — rather than naming or describing one ("cancel the egg timer",
+/// "stop the ten-minute timer", "cancel all the timers"): every word is a cancel verb,
+/// a timer noun, or filler, in any supported language.
+fn is_bare_timer_cancel(transcript: &str) -> bool {
+    const FILLER: &[&str] = &[
+        // English
+        "stop",
+        "cancel",
+        "turn",
+        "off",
+        "end",
+        "kill",
+        "clear",
+        "delete",
+        "remove",
+        "dismiss",
+        "silence",
+        "shut",
+        "quiet",
+        "the",
+        "my",
+        "a",
+        "that",
+        "this",
+        "it",
+        "timer",
+        "timers",
+        "alarm",
+        "alarms",
+        "please",
+        "ok",
+        "okay",
+        "now",
+        "hey",
+        "can",
+        "could",
+        "would",
+        "will",
+        "you",
+        "i",
+        "d",
+        "ll",
+        "like",
+        "to",
+        "want",
+        "uh",
+        "um",
+        "just",
+        "go",
+        "ahead",
+        "and",
+        "thanks",
+        "thank",
+        "so",
+        "oh",
+        "yes",
+        "yeah",
+        "out",
+        // Portuguese
+        "cancela",
+        "cancelar",
+        "cancele",
+        "para",
+        "parar",
+        "pare",
+        "desliga",
+        "desligar",
+        "desligue",
+        "o",
+        "meu",
+        "minha",
+        "esse",
+        "este",
+        "isso",
+        "temporizador",
+        "alarme",
+        "por",
+        "favor",
+        "pode",
+        "agora",
+        "tá",
+        "ta",
+        // French
+        "annule",
+        "annuler",
+        "annulez",
+        "arrête",
+        "arrêter",
+        "arrêtez",
+        "éteins",
+        "éteindre",
+        "le",
+        "la",
+        "l",
+        "mon",
+        "ma",
+        "minuteur",
+        "minuterie",
+        "alarme",
+        "s",
+        "il",
+        "te",
+        "vous",
+        "plaît",
+        "plait",
+        "peux",
+        "tu",
+        "maintenant",
+    ];
+    let lower = transcript.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    !words.is_empty() && words.iter().all(|w| FILLER.contains(w))
+}
+
 /// The System-1 `timer_query` fast path: answer "how much time is left?" from the
-/// Core's timer list (the speaking display's soonest timer, else the house's), or say
-/// there are no timers when none is running. Labeled queries need a free-form slot and
-/// stay on System-2, whose prompt lists every timer.
+/// Core's timer list when there is just one timer, or say there are no timers when none
+/// is running. With several timers one "time left" would hide the others ("which
+/// timers are running?"), so it defers to System-2, whose prompt lists every timer.
 fn timer_query_reply(device_ctx: &DeviceContext, lang: Lang) -> Option<FastReply> {
     if !device_ctx.timers.any_running() {
         return Some(FastReply::say(phrases::no_timers(lang)));
+    }
+    if device_ctx.timers.running > 1 {
+        return None;
     }
     Some(FastReply::say(phrases::timer_remaining(
         lang,
@@ -398,6 +534,7 @@ fn timer_adjust_reply(
         FastReply::say(text)
             .with_action(DeviceAction::AdjustTimer {
                 label: None,
+                ids: Vec::new(),
                 delta_secs,
             })
             .completing_task(),
@@ -499,7 +636,7 @@ fn stop_dismiss_reply(
     // Rungs 1–2: a ringing timer (any display) or one of this display's timers → turn
     // it off. Another display's countdown is never what a bare "stop" means.
     if device_ctx.timers.cancellable() > 0 {
-        return timer_cancel_reply(device_ctx, lang);
+        return timer_cancel_reply(None, device_ctx, lang);
     }
     // Rung 4: an open screen → dismiss it.
     let dismiss = match device_ctx.widget {
@@ -637,14 +774,51 @@ mod tests {
         let r = stop_dismiss_reply(&ctx_elsewhere(weather, 1, 0), 0, Lang::En).unwrap();
         assert!(matches!(r.action, Some(DeviceAction::DismissWeather)));
         // Nothing of ours to cancel: a bare "cancel my timer" defers to System-2.
-        assert!(timer_cancel_reply(&ctx_elsewhere(None, 2, 0), Lang::En).is_none());
+        assert!(timer_cancel_reply(None, &ctx_elsewhere(None, 2, 0), Lang::En).is_none());
         // A timer ringing on another display: "stop" turns it off (from anywhere).
         let r = stop_dismiss_reply(&ctx_elsewhere(None, 2, 1), 0, Lang::En).unwrap();
         assert!(matches!(
             r.action,
-            Some(DeviceAction::CancelTimer { label: None })
+            Some(DeviceAction::CancelTimer { label: None, .. })
         ));
         assert_eq!(r.text, "Okay, I've cancelled your timer.");
+    }
+
+    #[test]
+    fn a_cancel_that_names_or_picks_a_timer_defers_to_system2() {
+        // The bug: "cancel the egg timer" with three timers here cancelled all three.
+        let three = ctx_with(None, 3);
+        for named in [
+            "I'd like you to turn off, uh, cancel the egg timer.",
+            "Cancel the timer for eggs.",
+            "stop the ten minute timer",
+            "cancel all the timers",
+            "cancela o timer do arroz",
+        ] {
+            assert!(!is_bare_timer_cancel(named), "{named}");
+            assert!(timer_cancel_reply(Some(named), &ctx_with(None, 1), Lang::En).is_none());
+        }
+        for bare in [
+            "Cancel timer.",
+            "Stop the timer, please.",
+            "desliga o timer",
+            "Annule la minuterie",
+        ] {
+            assert!(is_bare_timer_cancel(bare), "{bare}");
+        }
+        // Bare, but several countdowns here and nothing ringing: which one? → System-2.
+        assert!(timer_cancel_reply(Some("cancel the timer"), &three, Lang::En).is_none());
+        assert!(stop_dismiss_reply(&three, 0, Lang::En).is_none());
+        // Bare with something ringing: turn the alarm off.
+        let mut ringing = three.clone();
+        ringing.timers.ringing = 1;
+        assert!(timer_cancel_reply(Some("stop"), &ringing, Lang::En).is_some());
+    }
+
+    #[test]
+    fn timer_query_defers_when_several_timers_run() {
+        assert!(timer_query_reply(&ctx_with(None, 3), Lang::En).is_none());
+        assert!(timer_query_reply(&ctx_with(None, 1), Lang::En).is_some());
     }
 
     #[test]
@@ -655,7 +829,7 @@ mod tests {
                 .task_done
         );
         assert!(
-            timer_cancel_reply(&ctx_with(None, 1), Lang::En)
+            timer_cancel_reply(Some("cancel the timer"), &ctx_with(None, 1), Lang::En)
                 .unwrap()
                 .task_done
         );
@@ -790,7 +964,8 @@ mod tests {
             r.action,
             Some(DeviceAction::AdjustTimer {
                 label: None,
-                delta_secs: 300
+                delta_secs: 300,
+                ..
             })
         ));
         assert_eq!(r.text, "Added 5 minutes to your timer.");
@@ -801,7 +976,8 @@ mod tests {
             r.action,
             Some(DeviceAction::AdjustTimer {
                 label: None,
-                delta_secs: -60
+                delta_secs: -60,
+                ..
             })
         ));
         assert_eq!(r.text, "Took 1 minute off your timer.");
@@ -892,7 +1068,7 @@ mod tests {
         let r = stop_dismiss_reply(&ctx_with(None, 1), 0, Lang::En).unwrap();
         assert!(matches!(
             r.action,
-            Some(DeviceAction::CancelTimer { label: None })
+            Some(DeviceAction::CancelTimer { label: None, .. })
         ));
         let place = Some(DisplayContext::Place(PlaceScreen::default()));
         let r = stop_dismiss_reply(&ctx_with(place, 0), 0, Lang::En).unwrap();
@@ -975,7 +1151,9 @@ mod tests {
         let r =
             timer_adjust_reply("tira um minuto do timer", &ctx_with(None, 1), Lang::PtBr).unwrap();
         assert_eq!(r.text, "Tirei um minuto do timer.");
-        let r = timer_cancel_reply(&ctx_with(None, 2), Lang::PtBr).unwrap();
+        let mut two_ringing = ctx_with(None, 2);
+        two_ringing.timers.ringing = 2;
+        let r = timer_cancel_reply(Some("desliga o timer"), &two_ringing, Lang::PtBr).unwrap();
         assert_eq!(r.text, "Tudo bem, cancelei os timers.");
         let r = timer_query_reply(&ctx_with(None, 1), Lang::PtBr).unwrap();
         assert_eq!(r.text, "Faltam um minuto e 30 segundos.");

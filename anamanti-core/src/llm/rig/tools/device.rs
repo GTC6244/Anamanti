@@ -109,6 +109,9 @@ struct SetTimerArgs {
 /// Typed args for `cancel_timer`.
 #[derive(Debug, Deserialize, Default)]
 struct CancelTimerArgs {
+    /// The ids (from the prompt's timer list) of the timers to cancel; wins over `label`.
+    #[serde(default)]
+    ids: Vec<u32>,
     /// Which timer to cancel by label; absent/empty cancels per the unnamed rules.
     #[serde(default)]
     label: Option<String>,
@@ -127,6 +130,54 @@ fn spoken_timer(label: Option<&str>) -> String {
         Some(l) => format!("the {l} timer"),
         None => "the timer".to_string(),
     }
+}
+
+/// A particular timer aloud: "the pasta timer", or for an unnamed one "the timer set
+/// for 10 minutes" (its length tells it apart from the others).
+fn describe_timer(t: &crate::timer::Timer) -> String {
+    match t.name() {
+        Some(l) => format!("the {l} timer"),
+        None => format!(
+            "the timer set for {}",
+            crate::speech::duration(t.duration_secs as f64, DurationStyle::Exact)
+        ),
+    }
+}
+
+/// Several timers aloud: "the pasta timer and the timer set for 5 minutes".
+fn describe_timers(timers: &[crate::timer::Timer]) -> String {
+    let names: Vec<String> = timers.iter().map(describe_timer).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// The ids asked for, deduplicated, in order.
+fn ids_arg(ids: Vec<u32>) -> Vec<u32> {
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// The tool result for an unspecific request that would touch several countdowns:
+/// nothing is changed, and the model is told the choices so it can ask (or call again
+/// with every id when the user clearly meant them all).
+fn which_timers(targets: &[crate::timer::Timer], verb: &str) -> String {
+    let list: Vec<String> = targets
+        .iter()
+        .map(|t| format!("id {} ({})", t.id, describe_timer(t)))
+        .collect();
+    format!(
+        "Nothing was {verb}: several timers match ({}). Ask the user which one they mean. \
+         If they clearly meant all of them, call the tool again with all of their ids.",
+        list.join(", ")
+    )
 }
 
 /// Start a countdown timer.
@@ -179,8 +230,14 @@ impl VoiceTool for SetTimer {
              a minute off\"), use `adjust_timer` rather than starting a new one. There can be any \
              number of timers running at once, on any display in the house. A timer rings on the \
              display it was set from unless the user names another display. Every running timer \
-             is listed under \"Timers right now\" — answer questions about timers (which are \
-             running, how long is left, where) only from that list.",
+             is listed under \"Timers right now\" with an id — answer questions about timers \
+             (which are running, how long is left, where) only from that list. To cancel or \
+             adjust particular timers, pass their `ids`: work out which timers the user means \
+             from the list — by name, by length (\"the ten-minute one\"), by display, by time \
+             left, or several at once (\"cancel the eggs and the bread\", \"cancel all the \
+             timers\" = every id). Leave the ids out only for a bare \"stop\" / \"cancel the \
+             timer\" when a single timer is meant. Never cancel or change a timer the user \
+             didn't ask about.",
         )
     }
 
@@ -248,16 +305,22 @@ impl VoiceTool for CancelTimer {
     fn definition(&self) -> ToolDefinition {
         definition(
             CANCEL_TIMER,
-            "Cancel a countdown timer, or turn off a ringing one. Pass the timer's label to \
-             cancel just that one (on any display). Without a label it turns off whatever is \
-             ringing; if nothing is ringing it cancels this display's timers. A timer on another \
-             display is only cancelled by its label.",
+            "Cancel countdown timers, or turn off ringing ones. Pass the `ids` (from \
+             \"Timers right now\") of exactly the timers the user means — one, several, or all \
+             of them — on any display. With no ids it turns off whatever is ringing; if nothing \
+             is ringing it cancels this display's only timer, and asks which one when there \
+             are several.",
             json!({
                 "type": "object",
                 "properties": {
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "description": "Ids of the timers to cancel, from the \"Timers right now\" list."
+                    },
                     "label": {
                         "type": "string",
-                        "description": "Label of the timer to cancel; omit it for an unnamed request."
+                        "description": "Label of the timer to cancel, when you have no id for it."
                     }
                 }
             }),
@@ -268,41 +331,68 @@ impl VoiceTool for CancelTimer {
         let args: CancelTimerArgs = parse_args_or_default(args, CANCEL_TIMER)?;
         let sink = ctx.require_sink("no device is connected to manage timers on right now")?;
         let label = label_arg(args.label);
+        let ids = ids_arg(args.ids);
+        let now = crate::timer::now_ms();
         // Check the live list first so the reply says what really happened.
         let targets = self
             .timers
             .as_ref()
-            .map(|t| t.cancel_targets(label.as_deref(), ctx.device_id, crate::timer::now_ms()));
-        if targets.as_ref().is_some_and(Vec::is_empty) {
-            return Ok(match &label {
-                Some(l) => format!("There is no timer called {l}, so nothing was cancelled."),
-                None => "Nothing is ringing and this display has no timers, so nothing was \
-                         cancelled. Ask which timer they mean, by name."
-                    .to_string(),
-            });
+            .map(|t| t.cancel_targets(label.as_deref(), &ids, ctx.device_id, now));
+        if let Some(targets) = &targets {
+            if targets.is_empty() {
+                return Ok(match (&label, ids.is_empty()) {
+                    (_, false) => "None of those timer ids exist, so nothing was cancelled. \
+                                   Check the \"Timers right now\" list."
+                        .to_string(),
+                    (Some(l), true) => {
+                        format!("There is no timer called {l}, so nothing was cancelled.")
+                    }
+                    (None, true) => "Nothing is ringing and this display has no timers, so \
+                                     nothing was cancelled. Ask which timer they mean."
+                        .to_string(),
+                });
+            }
+            // A bare cancel must never wipe several countdowns at once: ask which.
+            let vague = ids.is_empty() && label.is_none();
+            if vague && targets.len() > 1 && !targets.iter().all(|t| t.ringing(now)) {
+                return Ok(which_timers(targets, "cancelled"));
+            }
         }
         emit(
             Some(sink),
             DeviceAction::CancelTimer {
                 label: label.clone(),
+                ids: ids.clone(),
             },
             "the timer could be cancelled",
         )?;
-        let now = crate::timer::now_ms();
-        Ok(match targets.as_deref() {
-            Some([one]) if one.ringing(now) => {
-                format!("Turned off {}.", spoken_timer(one.name()))
-            }
-            Some([one]) => format!("Cancelled {}.", spoken_timer(one.name())),
-            Some(many) if many.iter().all(|t| t.ringing(now)) => {
-                format!("Turned off {} ringing timers.", many.len())
-            }
-            Some(many) => format!("Cancelled {} timers.", many.len()),
-            None => match &label {
+        let Some(targets) = targets else {
+            return Ok(match &label {
                 Some(l) => format!("Cancelled the {l} timer."),
                 None => "Cancelled the timers.".to_string(),
-            },
-        })
+            });
+        };
+        let (ringing, running): (Vec<_>, Vec<_>) =
+            targets.into_iter().partition(|t| t.ringing(now));
+        let mut parts = Vec::new();
+        if !ringing.is_empty() {
+            parts.push(format!("Turned off {}.", describe_timers(&ringing)));
+        }
+        if !running.is_empty() {
+            parts.push(format!("Cancelled {}.", describe_timers(&running)));
+        }
+        let missing: Vec<String> = ids
+            .iter()
+            .filter(|id| !ringing.iter().chain(&running).any(|t| t.id == **id))
+            .map(u32::to_string)
+            .collect();
+        if !missing.is_empty() {
+            parts.push(format!(
+                "(No timer has id {}, so that one wasn't cancelled.)",
+                missing.join(", ")
+            ));
+        }
+        Ok(parts.join(" "))
     }
 }
 
@@ -313,6 +403,9 @@ struct AdjustTimerArgs {
     action: String,
     /// How many whole seconds to add or remove (the model converts "5 minutes" → 300).
     seconds: u64,
+    /// The ids (from the prompt's timer list) of the timers to adjust; wins over `label`.
+    #[serde(default)]
+    ids: Vec<u32>,
     /// Which running timer to adjust by label; absent/empty adjusts per the unnamed rules.
     #[serde(default)]
     label: Option<String>,
@@ -349,9 +442,14 @@ impl VoiceTool for AdjustTimer {
                         "minimum": 1,
                         "description": "How many whole seconds to add or remove (e.g. 5 minutes → 300)."
                     },
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "description": "Ids of the timers to adjust, from the \"Timers right now\" list."
+                    },
                     "label": {
                         "type": "string",
-                        "description": "Label of the timer to adjust; omit to adjust this display's running timers."
+                        "description": "Label of the timer to adjust, when you have no id for it."
                     }
                 },
                 "required": ["action", "seconds"]
@@ -371,20 +469,36 @@ impl VoiceTool for AdjustTimer {
             other => anyhow::bail!("unknown adjust_timer action `{other}`"),
         };
         let label = label_arg(args.label);
-        let targets = self
-            .timers
-            .as_ref()
-            .map(|t| t.adjust_targets(label.as_deref(), ctx.device_id, crate::timer::now_ms()));
-        if targets.as_ref().is_some_and(Vec::is_empty) {
-            return Ok(match &label {
-                Some(l) => format!("There is no running timer called {l}, so nothing was changed."),
-                None => "There are no running timers to change.".to_string(),
-            });
+        let ids = ids_arg(args.ids);
+        let targets = self.timers.as_ref().map(|t| {
+            t.adjust_targets(
+                label.as_deref(),
+                &ids,
+                ctx.device_id,
+                crate::timer::now_ms(),
+            )
+        });
+        if let Some(targets) = &targets {
+            if targets.is_empty() {
+                return Ok(match (&label, ids.is_empty()) {
+                    (_, false) => {
+                        "None of those ids is a running timer, so nothing was changed.".to_string()
+                    }
+                    (Some(l), true) => {
+                        format!("There is no running timer called {l}, so nothing was changed.")
+                    }
+                    (None, true) => "There are no running timers to change.".to_string(),
+                });
+            }
+            if ids.is_empty() && label.is_none() && targets.len() > 1 {
+                return Ok(which_timers(targets, "changed"));
+            }
         }
         emit(
             Some(sink),
             DeviceAction::AdjustTimer {
                 label: label.clone(),
+                ids,
                 delta_secs,
             },
             "the timer could be adjusted",
@@ -392,7 +506,7 @@ impl VoiceTool for AdjustTimer {
         let spoken = crate::speech::duration(magnitude as f64, DurationStyle::Exact);
         let what = match targets.as_deref() {
             Some([one]) => spoken_timer(one.name()),
-            Some(many) => format!("{} timers", many.len()),
+            Some(many) => describe_timers(many),
             None => spoken_timer(label.as_deref()),
         };
         Ok(format!("{verb} {spoken} {preposition} {what}."))
@@ -685,6 +799,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancel_by_ids_takes_just_those_and_a_vague_cancel_asks_which() {
+        let timers = Arc::new(TimerService::new());
+        timers.display_seen("dev-k", "Kitchen");
+        let now = crate::timer::now_ms();
+        let ten = timers.start("dev-k", None, 600, now);
+        let five = timers.start("dev-k", None, 300, now);
+        let eggs = timers.start("dev-k", Some("eggs"), 900, now);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = ToolCtx {
+            actions: Some(&tx),
+            device_id: Some("dev-k"),
+        };
+        let cancel = CancelTimer {
+            timers: Some(timers.clone()),
+        };
+        // "Cancel the timer" with three countdowns here: nothing goes, the model asks.
+        let out = cancel.invoke(&json!({}), &ctx).await.unwrap();
+        assert!(out.starts_with("Nothing was cancelled"), "{out}");
+        assert!(out.contains(&format!("id {} (the timer set for 10 minutes)", ten.id)));
+        assert!(rx.try_recv().is_err(), "nothing was emitted");
+        // "Cancel the five-minute one and the eggs": exactly those ids.
+        let out = cancel
+            .invoke(&json!({ "ids": [five.id, eggs.id, 99] }), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            "Cancelled the timer set for 5 minutes and the eggs timer. \
+             (No timer has id 99, so that one wasn't cancelled.)"
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            DeviceAction::CancelTimer {
+                label: None,
+                ids: vec![five.id, eggs.id, 99]
+            }
+        );
+        // Unknown ids only: nothing.
+        let out = cancel.invoke(&json!({ "ids": [99] }), &ctx).await.unwrap();
+        assert!(out.starts_with("None of those timer ids exist"), "{out}");
+        // A vague adjust with several countdowns asks too.
+        timers.start("dev-k", None, 120, now);
+        let adjust = AdjustTimer {
+            timers: Some(timers),
+        };
+        let out = adjust
+            .invoke(&json!({ "action": "add", "seconds": 60 }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.starts_with("Nothing was changed"), "{out}");
+    }
+
+    #[tokio::test]
     async fn set_timer_can_target_another_display_by_name() {
         let timers = Some(household());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -760,7 +927,10 @@ mod tests {
         assert_eq!(out, "Cancelled the timers.");
         assert_eq!(
             rx.try_recv().unwrap(),
-            DeviceAction::CancelTimer { label: None }
+            DeviceAction::CancelTimer {
+                label: None,
+                ids: vec![]
+            }
         );
         call(
             &CancelTimer { timers: None },
@@ -772,7 +942,8 @@ mod tests {
         assert_eq!(
             rx.try_recv().unwrap(),
             DeviceAction::CancelTimer {
-                label: Some("pasta".to_string())
+                label: Some("pasta".to_string()),
+                ids: vec![]
             }
         );
     }
@@ -792,6 +963,7 @@ mod tests {
             rx.try_recv().unwrap(),
             DeviceAction::AdjustTimer {
                 label: Some("pasta".to_string()),
+                ids: vec![],
                 delta_secs: 300
             }
         );
@@ -809,6 +981,7 @@ mod tests {
             rx.try_recv().unwrap(),
             DeviceAction::AdjustTimer {
                 label: None,
+                ids: vec![],
                 delta_secs: -60
             }
         );
@@ -830,6 +1003,7 @@ mod tests {
             rx.try_recv().unwrap(),
             DeviceAction::AdjustTimer {
                 label: None,
+                ids: vec![],
                 delta_secs: MAX_TIMER_SECS as i64
             }
         );

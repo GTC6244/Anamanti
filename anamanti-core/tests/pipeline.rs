@@ -2548,7 +2548,11 @@ async fn the_prompt_lists_live_timers_and_forbids_stock_closers() {
     seed_timer(&pipeline, 300);
     run_one_turn(&pipeline, &connector).await;
     let prompt = seen.lock().unwrap().take().unwrap().system_prompt;
-    assert!(prompt.contains("- unnamed timer: "), "{prompt}");
+    assert!(
+        prompt.contains(": unnamed timer (set for 5 minutes): "),
+        "{prompt}"
+    );
+    assert!(prompt.contains("- id "), "{prompt}");
     assert!(prompt.contains("on this display"), "{prompt}");
 }
 

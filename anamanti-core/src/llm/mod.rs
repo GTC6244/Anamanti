@@ -45,14 +45,18 @@ pub enum DeviceAction {
         duration_secs: u64,
         display: Option<String>,
     },
-    /// Cancel the timers a cancel of `label` means ([`crate::timer::TimerService::cancel`]):
-    /// those named `label`, or — with `None` — the ringing ones, else this display's,
-    /// else all.
-    CancelTimer { label: Option<String> },
+    /// Cancel the timers a cancel means ([`crate::timer::TimerService::cancel`]): the
+    /// timers with these `ids` when there are any, else those named `label`, else — with
+    /// neither — the ringing ones, else this display's.
+    CancelTimer {
+        label: Option<String>,
+        ids: Vec<u32>,
+    },
     /// Add (`delta_secs > 0`) or remove (`delta_secs < 0`) time on the countdowns an
-    /// adjust of `label` means ([`crate::timer::TimerService::adjust`]).
+    /// adjust means ([`crate::timer::TimerService::adjust`]): by `ids`, else `label`.
     AdjustTimer {
         label: Option<String>,
+        ids: Vec<u32>,
         delta_secs: i64,
     },
     /// Show a parsed recipe on the display's "recipe mode" screen (Overview /
