@@ -85,9 +85,10 @@ impl Pipeline {
     }
 
     /// A fast-path phrase table matched in `lang`: that is what the user spoke, so it
-    /// wins over the detected language.
+    /// wins over the detected language — except on a very short follow-up that kept the
+    /// conversation's language ([`LangSource::Held`]), which a phrase doesn't switch.
     pub(crate) fn phrase_matched(&self, ctx: &mut TurnCtx<'_>, lang: Lang) {
-        if ctx.lang.lang != lang {
+        if ctx.lang.lang != lang && ctx.lang.source != LangSource::Held {
             self.set_turn_lang(
                 ctx,
                 TurnLang {

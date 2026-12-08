@@ -6,7 +6,8 @@
 //! language spoken on that turn** (owner decision): signals that measure what was said
 //! (the STT engine's detected language, then text language ID) decide; the previous
 //! turn in a follow-up chain, the speaker's preferred language and the household default
-//! only break a tie when neither can tell.
+//! only break a tie when neither can tell. One exception: a very short follow-up ("ok",
+//! "yes", a name) never switches the conversation's language unless it asks for one.
 //!
 //! With a single enabled language (the default — and what an install with no `language`
 //! block in `anamanti.json` gets) every turn is [`LangSource::Fixed`] and nothing in
@@ -231,6 +232,10 @@ pub enum LangSource {
     Text,
     /// A fast-path phrase table matched in this language (it is what was said).
     Phrase,
+    /// A bare language request ("in English", "em português").
+    Request,
+    /// A very short follow-up kept the conversation's language (not enough to switch).
+    Held,
     /// Tie-break: the previous turn of this follow-up chain.
     Sticky,
     /// Tie-break: the identified speaker's preferred language.
@@ -246,6 +251,8 @@ impl LangSource {
             LangSource::Stt => "stt",
             LangSource::Text => "text",
             LangSource::Phrase => "phrase",
+            LangSource::Request => "request",
+            LangSource::Held => "held",
             LangSource::Sticky => "sticky",
             LangSource::Speaker => "speaker",
             LangSource::Default => "default",
@@ -290,7 +297,9 @@ pub struct LangSignals<'a> {
 }
 
 /// Decide the turn's language. Single-language settings short-circuit to
-/// [`LangSource::Fixed`]. Otherwise the first signal that clears its bar wins: an exact
+/// [`LangSource::Fixed`]. A very short follow-up (under [`detect::MIN_WORDS`] words)
+/// keeps the previous turn's language unless it is a bare language request
+/// ([`detect::requested_language`]). Otherwise the first signal that clears its bar wins: an exact
 /// short phrase ([`detect::short_phrase`]), the STT engine's report (overridden by a
 /// decisive [`detect::function_word_language`] verdict that disagrees) (an audio-based measurement, so it beats text ID when both exist),
 /// then text language ID ([`detect::detect_text`], ≥ [`detect::MIN_WORDS`] words), then
@@ -300,9 +309,23 @@ pub fn resolve(cfg: &LanguageSettings, s: &LangSignals<'_>) -> TurnLang {
         return TurnLang::fixed(cfg.default);
     }
     let pick = |lang, source| TurnLang { lang, source };
+    let phrase = detect::short_phrase(s.transcript, &cfg.enabled);
+    // A very short utterance (under `MIN_WORDS`: "ok", "yes", a name) is too little to
+    // switch an ongoing conversation's language on — engines mislabel it, and even a
+    // real one-word reply in another language isn't a request to change. Only a bare
+    // language request ("in English", "em português") switches; otherwise the follow-up
+    // keeps the previous turn's language.
+    if detect::word_count(s.transcript) < detect::MIN_WORDS {
+        if let Some(lang) = detect::requested_language(s.transcript, &cfg.enabled) {
+            return pick(lang, LangSource::Request);
+        }
+        if let Some(lang) = s.previous.filter(|l| cfg.allows(*l) && phrase != Some(*l)) {
+            return pick(lang, LangSource::Held);
+        }
+    }
     // A whole-utterance short phrase ("para", "stop", "obrigado") is unmistakable, and
     // exactly where engines mislabel the language — it decides first.
-    if let Some(lang) = detect::short_phrase(s.transcript, &cfg.enabled) {
+    if let Some(lang) = phrase {
         return pick(lang, LangSource::Phrase);
     }
     // The transcript's function words, when decisive, are the words actually spoken —
@@ -585,7 +608,8 @@ mod tests {
             },
         );
         assert_eq!((t.lang, t.source), (Lang::PtBr, LangSource::Text));
-        // Too short for text ID → previous turn, then speaker, then default.
+        // Too short for text ID → previous turn (held: too short to switch), then
+        // speaker, then default.
         let short = |previous, speaker| {
             resolve(
                 &cfg,
@@ -599,12 +623,71 @@ mod tests {
         };
         assert_eq!(
             short(Some(Lang::PtBr), Some(Lang::En)).source,
-            LangSource::Sticky
+            LangSource::Held
         );
         let s = short(None, Some(Lang::PtBr));
         assert_eq!((s.lang, s.source), (Lang::PtBr, LangSource::Speaker));
         let d = short(None, None);
         assert_eq!((d.lang, d.source), (Lang::En, LangSource::Default));
+    }
+
+    #[test]
+    fn a_very_short_follow_up_keeps_the_conversation_language() {
+        let cfg = bilingual();
+        let r = |stt, transcript, previous| {
+            let t = resolve(
+                &cfg,
+                &LangSignals {
+                    stt,
+                    transcript,
+                    previous,
+                    ..Default::default()
+                },
+            );
+            (t.lang, t.source)
+        };
+        // Mid-English conversation: a mislabelled "ok", a name, even a real one-word
+        // Portuguese reply — none switch.
+        assert_eq!(
+            r(Some("pt"), "ok", Some(Lang::En)),
+            (Lang::En, LangSource::Held)
+        );
+        assert_eq!(
+            r(Some("es"), "Clara Silva.", Some(Lang::En)),
+            (Lang::En, LangSource::Held)
+        );
+        assert_eq!(
+            r(Some("pt"), "obrigado", Some(Lang::En)),
+            (Lang::En, LangSource::Held)
+        );
+        assert_eq!(
+            r(Some("en"), "yes", Some(Lang::PtBr)),
+            (Lang::PtBr, LangSource::Held)
+        );
+        // A same-language short phrase is still a phrase match.
+        assert_eq!(
+            r(Some("en"), "sim", Some(Lang::PtBr)),
+            (Lang::PtBr, LangSource::Phrase)
+        );
+        // Asking for the language does switch.
+        assert_eq!(
+            r(Some("pt"), "em português", Some(Lang::En)),
+            (Lang::PtBr, LangSource::Request)
+        );
+        assert_eq!(
+            r(Some("en"), "English", Some(Lang::PtBr)),
+            (Lang::En, LangSource::Request)
+        );
+        // Three words or more is a real utterance: it is followed as before.
+        assert_eq!(
+            r(Some("pt"), "me conta uma piada", Some(Lang::En)),
+            (Lang::PtBr, LangSource::Stt)
+        );
+        // No conversation to keep (a fresh wake): the short phrase decides as before.
+        assert_eq!(
+            r(Some("en"), "obrigado", None),
+            (Lang::PtBr, LangSource::Phrase)
+        );
     }
 
     #[test]

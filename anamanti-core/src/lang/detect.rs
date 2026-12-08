@@ -42,14 +42,7 @@ fn from_whatlang(l: whatlang::Lang) -> Option<Lang> {
 /// [`MIN_WORDS`] words, or a non-`default` winner leads by less than
 /// [`MIN_CONFIDENCE`].
 pub fn detect_text(text: &str, allowed: &[Lang], default: Lang) -> Option<(Lang, f64)> {
-    if allowed.len() < 2 {
-        return None;
-    }
-    let words = text
-        .split_whitespace()
-        .filter(|w| w.chars().any(char::is_alphabetic))
-        .count();
-    if words < MIN_WORDS {
+    if allowed.len() < 2 || word_count(text) < MIN_WORDS {
         return None;
     }
     let detector =
@@ -60,6 +53,58 @@ pub fn detect_text(text: &str, allowed: &[Lang], default: Lang) -> Option<(Lang,
         return None;
     }
     Some((lang, info.confidence()))
+}
+
+/// The number of words in `text` (whitespace-separated runs containing a letter).
+pub fn word_count(text: &str) -> usize {
+    text.split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphabetic))
+        .count()
+}
+
+/// Each language's name, as spoken in any supported language.
+const LANGUAGE_NAMES: &[(Lang, &[&str])] = &[
+    (Lang::En, &["english", "inglês", "ingles", "anglais"]),
+    (
+        Lang::PtBr,
+        &["portuguese", "português", "portugues", "portugais"],
+    ),
+    (
+        Lang::FrCa,
+        &["french", "francês", "frances", "français", "francais"],
+    ),
+];
+
+/// Words that may accompany a language name in a bare language request ("in English",
+/// "em português", "English please", "speak French").
+const REQUEST_FILLER: &[&str] = &[
+    "in", "em", "en", "please", "speak", "talk", "fala", "falar", "parle", "parler", "jarvis",
+];
+
+/// A short utterance that is nothing but a request for a language ("English", "in
+/// English", "em português", "en français") → that language, when it is enabled. The
+/// one way a very short follow-up switches away from the conversation's language.
+/// Any other word ("French fries") makes it not a request.
+pub fn requested_language(text: &str, allowed: &[Lang]) -> Option<Lang> {
+    if allowed.len() < 2 {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    let mut named = None;
+    for w in lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        if let Some((lang, _)) = LANGUAGE_NAMES.iter().find(|(_, n)| n.contains(&w)) {
+            if named.is_some_and(|l| l != *lang) {
+                return None;
+            }
+            named = Some(*lang);
+        } else if !REQUEST_FILLER.contains(&w) {
+            return None;
+        }
+    }
+    named.filter(|l| allowed.contains(l))
 }
 
 /// High-frequency **function words** of each language — what a transcript is actually
@@ -315,12 +360,19 @@ mod tests {
             "set a timer for ten minutes",
             "Hey Jarvis what is a samba",
         ] {
-            assert_eq!(detect_text(s, EN_PT, Lang::En).map(|d| d.0), Some(Lang::En), "{s}");
+            assert_eq!(
+                detect_text(s, EN_PT, Lang::En).map(|d| d.0),
+                Some(Lang::En),
+                "{s}"
+            );
             // With French in the mix `whatlang` may decline on weak English (→ the
             // resolver's English default), but the MIN_CONFIDENCE gate guarantees it is
             // never confidently mis-read as French.
             assert!(
-                matches!(detect_text(s, EN_FR, Lang::En).map(|d| d.0), None | Some(Lang::En)),
+                matches!(
+                    detect_text(s, EN_FR, Lang::En).map(|d| d.0),
+                    None | Some(Lang::En)
+                ),
                 "{s}"
             );
         }
@@ -440,6 +492,20 @@ mod tests {
         assert_eq!(short_phrase("para o timer", BOTH), None);
         assert_eq!(short_phrase("stop the music", BOTH), None);
         assert_eq!(short_phrase("para", &[Lang::En]), None);
+    }
+
+    #[test]
+    fn requested_language_is_only_a_bare_language_request() {
+        assert_eq!(requested_language("English.", ALL), Some(Lang::En));
+        assert_eq!(requested_language("In English", ALL), Some(Lang::En));
+        assert_eq!(requested_language("em português", ALL), Some(Lang::PtBr));
+        assert_eq!(requested_language("en français", ALL), Some(Lang::FrCa));
+        // Another word, two languages, a disabled language, or single-language mode: no.
+        assert_eq!(requested_language("French fries", ALL), None);
+        assert_eq!(requested_language("English Portuguese", ALL), None);
+        assert_eq!(requested_language("French", BOTH), None);
+        assert_eq!(requested_language("English", &[Lang::En]), None);
+        assert_eq!(requested_language("ok", ALL), None);
     }
 
     #[test]
