@@ -263,13 +263,28 @@ impl TimerService {
     }
 
     /// Turn off the timers a cancel means and return them:
+    /// - with `ids`, exactly those timers, on any display (how the LLM names particular
+    ///   timers — "the ten-minute one", "the eggs and the bread");
     /// - with a `label`, every timer with that name, on any display;
-    /// - without one, the **ringing** timers when any is ringing anywhere ("stop" turns
+    /// - with neither, the **ringing** timers when any is ringing anywhere ("stop" turns
     ///   the alarm off, not the other countdowns); else the timers on `device_id`. Another
-    ///   display's countdown is never cancelled without its name.
-    pub fn cancel(&self, label: Option<&str>, device_id: Option<&str>, now_ms: u64) -> Vec<Timer> {
+    ///   display's countdown is never cancelled without its name or id.
+    pub fn cancel(
+        &self,
+        label: Option<&str>,
+        ids: &[u32],
+        device_id: Option<&str>,
+        now_ms: u64,
+    ) -> Vec<Timer> {
         let mut state = self.state.lock().unwrap();
-        let ids = pick(&state.timers, label, device_id, now_ms, Purpose::Cancel);
+        let ids = pick(
+            &state.timers,
+            label,
+            ids,
+            device_id,
+            now_ms,
+            Purpose::Cancel,
+        );
         let removed = take(&mut state.timers, &ids);
         if !removed.is_empty() {
             self.save(&state);
@@ -280,19 +295,28 @@ impl TimerService {
     }
 
     /// Add (`delta_secs > 0`) or remove (`delta_secs < 0`) time on the countdowns an
-    /// adjust means, returning them as adjusted: with a `label`, the running timers with
-    /// that name; without one, the running timers on `device_id` when it has any, else
-    /// every running timer. A ringing timer is never adjusted. Removing more than is
-    /// left leaves one second; the result is capped at [`MAX_TIMER_SECS`].
+    /// adjust means, returning them as adjusted: with `ids`, those running timers; with a
+    /// `label`, the running timers with that name; with neither, the running timers on
+    /// `device_id` when it has any, else every running timer. A ringing timer is never
+    /// adjusted. Removing more than is left leaves one second; the result is capped at
+    /// [`MAX_TIMER_SECS`].
     pub fn adjust(
         &self,
         label: Option<&str>,
+        ids: &[u32],
         device_id: Option<&str>,
         delta_secs: i64,
         now_ms: u64,
     ) -> Vec<Timer> {
         let mut state = self.state.lock().unwrap();
-        let ids = pick(&state.timers, label, device_id, now_ms, Purpose::Adjust);
+        let ids = pick(
+            &state.timers,
+            label,
+            ids,
+            device_id,
+            now_ms,
+            Purpose::Adjust,
+        );
         let mut adjusted = Vec::new();
         for t in state.timers.iter_mut().filter(|t| ids.contains(&t.id)) {
             let remaining = t.remaining_ms(now_ms) as i64;
@@ -316,31 +340,34 @@ impl TimerService {
     pub fn cancel_targets(
         &self,
         label: Option<&str>,
+        ids: &[u32],
         device_id: Option<&str>,
         now_ms: u64,
     ) -> Vec<Timer> {
-        self.targets(label, device_id, now_ms, Purpose::Cancel)
+        self.targets(label, ids, device_id, now_ms, Purpose::Cancel)
     }
 
     /// The timers [`adjust`](Self::adjust) would change, without changing anything.
     pub fn adjust_targets(
         &self,
         label: Option<&str>,
+        ids: &[u32],
         device_id: Option<&str>,
         now_ms: u64,
     ) -> Vec<Timer> {
-        self.targets(label, device_id, now_ms, Purpose::Adjust)
+        self.targets(label, ids, device_id, now_ms, Purpose::Adjust)
     }
 
     fn targets(
         &self,
         label: Option<&str>,
+        ids: &[u32],
         device_id: Option<&str>,
         now_ms: u64,
         purpose: Purpose,
     ) -> Vec<Timer> {
         let state = self.state.lock().unwrap();
-        let ids = pick(&state.timers, label, device_id, now_ms, purpose);
+        let ids = pick(&state.timers, label, ids, device_id, now_ms, purpose);
         state
             .timers
             .iter()
@@ -425,7 +452,8 @@ impl TimerService {
         let timers = self.list();
         let mut block = String::from(
             "# Timers right now\nThis list is live and complete — answer any question about \
-             timers from it alone, never from earlier conversation.",
+             timers from it alone, never from earlier conversation. To cancel or adjust \
+             particular timers, pass their ids.",
         );
         if timers.is_empty() {
             block.push_str("\nNo timers are running.");
@@ -436,6 +464,10 @@ impl TimerService {
             let name = t
                 .name()
                 .map_or("unnamed timer".to_string(), |n| format!("{n} timer"));
+            let length = crate::speech::duration(
+                t.duration_secs as f64,
+                crate::speech::DurationStyle::Exact,
+            );
             let status = if t.ringing(now_ms) {
                 "ringing now (time's up)".to_string()
             } else {
@@ -453,7 +485,10 @@ impl TimerService {
                 (false, false) => format!("on the {display} display"),
                 (false, true) => "on another display".to_string(),
             };
-            block.push_str(&format!("\n- {name}: {status}, {place}"));
+            block.push_str(&format!(
+                "\n- id {}: {name} (set for {length}): {status}, {place}",
+                t.id
+            ));
         }
         block
     }
@@ -540,6 +575,7 @@ enum Purpose {
 fn pick(
     timers: &[Timer],
     label: Option<&str>,
+    ids: &[u32],
     device_id: Option<&str>,
     now_ms: u64,
     purpose: Purpose,
@@ -548,6 +584,13 @@ fn pick(
         .iter()
         .filter(|t| purpose == Purpose::Cancel || !t.ringing(now_ms))
         .collect();
+    if !ids.is_empty() {
+        return candidates
+            .iter()
+            .filter(|t| ids.contains(&t.id))
+            .map(|t| t.id)
+            .collect();
+    }
     if let Some(want) = label.map(normalize_label).filter(|l| !l.is_empty()) {
         return candidates
             .iter()
@@ -670,10 +713,10 @@ mod tests {
         let s = svc();
         s.start("dev-k", Some("pasta"), 300, 0);
         s.start("dev-b", Some("Laundry"), 300, 0);
-        let gone = s.cancel(Some("the laundry timer"), Some("dev-k"), 1_000);
+        let gone = s.cancel(Some("the laundry timer"), &[], Some("dev-k"), 1_000);
         assert_eq!(gone.len(), 1);
         assert_eq!(gone[0].label.as_deref(), Some("Laundry"));
-        assert!(s.cancel(Some("eggs"), Some("dev-k"), 1_000).is_empty());
+        assert!(s.cancel(Some("eggs"), &[], Some("dev-k"), 1_000).is_empty());
         assert_eq!(s.list().len(), 1);
     }
 
@@ -684,14 +727,30 @@ mod tests {
         let here = s.start("dev-k", None, 600, 0);
         s.start("dev-b", None, 900, 0);
         // Something is ringing (on another display): only it goes.
-        let gone = s.cancel(None, Some("dev-k"), 20_000);
+        let gone = s.cancel(None, &[], Some("dev-k"), 20_000);
         assert_eq!(gone.iter().map(|t| t.id).collect::<Vec<_>>(), [ring.id]);
         // Nothing ringing: this display's timers.
-        let gone = s.cancel(None, Some("dev-k"), 20_000);
+        let gone = s.cancel(None, &[], Some("dev-k"), 20_000);
         assert_eq!(gone.iter().map(|t| t.id).collect::<Vec<_>>(), [here.id]);
         // This display has none: another display's countdown stays.
-        assert!(s.cancel(None, Some("dev-k"), 20_000).is_empty());
+        assert!(s.cancel(None, &[], Some("dev-k"), 20_000).is_empty());
         assert_eq!(s.list().len(), 1);
+    }
+
+    #[test]
+    fn ids_pick_exactly_those_timers_on_any_display() {
+        let s = svc();
+        let a = s.start("dev-k", None, 600, 0);
+        let b = s.start("dev-k", None, 300, 0);
+        let c = s.start("dev-b", Some("eggs"), 900, 0);
+        // One of this display's two unnamed timers, and another display's by id.
+        let gone = s.cancel(None, &[b.id, c.id, 999], Some("dev-k"), 1_000);
+        assert_eq!(gone.iter().map(|t| t.id).collect::<Vec<_>>(), [b.id, c.id]);
+        assert_eq!(s.list(), vec![a.clone()]);
+        // Ids win over a label, and adjust skips a ringing timer even by id.
+        let d = s.start("dev-k", None, 5, 0);
+        let got = s.adjust(Some("nope"), &[a.id, d.id], None, 60, 10_000);
+        assert_eq!(got.iter().map(|t| t.id).collect::<Vec<_>>(), [a.id]);
     }
 
     #[test]
@@ -700,15 +759,15 @@ mod tests {
         let t = s.start("dev-k", Some("pasta"), 300, 0);
         s.start("dev-k", Some("tea"), 5, 0);
         // 100 s in: add a minute to pasta.
-        let got = s.adjust(Some("pasta"), None, 60, 100_000);
+        let got = s.adjust(Some("pasta"), &[], None, 60, 100_000);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].ends_at_ms, 360_000);
         assert_eq!(got[0].duration_secs, 360);
         // Removing more than is left leaves one second.
-        let got = s.adjust(Some("pasta"), None, -10_000, 100_000);
+        let got = s.adjust(Some("pasta"), &[], None, -10_000, 100_000);
         assert_eq!(got[0].ends_at_ms, 101_000);
         // Tea is ringing at 100 s, so an unlabelled adjust only touches pasta.
-        let got = s.adjust(None, Some("dev-k"), 30, 100_000);
+        let got = s.adjust(None, &[], Some("dev-k"), 30, 100_000);
         assert_eq!(got.iter().map(|x| x.id).collect::<Vec<_>>(), [t.id]);
     }
 
@@ -762,9 +821,13 @@ mod tests {
         s.start("dev-k", Some("pasta"), 300, 0);
         s.start("dev-b", None, 5, 0);
         let block = s.prompt_block(Some("dev-k"), 10_000);
-        assert!(block.contains("- unnamed timer: ringing now (time's up), on the Bedroom display"));
+        assert!(block.contains(
+            "- id 2: unnamed timer (set for 5 seconds): ringing now (time's up), on the Bedroom display"
+        ));
         assert!(
-            block.contains("- pasta timer: 4 minutes 50 seconds left, on this display"),
+            block.contains(
+                "- id 1: pasta timer (set for 5 minutes): 4 minutes 50 seconds left, on this display"
+            ),
             "{block}"
         );
     }
@@ -812,8 +875,8 @@ mod tests {
         s.display_seen("dev-k", "Kitchen");
         let a = s.start("dev-k", Some("pasta"), 60, 0);
         s.start("dev-k", None, 60, 0);
-        s.cancel(Some("pasta"), None, 1_000);
-        s.cancel(None, Some("dev-k"), 1_000); // nothing ringing: this display's timers
+        s.cancel(Some("pasta"), &[], None, 1_000);
+        s.cancel(None, &[], Some("dev-k"), 1_000); // nothing ringing: this display's timers
 
         let b = s.start("dev-k", Some("eggs"), 60, 0);
         let again = TimerService::new();
@@ -853,7 +916,7 @@ mod tests {
         s.start("dev-k", None, 5, 0);
         assert!(rx.has_changed().unwrap());
         rx.borrow_and_update();
-        assert!(s.cancel(Some("nope"), None, 0).is_empty());
+        assert!(s.cancel(Some("nope"), &[], None, 0).is_empty());
         assert!(!rx.has_changed().unwrap(), "a no-op doesn't signal");
     }
 }
