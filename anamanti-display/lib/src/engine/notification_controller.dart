@@ -12,8 +12,15 @@
 // in do-not-disturb the Core holds its banners (an `alert` still comes straight
 // through) and, when it ends, sends one "While you were busy: N notifications" summary
 // carrying the held items ([NotifyEvent.itemsJson]); a tap expands it into the list.
-// So this controller shows whatever arrives. The same channel carries the household
+// So this controller shows what arrives, one banner at a time: while a summary or an
+// `alert` is up, ordinary banners wait their turn behind it (an `alert` never waits,
+// and a summary it covers comes back after it). The same channel carries the household
 // quiet time, handed to [onQuietTime].
+//
+// Compatibility only: a Core older than #213 holds nothing. Such a Core never sends the
+// quiet time, which a newer one sends first on every connection, so until one arrives
+// this controller keeps #218's old local hold while the display is in do-not-disturb
+// ([setInDnd]). It is never the DND rule: with a current Core it does nothing.
 
 import 'dart:async';
 import 'dart:convert';
@@ -105,6 +112,37 @@ class NotificationController extends ChangeNotifier {
   NotifyEvent? _current;
   List<HeldNotification> _items = const [];
   bool _expanded = false;
+  bool _disposed = false;
+
+  /// Banners waiting their turn (behind a summary or an alert, or held for an older
+  /// Core), oldest first, bounded to [maxPending].
+  final List<NotifyEvent> _pending = <NotifyEvent>[];
+
+  /// How many waiting banners are kept (oldest dropped first).
+  static const int maxPending = 10;
+
+  /// Whether the Core holds banners for do-not-disturb itself (it sent the quiet time,
+  /// which only a Core with #213 does). Until then [setInDnd] holds locally.
+  bool _coreRoutesDnd = false;
+
+  /// Whether this display is in do-not-disturb (see [setInDnd]).
+  bool _inDnd = false;
+
+  /// How many banners are waiting to show.
+  int get pendingCount => _pending.length;
+
+  /// Whether the Core has shown it holds banners for do-not-disturb (#213).
+  bool get coreRoutesDnd => _coreRoutesDnd;
+
+  /// Whether the banner showing is an `alert` (it wakes the screen, even in sleep
+  /// hours — see `AssistantState.alertShowing`).
+  bool get alertShowing => _isAlert(_current);
+
+  /// Whether banners are held here for an older Core right now.
+  bool get _holdingLocally => _inDnd && !_coreRoutesDnd;
+
+  static bool _isAlert(NotifyEvent? e) =>
+      e != null && e.priority.trim().toLowerCase() == 'alert';
 
   /// The notification currently shown, or null when nothing is showing.
   NotifyEvent? get current => _current;
@@ -130,15 +168,54 @@ class NotificationController extends ChangeNotifier {
     );
   }
 
+  /// Whether this display is in do-not-disturb (from `AssistantState.dnd`). Only
+  /// matters with a Core older than #213 (see the file header); a no-op when unchanged.
+  void setInDnd(bool inDnd) {
+    if (_disposed || inDnd == _inDnd) return;
+    _inDnd = inDnd;
+    if (_current == null) _showNext();
+  }
+
   void _onEvent(NotifyEvent event) {
     if (event.kind == 'quiet_time') {
+      if (!_coreRoutesDnd) {
+        _coreRoutesDnd = true;
+        if (_current == null) _showNext();
+      }
       final ms = event.quietUntilMs;
       onQuietTime?.call(
         ms > 0 ? DateTime.fromMillisecondsSinceEpoch(ms) : null,
       );
       return;
     }
+    final current = _current;
+    if (_isAlert(event)) {
+      // An alert never waits; a summary it covers comes back after it.
+      if (current != null && isSummary) _queue(current, front: true);
+      _show(event);
+      return;
+    }
+    if (_holdingLocally || (current != null && (isSummary || alertShowing))) {
+      _queue(event);
+      return;
+    }
     _show(event);
+  }
+
+  void _queue(NotifyEvent event, {bool front = false}) {
+    if (front) {
+      _pending.insert(0, event);
+    } else {
+      _pending.add(event);
+    }
+    while (_pending.length > maxPending) {
+      _pending.removeAt(0);
+    }
+  }
+
+  void _showNext() {
+    if (_holdingLocally || _pending.isEmpty) return;
+    _show(_pending.removeAt(0));
   }
 
   void _show(NotifyEvent event) {
@@ -177,10 +254,13 @@ class NotificationController extends ChangeNotifier {
       _expanded = false;
       notifyListeners();
     }
+    // The next waiting banner, if any.
+    _showNext();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _dismissTimer?.cancel();
     _sub?.cancel();
     super.dispose();

@@ -504,6 +504,10 @@ class _AmbientHomeState extends State<AmbientHome> {
       // The household quiet time rides the notify channel (issue #213).
       onQuietTime: assistant.applyQuietTime,
     )..start();
+    // An `alert` banner wakes the screen, even in sleep hours (issue #213).
+    notifications.addListener(
+      () => assistant.setAlertShowing(notifications.alertShowing),
+    );
 
     // Ambient weather channel: a persistent, device-dialed connection to the pinned
     // orchestrator that receives periodic current-conditions pushes (independent of
@@ -565,8 +569,9 @@ class _AmbientHomeState extends State<AmbientHome> {
       _wakeWordSync = wakeWordSync;
     });
     _assistantListenable.value = assistant;
-    // Apply the sleep-hours side effects (backlight, banner hold, reply volume) for the
-    // starting state, now that the new notification controller is in place.
+    // Apply the sleep-hours side effects (backlight, reply volume, the older-Core banner
+    // hold) for the starting state, now that the new notification controller is in
+    // place.
     _applyBrightness(assistant.state);
   }
 
@@ -700,12 +705,16 @@ class _AmbientHomeState extends State<AmbientHome> {
   /// the controller, so it's cheap to call on every state emit.
   ///
   /// Sleep hours (issue #211) ride the same path: [sleepBacklightFor] picks the dark /
-  /// peek override (leaving it fades up with a sunrise), banners are held, and spoken
-  /// replies are quieter while [AssistantState.sleepActive].
+  /// peek override (leaving it fades up with a sunrise) and spoken replies are quieter
+  /// while [AssistantState.sleepActive]. Banners are held for do-not-disturb on the Core
+  /// (issue #213); the notification controller only hears whether this display is in
+  /// DND, for its compatibility hold with an older Core.
   void _applyBrightness(AssistantState? state) {
     if (state == null) return;
-    // A ringing alarm, or an alarm's sunrise, wants the full screen, not night dimming.
-    final waking = state.alarmRinging || state.alarmSunrise;
+    // A ringing alarm, an alarm's sunrise or an `alert` banner wants the full screen,
+    // not night dimming.
+    final waking =
+        state.alarmRinging || state.alarmSunrise || state.alertShowing;
     final dark =
         _settings.nightDimEnabled && state.effectiveRoomDark && !waking;
     final sleep = sleepBacklightFor(state);
@@ -715,6 +724,7 @@ class _AmbientHomeState extends State<AmbientHome> {
       sleep: sleep,
       sunriseOver: state.alarmSunrise ? kAlarmSunriseLead : null,
     );
+    _notifications?.setInDnd(state.dnd.active);
     // Photos nobody can see (clock face / sleep face) aren't fetched or decoded.
     _slideshow.setPaused(state.photosHidden);
     final gain = state.sleepActive ? kSleepReplyGain : 1.0;

@@ -357,6 +357,7 @@ class AssistantState {
     this.nextAlarm,
     this.alarms = const [],
     this.alarmSunrise = false,
+    this.alertShowing = false,
     this.followUp = false,
     this.recipe,
     this.weather,
@@ -568,6 +569,13 @@ class AssistantState {
   /// Whether one of this display's alarms with a sunrise rings within
   /// [kAlarmSunriseLead]: the screen lifts out of sleep hours and fades up ahead of it.
   final bool alarmSunrise;
+
+  /// Whether an `alert` banner (a smoke or leak alarm) is on screen (issue #213). The
+  /// Core lets alerts through do-not-disturb, so one wakes the screen like a ringing
+  /// alarm ([screenAwake]): out of the sleep face, the blackout and night dimming.
+  /// Set by the app shell from the notification controller ([AssistantController
+  /// .setAlertShowing]).
+  final bool alertShowing;
 
   /// The alarm ringing on this display right now (the ringing screen shows it), or null.
   AlarmModel? get ringingAlarm {
@@ -840,11 +848,13 @@ class AssistantState {
   /// wake from *any* of these causes must brighten the screen to full, not just a
   /// camera-presence flip. (Historically the backlight tracked only [userPresent],
   /// so a turn/mode that woke the display left the backlight stuck dim.) A ringing
-  /// alarm/timer ([alarmRinging]) also wakes it, so the ringing timer is on screen.
+  /// alarm/timer ([alarmRinging]) also wakes it, so the ringing timer is on screen, and
+  /// so does an `alert` banner ([alertShowing]), so it is seen even in sleep hours.
   bool get screenAwake =>
       effectivePresent ||
       alarmRinging ||
       alarmSunrise ||
+      alertShowing ||
       displayActive ||
       recipeActive ||
       weatherActive ||
@@ -902,6 +912,7 @@ class AssistantState {
     bool clearNextAlarm = false,
     List<AlarmModel>? alarms,
     bool? alarmSunrise,
+    bool? alertShowing,
     bool? followUp,
     RecipeData? recipe,
     bool clearRecipe = false,
@@ -973,6 +984,7 @@ class AssistantState {
       nextAlarm: clearNextAlarm ? null : (nextAlarm ?? this.nextAlarm),
       alarms: alarms ?? this.alarms,
       alarmSunrise: alarmSunrise ?? this.alarmSunrise,
+      alertShowing: alertShowing ?? this.alertShowing,
       followUp: followUp ?? this.followUp,
       recipe: clearRecipe ? null : (recipe ?? this.recipe),
       weather: clearWeather ? null : (weather ?? this.weather),
@@ -2271,6 +2283,13 @@ class AssistantController extends ChangeNotifier {
   /// Whether a meeting is on right now (see [AssistantState.inMeeting]): the manual
   /// toggle, or a calendar event happening now when this display counts them.
   bool get inMeeting => _state.inMeeting;
+
+  /// Whether an `alert` banner is on screen (see [AssistantState.alertShowing]): it
+  /// wakes the screen, also during sleep hours.
+  void setAlertShowing(bool showing) {
+    if (showing == _state.alertShowing) return;
+    _emit(_state.copyWith(alertShowing: showing));
+  }
 
   /// The manual "I'm in a meeting" toggle (touch). On lasts until turned off.
   void setInMeeting(bool on) => setMeeting(on: on);

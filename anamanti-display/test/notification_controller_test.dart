@@ -162,6 +162,93 @@ void main() {
     },
   );
 
+  const summaryItems =
+      '[{"id":"1","priority":"info","title":"Parcel","body":"","at_ms":1}]';
+
+  test(
+    'banners wait behind a summary; an alert jumps in front of it',
+    () async {
+      final controller = StreamController<NotifyEvent>.broadcast();
+      addTearDown(controller.close);
+      final c = NotificationController(
+        config: _config(),
+        startChannel: (_) => controller.stream,
+        autoDismiss: Duration.zero,
+        summaryDismiss: Duration.zero,
+      )..start();
+      addTearDown(c.dispose);
+
+      // The Core sends the summary and the new banner back to back.
+      controller.add(_event('s', items: summaryItems));
+      controller.add(_event('n1'));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.current?.id, 's', reason: 'the summary stays up');
+      expect(c.pendingCount, 1);
+
+      // An alert shows at once; the summary comes back after it.
+      controller.add(_event('a', priority: 'alert'));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.current?.id, 'a');
+      expect(c.alertShowing, isTrue);
+      // Ordinary banners don't cover an alert either.
+      controller.add(_event('n2'));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.current?.id, 'a');
+
+      c.dismiss();
+      expect(c.current?.id, 's');
+      expect(c.alertShowing, isFalse);
+      c.dismiss();
+      expect(c.current?.id, 'n1');
+      // An ordinary banner is still replaced by the next ordinary one.
+      c.dismiss();
+      expect(c.current?.id, 'n2');
+      c.dismiss();
+      expect(c.current, isNull);
+    },
+  );
+
+  test('with an older Core (no quiet-time push) banners wait while in DND; '
+      'a current Core turns that off', () async {
+    final controller = StreamController<NotifyEvent>.broadcast();
+    addTearDown(controller.close);
+    final c = NotificationController(
+      config: _config(),
+      startChannel: (_) => controller.stream,
+      autoDismiss: Duration.zero,
+    )..start();
+    addTearDown(c.dispose);
+
+    c.setInDnd(true);
+    controller.add(_event('1'));
+    controller.add(_event('2', priority: 'alert'));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.current?.id, '2', reason: 'an alert never waits');
+    c.dismiss();
+    expect(c.current, isNull, reason: 'held while in DND');
+    expect(c.pendingCount, 1);
+    c.setInDnd(false);
+    expect(c.current?.id, '1', reason: 'released when DND ends');
+    c.dismiss();
+
+    // Bounded: only the newest few wait.
+    c.setInDnd(true);
+    for (var i = 0; i < NotificationController.maxPending + 3; i++) {
+      controller.add(_event('h$i'));
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(c.pendingCount, NotificationController.maxPending);
+
+    // A current Core announces itself with the quiet time: it holds banners itself,
+    // so whatever waited here shows and nothing more is held.
+    controller.add(_quiet(0));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.coreRoutesDnd, isTrue);
+    expect(c.current?.id, 'h3');
+    c.dismiss();
+    expect(c.current?.id, 'h4');
+  });
+
   test('bad summary JSON reads as an ordinary banner', () {
     expect(HeldNotification.parseAll('nope'), isEmpty);
     expect(HeldNotification.parseAll('{"a":1}'), isEmpty);

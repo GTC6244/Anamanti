@@ -1,8 +1,9 @@
 // Bedroom mode (issue #211): the room-mode setting, the clock-face idle screen, and
 // sleep hours — blackout / dim red clock, motion ignored, the touch peek, the sunrise
-// fade, held banners and the muted listening ring. Covered without a device: settings
-// round-trip, the AssistantState resolvers, the controller's peek/agenda/alarm hooks,
-// the brightness controller's sleep levels + sunrise ramp, and the AmbientScreen layers.
+// fade, an alert banner waking the screen and the muted listening ring. Covered
+// without a device: settings round-trip, the AssistantState resolvers, the
+// controller's peek/agenda/alarm hooks, the brightness controller's sleep levels +
+// sunrise ramp, and the AmbientScreen layers.
 
 import 'dart:async';
 
@@ -200,6 +201,21 @@ void main() {
       expect(ringing.screenAwake, isTrue);
       expect(ringing.sleepFace, SleepFace.none);
       expect(sleepBacklightFor(ringing), SleepBacklight.none);
+      // So does an `alert` banner (the Core lets it through do-not-disturb, #213):
+      // otherwise it would sit under the black layer at the lowest backlight.
+      final alerted = _asleep.copyWith(
+        alertShowing: true,
+        sleepDarkOff: true,
+        roomDark: true,
+      );
+      expect(alerted.screenAwake, isTrue);
+      expect(alerted.sleepFace, SleepFace.none);
+      expect(alerted.lightsOut, isFalse, reason: 'the mic reopens too');
+      expect(sleepBacklightFor(alerted), SleepBacklight.none);
+      expect(
+        alerted.copyWith(alertShowing: false).sleepFace,
+        SleepFace.blackout,
+      );
       // Blackout and dim clock both sit at the lowest backlight.
       expect(sleepBacklightFor(_asleep), SleepBacklight.dark);
       expect(

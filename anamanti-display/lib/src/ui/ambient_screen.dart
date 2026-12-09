@@ -14,7 +14,9 @@
 //    (temperature, the next calendar event if due soon, the next alarm) takes its place.
 //  * **Sleep hours** (issue #211): a top-most black layer (`AssistantState.sleepFace`)
 //    — fully black, or a warm red clock, or the brief very dim clock after a touch.
-//    The listening ring is muted and banners wait while sleep hours are on.
+//    The listening ring is muted while sleep hours are on. Banners wait on the Core
+//    (do-not-disturb, issue #213); an `alert` banner lifts the sleep face
+//    (`AssistantState.alertShowing`) so it is seen.
 //  * **Touch to talk** (issue #206): a long-press anywhere starts a turn (also during
 //    sleep hours, over the clock face, and over full-screen modes), as does the mic
 //    button that appears beside the settings gear after a touch. A single tap keeps
