@@ -574,7 +574,13 @@ predictable memory use and no GC pauses under the 1 GB limit.
   (Conversations chip), and ignores any other value. `set_wake_word_listening(false)` makes the engine skip wake-word
   inference entirely while capture keeps running; the display resolves it in
   `AssistantState.wakeWordListening` (per-display mode: always / off / during meetings /
-  during sleep hours, plus a muted mic).
+  during sleep hours, plus a muted mic). `set_mic_paused(true)` goes further and closes
+  capture (the `AudioRecord` is released, or the cpal stream paused) while the engine is
+  idle. The display sends it for "In the dark: turn screen and mic off"
+  (`AssistantState.lightsOut`: sleep hours, Blackout, a dark room). A touch reopens it
+  before the dim clock shows, and the engine reopens it itself for a touch request or a
+  turn (`engine/mic_pause.rs`). The backlight stays at step 1/255 there: an app can't
+  reach 0 and keep the touch panel awake (measured in `TouchToTalkPlan.md`).
 - **Follow-up listen (reopen the mic after every reply):** after each reply the
   Anamanti Core sends an `anamanti-listen` frame (above) before the final `audio-stop`,
   with a `wait_secs` window (10 s after a question, 5 s otherwise). The device records

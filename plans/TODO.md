@@ -449,6 +449,13 @@ Long-press / mic button / tap-during-reply start a turn like the wake word
 - [ ] #213 fills `AssistantController.setInMeeting` (manual toggle + "a calendar event is
       happening now"), which makes *Off during meetings* do something.
 - [ ] Try the long-press on hardware: 500 ms hold, over photos, clock face, recipe, sleep.
+- [ ] "In the dark: turn screen and mic off": check one real night in a dark bedroom.
+      The camera's dark verdict should close the mic (wake trace `mic_paused 1`,
+      ` mic=paused`, `n=0` lines), and a touch should reopen it (`mic_paused 0 ms=…`).
+      Checked on 2026-12-09 only with darkness forced in a debug build.
+- [ ] Truly-off backlight with a live touch panel needs the ROM: the app can reach only
+      step 1/255 (`TouchToTalkPlan.md`). One option is a privileged helper or an
+      overlay that writes `/sys/class/leds/lcd-backlight/brightness` 0 for the blackout.
 
 ## 6b-bedroom. Bedroom mode: clock face + sleep hours (issue #211, built 2026-12-09)
 

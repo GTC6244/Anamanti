@@ -23,6 +23,11 @@ the TV or from talking in your sleep.
 - A small **mic-off glyph** sits beside the status chip while the wake word is off. While
   Android has cut the mic, the chip says **"Mic off"** instead of the healthy dot, and a
   touch doesn't start a turn (nothing could be heard).
+- **In the dark: screen and mic off** (Settings → Display → Night, under Sleep hours; on
+  by default in the Bedroom): with the Blackout look, once the room is dark the mic
+  closes too and the backlight stays at its lowest. The panel can't go fully dark and
+  still feel a touch (measured, below). A touch reopens the mic as the dim clock shows,
+  and press-and-hold still talks.
 - **No Core:** a touch shows the normal offline state. With no engine running it shows at
   once; otherwise the turn runs discovery like a wake-word turn and ends `Disconnected`
   ("no Wyoming host") → Offline, never stuck listening.
@@ -104,17 +109,93 @@ Read over adb (no button presses were possible remotely):
 
 ## Sleep-hours darkness (issue #211, checked 2026-12-09)
 
-- The backlight is `/sys/class/leds/lcd-backlight` (0–255; 255 at full now). The display
-  reports `mScreenBrightnessRangeMinimum=0.0` and keeps `mScreenState=ON` under a window
-  override, so the blackout's `screenBrightness = 0.0` (`BRIGHTNESS_OVERRIDE_OFF`) is a
-  **brightness**, not a power state: the panel stays on, `FLAG_KEEP_SCREEN_ON` holds and
-  the activity is not stopped, so the mic keeps capturing. On Android 11 a 0.0 float maps
-  to the lowest *on* backlight step (expected `1`, not `0`).
-- **Still to check by eye at night** (can't be seen over adb): read
-  `/sys/class/leds/lcd-backlight/brightness` during blackout (expect 1), check the
-  panel with a phone camera on night exposure, and confirm the wake trace shows
-  `sleep=blackout brightness=0.00` lines with `n>0` (mic still delivering). This device
-  had no sleep-hours night in its trace yet (the #211 build arrived on 2026-12-09).
+- The backlight is `/sys/class/leds/lcd-backlight` (0–255; MediaTek `leds-mt65xx`,
+  device-tree `led_mode = 5`, display BLS PWM). There is no `/sys/class/backlight`. The
+  display reports `mScreenBrightnessRangeMinimum=0.0` and keeps `mScreenState=ON` under a
+  window override, so the blackout's `screenBrightness = 0.0` (`BRIGHTNESS_OVERRIDE_OFF`)
+  is a **brightness**, not a power state: the panel stays on, `FLAG_KEEP_SCREEN_ON` holds
+  and the activity is not stopped.
+
+## In the dark: screen and mic off (#206 follow-up, measured 2026-12-09)
+
+User request: in a dark room the screen should be fully off and the mic off, but a touch
+must still wake it. Setting: **Settings → Display → Night → Sleep hours → "In the dark:
+turn screen and mic off"** (`AppSettings.sleepDarkOff`, `settings-sleep-dark-off`; on by
+default in the Bedroom room, and for older saved bedroom settings; only with the Blackout
+look).
+
+### Can the app switch the backlight fully off and keep touch? No (measured)
+
+Echo Show 8 "crown", LineageOS 18.1 / Android 11, SELinux permissive, over adb:
+
+| What | Backlight read back (`/sys/class/leds/lcd-backlight/brightness`) | Touch |
+|------|------|------|
+| App window `screenBrightness = 0.0` (`BRIGHTNESS_OVERRIDE_OFF`, the blackout; `mScreenBrightnessOverrideFromWindowManager=0.0`) | **1** | live |
+| `cmd display set-brightness 0` (same framework path, no override) | **1** (0.004 → 2, 0.02 → 6, 0.1 → 26) | live |
+| `Settings.System.SCREEN_BRIGHTNESS = 0` (stored as float -1.0, then clamped) | **1** | live |
+| Root `echo 0 > …/brightness` (adb root only) | **0** | live (no fb blank) |
+| Screen off (`KEYCODE_SLEEP`) | n/a, panel blanked | **dead**: `fts_ts` gets `FB_EARLY_EVENT_BLANK` and suspends; `TP Ready` only after unblank |
+
+- Android 11 maps brightness float [0, 1] to int [1, 255]; int 0 is reserved for display
+  OFF (`BrightnessSynchronizer`, `LightsService`). No public API reaches 0 while the
+  display is on.
+- The sysfs node is `system:system 0664`. The app runs as `u0_a147` (not in `system`), so
+  `echo 0 >` fails with **Permission denied** (checked with `run-as` on a debug build);
+  SELinux being permissive doesn't help.
+- Screen off suspends the touch controller (`fts_ts` `fb_notifier_callback`), and the ROM
+  has no double-tap-to-wake (no LineageOS touch HAL, `double_tap_to_wake` = null). A
+  screen-off screen can't be woken by a touch, and it stops the activity (no mic, and
+  the keyguard appears on wake).
+- **Result:** the darkest state an installed app can reach is **backlight step 1 of 255
+  with an all-black frame**, which the blackout already uses. It is not fully off. A
+  truly-off backlight with a live touch panel would need the ROM: a system/privileged
+  app (e.g. in `system` group, or a `lights` HAL client) or a vendor overlay. Not done.
+
+### Mic off (built)
+
+- `AssistantState.lightsOut` = setting on && `sleepFace == blackout` && `effectiveRoomDark`
+  (the camera lux sensor, or the night window for a covered camera on the schedule).
+  `micPaused` = `lightsOut`, pushed by the controller through `set_mic_paused` (FRB,
+  sync, global like `set_wake_word_listening`; re-sent on every engine start).
+- **Engine** (`engine/mic_pause.rs`, a small pure state machine): while asked and idle,
+  the loop **closes capture**: `MicBridge.stopRecording()` releases the `AudioRecord`
+  (the HAL shim logs `mic PCM closed`), or the cpal stream is paused. It reopens it when
+  the display asks, or by itself when it is busy: a touch-to-talk request (served right
+  after the mic reopens), a turn in flight, or wake-word practice. A failed reopen is
+  retried after 1 s. Detector and gate are reset on reopen. The trace notes
+  `mic_paused 1` / `mic_paused 0 ms=<reopen time>`, and the state line ` mic=paused`.
+- **Touch:** the shell's pointer-down calls `noteTouch()`, so the peek clock and the mic
+  reopen on the finger going down, not on lift. A long-press then starts the turn as
+  usual. The status chip and the mic button show the mic-off state for `micOff`
+  (`micMuted || micPaused`); only `micMuted` blocks a touch turn. In practice nothing is
+  drawn while the mic is paused (the blackout covers it), and a touch reopens the mic
+  before anything shows.
+- **Alarms:** a ringing timer/alarm makes the screen awake, so the blackout and
+  `lightsOut` end. The screen lights and the mic reopens. Timer bells play through
+  playback, which is never paused.
+- The red clock look keeps its mic and its look. It is meant to be seen.
+
+### On-device check (debug build, 2026-12-09)
+
+Room darkness was forced in a throwaway build (`lightsOut` without the lux check; not
+committed), because the room was lit. The night window was set to cover noon. Touches
+were injected at the driver with `sendevent` on `/dev/input/event2` (`fts_ts`), seen by
+`getevent -lt`:
+
+- Lights out: override `0.0`, backlight **1**, `mWakefulness=Awake`, no `fts_ts`
+  suspend in `dmesg`. ~3 s after the engine started, `MicBridge: stopped` and the HAL shim
+  logged `mic PCM closed`.
+- Touch: `startRecording` ran within ~0.1 s of the finger going down, and the HAL reopened
+  the mic about 0.25 s later. The backlight went to **6** (the 0.02 peek). The first
+  touch after install was slower, about 1 s (debug-build warm-up).
+- Long-press (1.2 s hold): the mic was open about 0.45 s before `TOUCH TURN` fired. The
+  turn connected and streamed (`turn: streaming mic to STT`).
+- 10 s after the peek (and after a turn ended) the mic closed again and the backlight
+  went back to **1**.
+
+**Still to check at night:** that the camera's dark verdict triggers it in a real dark
+bedroom, by eye with a phone camera, and that the wake trace shows `mic=paused` with
+`n=0` lines.
 
 ## Tests
 
@@ -128,3 +209,10 @@ Read over adb (no button presses were possible remotely):
   during a reply barges in, a long-press during sleep hours, no gesture without `onTalk`,
   offline fallback, mode resolution + what reaches the engine, muted mic, Mute key,
   status chip, settings round-trip + room defaults, wake-trace line.
+  `test/lights_out_test.dart`: the `lightsOut` resolver (setting, blackout, dark room,
+  covered camera, peek / turn / alarm lift it), what reaches `set_mic_paused` and when
+  (dark room, touch, end of the peek, alarm), touch to talk while the mic is closed,
+  the status chip, the trace line, settings round-trip + room / legacy defaults.
+  `settings_screen_test.dart`: the switch and its Blackout-only enablement.
+- Rust: `engine::mic_pause::tests` (pause only while idle, reopen on request or when
+  busy, retry after a failed reopen).
