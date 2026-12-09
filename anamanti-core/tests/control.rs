@@ -514,7 +514,10 @@ async fn quiet_time_holds_at_once_and_its_end_on_the_core_releases_the_summary()
     let until = settings.dnd().set_quiet_time(Some(30), now);
     // Held at once — the display's own update hasn't come back yet.
     assert_eq!(services.notify.notify(&note("q1", "info")).held, 1);
-    assert_eq!(next_frame(&mut reader).await.quiet_time_until(), Some(until));
+    assert_eq!(
+        next_frame(&mut reader).await.quiet_time_until(),
+        Some(until)
+    );
     // Ended on the Core: the quiet-time push, then the summary.
     settings.dnd().set_quiet_time(None, now);
     assert_eq!(next_frame(&mut reader).await.quiet_time_until(), Some(None));
