@@ -70,7 +70,12 @@ impl WeatherService {
     /// soon) to every connected display as an `anamanti-agenda` frame. Returns the
     /// delivery count.
     pub fn broadcast_agenda(&self, next: Option<(&str, i64)>) -> usize {
-        let frame = WyomingEvent::agenda(next);
+        self.broadcast_agenda_frame(WyomingEvent::agenda(next))
+    }
+
+    /// Cache and push a full agenda frame (the next event with its end, and the event
+    /// happening now — the displays' calendar meeting signal, issue #213).
+    pub fn broadcast_agenda_frame(&self, frame: WyomingEvent) -> usize {
         *self.last_agenda.lock().unwrap() = Some(frame.clone());
         self.channels.broadcast(&frame)
     }
@@ -136,8 +141,35 @@ pub fn next_soon(
         .map(|e| (e.summary.trim().to_string(), e.start.timestamp_millis()))
 }
 
+/// The timed event happening at `now` (started, not yet ended), as `(title, end epoch
+/// ms)` — the displays' "a calendar event is happening now" meeting signal (issue #213).
+/// All-day events and events with no end don't count; of several, the one ending last.
+pub fn happening_now(
+    events: &[CalEvent],
+    now: chrono::DateTime<chrono::Local>,
+) -> Option<(String, i64)> {
+    events
+        .iter()
+        .filter(|e| !e.all_day && e.start <= now && e.end.is_some_and(|end| end > now))
+        .filter(|e| !e.summary.trim().is_empty())
+        .max_by_key(|e| e.end)
+        .map(|e| {
+            let end = e.end.map(|t| t.timestamp_millis()).unwrap_or_default();
+            (e.summary.trim().to_string(), end)
+        })
+}
+
+/// The end (epoch ms) of the event [`next_soon`] picked, when it has one.
+fn end_of(events: &[CalEvent], title: &str, start_ms: i64) -> Option<i64> {
+    events
+        .iter()
+        .find(|e| !e.all_day && e.summary.trim() == title && e.start.timestamp_millis() == start_ms)
+        .and_then(|e| e.end)
+        .map(|t| t.timestamp_millis())
+}
+
 /// One agenda tick: read the events starting in the next [`AGENDA_HORIZON`] and push
-/// the first (or "nothing"). A calendar fetch failure keeps the last push on screen
+/// the first (or "nothing"), with its end, plus the timed event happening now. A calendar fetch failure keeps the last push on screen
 /// (the display also hides an event once it has started). Returns the delivery count,
 /// or `None` when the fetch failed.
 pub async fn push_agenda_once(
@@ -152,7 +184,13 @@ pub async fn push_agenda_once(
     match source.events(window).await {
         Ok(events) => {
             let next = next_soon(&events, now, AGENDA_HORIZON);
-            Some(service.broadcast_agenda(next.as_ref().map(|(t, ms)| (t.as_str(), *ms))))
+            let current = happening_now(&events, now);
+            let frame = WyomingEvent::agenda_with(
+                next.as_ref()
+                    .map(|(t, ms)| (t.as_str(), *ms, end_of(&events, t, *ms))),
+                current.as_ref().map(|(t, end)| (t.as_str(), *end)),
+            );
+            Some(service.broadcast_agenda_frame(frame))
         }
         Err(e) => {
             log::debug!("agenda push: calendar unavailable: {e:#}");
@@ -296,6 +334,41 @@ mod tests {
         assert_eq!(title, "Dentist");
         assert_eq!(ms, (now + D::minutes(45)).timestamp_millis());
         assert_eq!(next_soon(&events[4..], now, AGENDA_HORIZON), None);
+    }
+
+    #[test]
+    fn happening_now_is_the_timed_event_in_progress() {
+        use chrono::{Duration as D, Local, TimeZone};
+        let now = Local.with_ymd_and_hms(2026, 12, 9, 10, 0, 0).unwrap();
+        let with_end = |name: &str, start, end| CalEvent {
+            end: Some(end),
+            ..event(name, start, false)
+        };
+        let events = vec![
+            with_end("Standup", now - D::minutes(5), now + D::minutes(10)),
+            with_end("Planning", now - D::minutes(30), now + D::minutes(30)),
+            with_end("Earlier", now - D::hours(2), now - D::hours(1)),
+            with_end("Soon", now + D::minutes(5), now + D::hours(1)),
+            event("No end", now - D::minutes(1), false),
+            CalEvent {
+                end: Some(now + D::hours(10)),
+                ..event("Holiday", now - D::hours(10), true)
+            },
+        ];
+        assert_eq!(
+            happening_now(&events, now),
+            Some((
+                "Planning".to_string(),
+                (now + D::minutes(30)).timestamp_millis()
+            ))
+        );
+        // At an event's end it is over.
+        assert_eq!(happening_now(&events[2..3], now - D::hours(1)), None);
+        assert_eq!(happening_now(&events[3..], now), None);
+        assert_eq!(
+            end_of(&events, "Soon", (now + D::minutes(5)).timestamp_millis()),
+            Some((now + D::hours(1)).timestamp_millis())
+        );
     }
 
     #[test]

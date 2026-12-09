@@ -81,7 +81,8 @@ the display that set it, so no other display could ask about it, change it, or t
   per `own` timer, anchored to its monotonic clock from `remaining_ms`. A pushed list
   starts new countdowns, re-arms one whose end time moved by more than 1.5 s, and stops
   the ones that are gone. The bell, the Piper "Time's up" announcement and the 5-second
-  repeat are unchanged. The audio-start `screen.timers` summary is no longer sent. The
+  repeat are unchanged, except that a display in do-not-disturb (issue #213,
+  `engine/dnd.rs`) rings the bell but skips the spoken announcement. The audio-start `screen.timers` summary is no longer sent. The
   Flutter UI is unchanged and still shows only this display's own timers.
 - **Companion:** `/timers.json` has the same shape, now built from the Core's list
   (grouped by display).

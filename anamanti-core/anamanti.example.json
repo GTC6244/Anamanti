@@ -19,6 +19,7 @@
   "helix_path": "anamanti_helix",
   "settings_path": "anamanti_settings.json",
   "timers_path": "anamanti_timers.json",
+  "dnd_path": "anamanti_dnd.json",
   "audio_dump_dir": null,
   "system_prompt": null,
   "home_address": {

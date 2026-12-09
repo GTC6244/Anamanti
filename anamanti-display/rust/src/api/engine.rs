@@ -326,6 +326,11 @@ pub enum WakeWordEventKind {
     /// `"up_next"` / `"hidden"`) rides the generic `recipe_action` string carrier (as
     /// `FontAdjust` does). Only acts when music is playing.
     MusicScreen,
+    /// Do not disturb by voice (issue #213): "do not disturb for two hours", "I'm in a
+    /// meeting". `recipe_action` (the generic string carrier) is a JSON object `{"set":
+    /// "dnd" | "meeting", "on": bool, "until_ms"?: epoch ms}`; the UI applies it to this
+    /// display's manual setting or meeting toggle.
+    DoNotDisturb,
     /// Phase 5: the camera proximity sensor's present/absent state changed. `present`
     /// is `true` when someone has approached the display (brighten) and `false` when
     /// the room has been quiet long enough to dim again (Plan.MD §5). Emitted only on
@@ -703,6 +708,13 @@ impl WakeWordEvent {
         }
     }
 
+    pub(crate) fn do_not_disturb(command_json: String) -> Self {
+        Self {
+            recipe_action: command_json,
+            ..Self::base(WakeWordEventKind::DoNotDisturb)
+        }
+    }
+
     pub(crate) fn font_adjust(direction: String) -> Self {
         Self {
             recipe_action: direction,
@@ -832,6 +844,21 @@ pub fn set_wake_word_listening(enabled: bool) {
 #[frb(sync)]
 pub fn set_mic_paused(paused: bool) {
     crate::engine::set_mic_paused(paused);
+}
+
+/// This display's do-not-disturb state (issue #213), worked out by Flutter from its
+/// manual setting, sleep hours, a meeting and the household quiet time. The notify
+/// channel reports it to the Core (which then holds banners), and a ringing timer skips
+/// its spoken "Time's up" while it is on. `reason` is `"manual"` / `"quiet_time"` /
+/// `"meeting"` / `"sleep_hours"`; `until_ms` is when it ends (epoch ms), 0 if unknown.
+/// Survives engine restarts.
+#[frb(sync)]
+pub fn set_do_not_disturb(active: bool, reason: String, until_ms: i64) {
+    crate::engine::dnd::set(crate::wyoming::protocol::DndState {
+        active,
+        reason: if active { reason } else { String::new() },
+        until_ms: (active && until_ms > 0).then_some(until_ms),
+    });
 }
 
 /// Register user activity that isn't camera motion — a voice turn or a screen touch
@@ -1166,11 +1193,15 @@ pub struct NotifyConfig {
     pub room_mode: String,
 }
 
-/// One proactive notification pushed from the orchestrator, streamed to Flutter.
-/// Modeled as a flat struct (like [`WakeWordEvent`]) so the FRB boundary stays
-/// dependency-free.
+/// One push on the notify channel, streamed to Flutter. Modeled as a flat struct (like
+/// [`WakeWordEvent`]) so the FRB boundary stays dependency-free. `kind` is
+/// `"notification"` (a banner: `id`/`priority`/`title`/`body`, plus `items_json` when it
+/// is a "While you were busy" summary) or `"quiet_time"` (the household quiet time:
+/// `quiet_until_ms`, 0 = none; issue #213).
 #[derive(Clone)]
 pub struct NotifyEvent {
+    /// `"notification"` or `"quiet_time"`.
+    pub kind: String,
     /// Stable notification id (for dedup / dismiss on the UI side).
     pub id: String,
     /// `"info"` | `"reminder"` | `"alert"` — drives the banner styling.
@@ -1179,6 +1210,12 @@ pub struct NotifyEvent {
     pub title: String,
     /// Body text.
     pub body: String,
+    /// The held notifications of a summary, as a JSON array of `{id, priority, title,
+    /// body, at_ms}`; empty for an ordinary notification.
+    pub items_json: String,
+    /// When the household quiet time ends (epoch ms), 0 for none (`kind ==
+    /// "quiet_time"`).
+    pub quiet_until_ms: i64,
 }
 
 /// A running persistent push channel (notify / weather / music): its stop flag and
@@ -1345,14 +1382,32 @@ pub fn start_notify_channel(
                 device_name,
                 room_mode,
                 running,
-                move |note| {
-                    sink.add(NotifyEvent {
-                        id: note.id,
-                        priority: note.priority,
-                        title: note.title,
-                        body: note.body,
-                    })
-                    .is_ok()
+                move |push| {
+                    let event = match push {
+                        crate::wyoming::notify::NotifyPush::Note(note) => NotifyEvent {
+                            kind: "notification".into(),
+                            items_json: if note.items.is_empty() {
+                                String::new()
+                            } else {
+                                serde_json::to_string(&note.items).unwrap_or_default()
+                            },
+                            id: note.id,
+                            priority: note.priority,
+                            title: note.title,
+                            body: note.body,
+                            quiet_until_ms: 0,
+                        },
+                        crate::wyoming::notify::NotifyPush::QuietTime(until) => NotifyEvent {
+                            kind: "quiet_time".into(),
+                            id: String::new(),
+                            priority: String::new(),
+                            title: String::new(),
+                            body: String::new(),
+                            items_json: String::new(),
+                            quiet_until_ms: until.unwrap_or(0),
+                        },
+                    };
+                    sink.add(event).is_ok()
                 },
             )
             .await

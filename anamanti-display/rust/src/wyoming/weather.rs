@@ -19,19 +19,36 @@ use super::push_channel::{self, Channel};
 pub enum AmbientPush {
     /// A current-conditions report (the serialized `weather` object).
     Weather(String),
-    /// The next calendar event as `{"title","start_ms"}` JSON, or an empty string for
-    /// "nothing coming up soon".
+    /// The next calendar event as `{"title","start_ms","end_ms"?}` JSON, plus the event
+    /// happening now as `"now": {"title","end_ms"}`; an empty string for neither.
     Agenda(String),
 }
 
 /// Decode an ambient-channel frame: a weather report or the agenda.
 pub fn decode(ev: &WyomingEvent) -> Option<AmbientPush> {
     if let Some(next) = ev.agenda_next() {
-        let json = next
-            .map(|(title, start_ms)| {
-                serde_json::json!({ "title": title, "start_ms": start_ms }).to_string()
-            })
-            .unwrap_or_default();
+        // The next event as flat `{"title","start_ms","end_ms"?}`, plus the timed event
+        // happening now as `"now": {"title","end_ms"}` (issue #213's calendar meeting
+        // signal); empty when there is neither.
+        let mut obj = serde_json::Map::new();
+        if let Some((title, start_ms)) = next {
+            obj.insert("title".into(), title.into());
+            obj.insert("start_ms".into(), start_ms.into());
+            if let Some(end) = ev.agenda_next_end() {
+                obj.insert("end_ms".into(), end.into());
+            }
+        }
+        if let Some(Some((title, end_ms))) = ev.agenda_now() {
+            obj.insert(
+                "now".into(),
+                serde_json::json!({ "title": title, "end_ms": end_ms }),
+            );
+        }
+        let json = if obj.is_empty() {
+            String::new()
+        } else {
+            serde_json::Value::Object(obj).to_string()
+        };
         return Some(AmbientPush::Agenda(json));
     }
     report_json(ev).map(AmbientPush::Weather)
@@ -65,6 +82,7 @@ pub async fn run<F>(
     let channel = Channel {
         label: "weather",
         hello: WyomingEvent::hello_weather(device_id, "", device_name),
+        stamp_hello: None,
         outbound: None,
     };
     push_channel::run(
@@ -108,6 +126,26 @@ mod tests {
             decode(&WyomingEvent::agenda(None)),
             Some(AmbientPush::Agenda(String::new()))
         );
+        // The event happening now and the next event's end ride along (issue #213).
+        let full = decode(&WyomingEvent::agenda_with(
+            Some(("Review", 50, Some(80))),
+            Some(("Standup", 30)),
+        ))
+        .unwrap();
+        let AmbientPush::Agenda(j) = full else {
+            panic!("agenda")
+        };
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(v["title"], "Review");
+        assert_eq!(v["end_ms"], 80);
+        assert_eq!(v["now"], json!({ "title": "Standup", "end_ms": 30 }));
+        let only_now = decode(&WyomingEvent::agenda_with(None, Some(("Standup", 30)))).unwrap();
+        let AmbientPush::Agenda(j) = only_now else {
+            panic!("agenda")
+        };
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert!(v.get("title").is_none());
+        assert_eq!(v["now"]["title"], "Standup");
         assert_eq!(decode(&WyomingEvent::interrupt()), None);
     }
 

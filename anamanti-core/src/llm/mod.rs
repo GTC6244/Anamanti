@@ -113,7 +113,29 @@ pub enum DeviceAction {
     /// display's choice in the [`MusicDisplayRouter`](crate::music::MusicDisplayRouter)
     /// so its later now-playing pushes agree. Other displays are unaffected.
     MusicDisplayStyle(crate::music::MusicDisplayStyle),
+    /// Do not disturb by voice (issue #213): the speaking display's own do-not-disturb or
+    /// meeting (relayed as an `anamanti-dnd` frame — the display owns and combines its
+    /// inputs), or the household quiet time (Core-side, pushed to every display).
+    DoNotDisturb(DndVoice),
 }
+
+/// A voice do-not-disturb request ([`DeviceAction::DoNotDisturb`]), emitted by the
+/// `do_not_disturb` tool. `minutes: None` means "until turned off" for the display's
+/// own setting, an hour for a meeting, and an hour for quiet time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DndVoice {
+    /// This display's manual do-not-disturb on or off.
+    Display { on: bool, minutes: Option<u32> },
+    /// A meeting on this display started or ended.
+    Meeting { on: bool, minutes: Option<u32> },
+    /// Start (`Some(minutes)`) or end (`None`) the household quiet time.
+    QuietTime { minutes: Option<u32> },
+}
+
+/// How long a meeting started by voice with no length lasts (minutes).
+pub const DEFAULT_MEETING_MINUTES: u32 = 60;
+/// How long a household quiet time started by voice with no length lasts (minutes).
+pub const DEFAULT_QUIET_MINUTES: u32 = 60;
 
 /// A voice command for the music screen (relayed as an `anamanti-music` `screen` frame).
 /// Emitted by the `music_screen` tool. Screen navigation only — playback transport is

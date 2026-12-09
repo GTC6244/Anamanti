@@ -1418,6 +1418,10 @@ pub struct LlmFactory {
     /// the displays' notify channels. Created once per Core; `main` points it at
     /// `timers_path`.
     pub timers: Arc<crate::timer::TimerService>,
+    /// Each display's do-not-disturb, the held notifications and the household quiet
+    /// time (issue #213, [`crate::dnd`]). Created once per Core; `main` points it at
+    /// `dnd_path` and routes notifications through it.
+    pub dnd: Arc<crate::dnd::DndService>,
 }
 
 impl LlmFactory {
@@ -1546,6 +1550,7 @@ impl LlmFactory {
             camera: self.camera.clone(),
             music_display: Some(self.music_display.clone()),
             timers: Some(self.timers.clone()),
+            dnd: Some(self.dnd.clone()),
         }
     }
 
@@ -2559,6 +2564,7 @@ impl SharedSettings {
             camera: None,
             music_display: Default::default(),
             timers: Default::default(),
+            dnd: Default::default(),
         };
         Self::new(
             factory,
@@ -2932,6 +2938,12 @@ impl SharedSettings {
     /// Every timer in the house. One per Core; see [`crate::timer::TimerService`].
     pub fn timers(&self) -> &Arc<crate::timer::TimerService> {
         &self.factory.timers
+    }
+
+    /// Each display's do-not-disturb, the held notifications and the household quiet
+    /// time. One per Core; see [`crate::dnd::DndService`].
+    pub fn dnd(&self) -> &Arc<crate::dnd::DndService> {
+        &self.factory.dnd
     }
 
     /// Set the active personality by spoken/typed name (the `set_personality` voice tool).
@@ -3421,6 +3433,7 @@ mod tests {
             camera: None,
             music_display: Default::default(),
             timers: Default::default(),
+            dnd: Default::default(),
         }
     }
 

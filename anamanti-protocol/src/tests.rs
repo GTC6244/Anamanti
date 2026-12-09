@@ -137,6 +137,9 @@ fn type_constants_are_stable() {
         (types::ANAMANTI_NOTIFY, "anamanti-notify"),
         (types::ANAMANTI_NOTIFY_ACK, "anamanti-notify-ack"),
         (types::ANAMANTI_AGENDA, "anamanti-agenda"),
+        (types::DND_UPDATE, "anamanti-dnd-update"),
+        (types::DND, "anamanti-dnd"),
+        (types::QUIET_TIME, "anamanti-quiet-time"),
         (types::RECIPE, "anamanti-recipe"),
         (types::WEATHER, "anamanti-weather"),
         (types::PLACE, "anamanti-place"),
@@ -825,4 +828,21 @@ async fn alarm_frames_round_trip() {
         roundtrip(&WyomingEvent::briefing("dev-b")).await.data["device_id"],
         "dev-b"
     );
+}
+
+#[tokio::test]
+async fn agenda_carries_the_event_happening_now_and_the_next_end() {
+    let ev = roundtrip(&WyomingEvent::agenda_with(
+        Some(("Standup", 2_000, Some(3_000))),
+        Some(("Planning", 1_500)),
+    ))
+    .await;
+    assert_eq!(ev.agenda_next(), Some(Some(("Standup".to_string(), 2_000))));
+    assert_eq!(ev.agenda_next_end(), Some(3_000));
+    assert_eq!(ev.agenda_now(), Some(Some(("Planning".to_string(), 1_500))));
+    // The plain constructor (and an older Core) carries neither.
+    let old = WyomingEvent::agenda(Some(("Dentist", 5)));
+    assert_eq!(old.agenda_now(), Some(None));
+    assert_eq!(old.agenda_next_end(), None);
+    assert_eq!(WyomingEvent::interrupt().agenda_now(), None);
 }

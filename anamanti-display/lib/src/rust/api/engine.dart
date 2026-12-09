@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `alarms`, `ambient_light`, `base`, `camera_context`, `connecting`, `detected`, `disconnected`, `dismiss_camera`, `dismiss_place`, `dismiss_recipe`, `dismiss_weather`, `engine_target`, `enroll_result`, `error`, `font_adjust`, `level_diag`, `level`, `listening_followup`, `mic_muted`, `music_screen`, `mute_button`, `presence`, `recipe_navigate`, `recipe_scroll`, `recipe_step`, `reply_token`, `show_camera`, `show_place`, `show_recipe`, `show_weather`, `speaking_done`, `speaking`, `start_channel`, `started`, `status`, `stop_channel`, `stopped`, `streaming`, `timer_cancelled`, `timer_finished`, `timer_started`, `touch_turn`, `transcript`, `weather_current`
+// These functions are ignored because they are not marked as `pub`: `alarms`, `ambient_light`, `base`, `camera_context`, `connecting`, `detected`, `disconnected`, `dismiss_camera`, `dismiss_place`, `dismiss_recipe`, `dismiss_weather`, `do_not_disturb`, `engine_target`, `enroll_result`, `error`, `font_adjust`, `level_diag`, `level`, `listening_followup`, `mic_muted`, `music_screen`, `mute_button`, `presence`, `recipe_navigate`, `recipe_scroll`, `recipe_step`, `reply_token`, `show_camera`, `show_place`, `show_recipe`, `show_weather`, `speaking_done`, `speaking`, `start_channel`, `started`, `status`, `stop_channel`, `stopped`, `streaming`, `timer_cancelled`, `timer_finished`, `timer_started`, `touch_turn`, `transcript`, `weather_current`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ChannelHandle`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`
 
@@ -114,6 +114,22 @@ void setWakeWordListening({required bool enabled}) =>
 /// before serving [`start_touch_turn`]. Survives engine restarts; open by default.
 void setMicPaused({required bool paused}) =>
     RustLib.instance.api.crateApiEngineSetMicPaused(paused: paused);
+
+/// This display's do-not-disturb state (issue #213), worked out by Flutter from its
+/// manual setting, sleep hours, a meeting and the household quiet time. The notify
+/// channel reports it to the Core (which then holds banners), and a ringing timer skips
+/// its spoken "Time's up" while it is on. `reason` is `"manual"` / `"quiet_time"` /
+/// `"meeting"` / `"sleep_hours"`; `until_ms` is when it ends (epoch ms), 0 if unknown.
+/// Survives engine restarts.
+void setDoNotDisturb({
+  required bool active,
+  required String reason,
+  required PlatformInt64 untilMs,
+}) => RustLib.instance.api.crateApiEngineSetDoNotDisturb(
+  active: active,
+  reason: reason,
+  untilMs: untilMs,
+);
 
 /// Register user activity that isn't camera motion — a voice turn or a screen touch
 /// — so it resets the screen-dim countdown (and brightens the screen if it had
@@ -501,10 +517,15 @@ class NotifyConfig {
           roomMode == other.roomMode;
 }
 
-/// One proactive notification pushed from the orchestrator, streamed to Flutter.
-/// Modeled as a flat struct (like [`WakeWordEvent`]) so the FRB boundary stays
-/// dependency-free.
+/// One push on the notify channel, streamed to Flutter. Modeled as a flat struct (like
+/// [`WakeWordEvent`]) so the FRB boundary stays dependency-free. `kind` is
+/// `"notification"` (a banner: `id`/`priority`/`title`/`body`, plus `items_json` when it
+/// is a "While you were busy" summary) or `"quiet_time"` (the household quiet time:
+/// `quiet_until_ms`, 0 = none; issue #213).
 class NotifyEvent {
+  /// `"notification"` or `"quiet_time"`.
+  final String kind;
+
   /// Stable notification id (for dedup / dismiss on the UI side).
   final String id;
 
@@ -517,26 +538,46 @@ class NotifyEvent {
   /// Body text.
   final String body;
 
+  /// The held notifications of a summary, as a JSON array of `{id, priority, title,
+  /// body, at_ms}`; empty for an ordinary notification.
+  final String itemsJson;
+
+  /// When the household quiet time ends (epoch ms), 0 for none (`kind ==
+  /// "quiet_time"`).
+  final PlatformInt64 quietUntilMs;
+
   const NotifyEvent({
+    required this.kind,
     required this.id,
     required this.priority,
     required this.title,
     required this.body,
+    required this.itemsJson,
+    required this.quietUntilMs,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ priority.hashCode ^ title.hashCode ^ body.hashCode;
+      kind.hashCode ^
+      id.hashCode ^
+      priority.hashCode ^
+      title.hashCode ^
+      body.hashCode ^
+      itemsJson.hashCode ^
+      quietUntilMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is NotifyEvent &&
           runtimeType == other.runtimeType &&
+          kind == other.kind &&
           id == other.id &&
           priority == other.priority &&
           title == other.title &&
-          body == other.body;
+          body == other.body &&
+          itemsJson == other.itemsJson &&
+          quietUntilMs == other.quietUntilMs;
 }
 
 /// A finished wake-word training recording (`engine/sample_recorder.rs`).
@@ -1146,6 +1187,12 @@ enum WakeWordEventKind {
   /// `"up_next"` / `"hidden"`) rides the generic `recipe_action` string carrier (as
   /// `FontAdjust` does). Only acts when music is playing.
   musicScreen,
+
+  /// Do not disturb by voice (issue #213): "do not disturb for two hours", "I'm in a
+  /// meeting". `recipe_action` (the generic string carrier) is a JSON object `{"set":
+  /// "dnd" | "meeting", "on": bool, "until_ms"?: epoch ms}`; the UI applies it to this
+  /// display's manual setting or meeting toggle.
+  doNotDisturb,
 
   /// Phase 5: the camera proximity sensor's present/absent state changed. `present`
   /// is `true` when someone has approached the display (brighten) and `false` when

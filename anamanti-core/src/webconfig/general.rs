@@ -65,20 +65,48 @@ pub(super) async fn voices_json(services: &AppServices) -> String {
         .to_string()
 }
 
-/// `GET /notifications/status.json` — how many device notify channels are connected.
+/// `GET /notifications/status.json` — how many device notify channels are connected,
+/// each display's do-not-disturb state + how many notifications wait for it (issue
+/// #213), and the household quiet time.
 pub(super) fn notifications_status_json(notify: &NotificationService) -> String {
+    let now = crate::clock::now_millis() as i64;
+    let devices = notify.connected_devices();
+    let names = devices
+        .iter()
+        .map(|d| (d.device_id.clone(), d.name.clone()))
+        .collect();
     json!({
         "connected": notify.connected(),
-        "devices": notify.connected_devices(),
+        "devices": devices,
+        "dnd": notify.dnd().displays(&names),
+        "quiet_until_ms": notify.dnd().quiet_until(now),
+        "now_ms": now,
     })
     .to_string()
 }
 
+/// `POST /notifications/quiet` — start (`{ minutes }`, 1..=720) or end (`{ minutes: 0 }`
+/// or no minutes) the household quiet time. Every display hears about it at once.
+/// Returns `{ ok, quiet_until_ms }`.
+pub(super) fn notifications_quiet_json(notify: &NotificationService, body: &[u8]) -> String {
+    let data: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let minutes = data
+        .get("minutes")
+        .and_then(Value::as_u64)
+        .filter(|m| *m > 0)
+        .map(|m| m.min(u64::from(crate::dnd::MAX_QUIET_MINUTES)) as u32);
+    let until = notify
+        .dnd()
+        .set_quiet_time(minutes, crate::clock::now_millis() as i64);
+    json!({ "ok": true, "quiet_until_ms": until }).to_string()
+}
+
 /// `POST /notifications/test` — push a proactive notification to every connected
 /// device notify channel. Body: `{ title?, body?, priority? }` (all optional; sane
-/// defaults; a malformed body is treated as empty). Returns `{ ok, delivered }` — the
-/// number of channels it reached (0 if the device isn't currently holding a notify
-/// channel open).
+/// defaults; a malformed body is treated as empty). Returns `{ ok, delivered, held }` —
+/// the number of channels it reached (0 if the device isn't currently holding a notify
+/// channel open) and the number of displays holding it for later (in do-not-disturb;
+/// an `alert` is never held).
 pub(super) fn notifications_test_json(notify: &NotificationService, body: &[u8]) -> String {
     let data: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let note = Notification {
@@ -88,6 +116,6 @@ pub(super) fn notifications_test_json(notify: &NotificationService, body: &[u8])
         body: str_field(&data, "body")
             .unwrap_or_else(|| "Hello from the orchestrator.".to_string()),
     };
-    let delivered = notify.notify(&note);
-    json!({ "ok": true, "delivered": delivered }).to_string()
+    let out = notify.notify(&note);
+    json!({ "ok": true, "delivered": out.delivered, "held": out.held }).to_string()
 }

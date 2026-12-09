@@ -65,7 +65,7 @@
         <h2><i data-icon="send"></i>Send a test notification</h2>
         <div class="tools"><i data-loc="lan" data-text="Your network"></i></div>
       </div>
-      <p class="desc">Appears on the idle screen of every connected display without anyone speaking. Visual only: nothing is spoken.</p>
+      <p class="desc">Appears on the idle screen of every connected display without anyone speaking. Visual only: nothing is spoken. A display in do-not-disturb keeps it until do-not-disturb ends, then shows "While you were busy". An <b>alert</b> always shows at once.</p>
       <div class="field-grid">
         <div class="field">
           <label for="nTitle">Title</label>
@@ -87,6 +87,19 @@
       <div class="card-foot" style="justify-content:space-between">
         <span class="hint" id="nHint">Dropped if no display is connected.</span>
         <button type="button" class="primary" id="nSend"><i data-icon="send"></i>Send</button>
+      </div>
+      <div class="section-label">Quiet time</div>
+      <p class="hint" id="qState">Every display goes do-not-disturb, e.g. for a baby's nap. Notifications wait; timers and alarms still ring without speaking.</p>
+      <div class="card-foot" style="justify-content:space-between;gap:.5rem;flex-wrap:wrap">
+        <select id="qMinutes" aria-label="Quiet time length">
+          <option value="30">30 minutes</option><option value="60" selected>1 hour</option>
+          <option value="90">1½ hours</option><option value="120">2 hours</option>
+          <option value="180">3 hours</option>
+        </select>
+        <span class="btn-row">
+          <button type="button" class="sm primary" id="qStart"><i data-icon="clock"></i>Start quiet time</button>
+          <button type="button" class="sm" id="qEnd" hidden><i data-icon="stop"></i>End quiet time</button>
+        </span>
       </div>
     </section>
     <section class="card" id="alarms">
@@ -267,20 +280,57 @@ ui.hydrate();
       $('devList').innerHTML = '<div class="empty">' + ui.icon('display') + '<div>No displays connected — a test notification is dropped until one connects.</div></div>';
       return;
     }
+    // Do not disturb (issue #213): each display's state and what waits for it.
+    const dnd = {};
+    (Array.isArray(j.dnd) ? j.dnd : []).forEach(x => { dnd[x.device_id] = x; });
     $('devList').innerHTML = devs.map(d => {
       const name = d.name && String(d.name).trim() ? esc(d.name) : '<span class="muted">(unnamed)</span>';
+      const x = dnd[d.device_id];
+      let badge = '';
+      if (x && x.dnd && x.dnd.active) {
+        const until = x.dnd.until_ms ? ' until ' + new Date(x.dnd.until_ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+        badge = ui.status('warn', 'Do not disturb (' + dndReason(x.dnd.reason) + ')' + until);
+      }
+      const held = x && x.held ? '<div class="meta">' + x.held + ' notification' + (x.held === 1 ? '' : 's') + ' waiting</div>' : '';
       return '<div class="list-row"><span class="dot ok"></span><div class="grow"><div class="title ellipsis">' + name + '</div>'
-        + '<div class="meta mono ellipsis" title="' + escAttr(d.device_id || '') + '">' + esc(d.device_id || '—') + '</div></div></div>';
+        + '<div class="meta mono ellipsis" title="' + escAttr(d.device_id || '') + '">' + esc(d.device_id || '—') + '</div>' + held + '</div>' + badge + '</div>';
     }).join('');
+    renderQuiet(j.quiet_until_ms);
   }
+
+  function dndReason(r){
+    return ({ manual: 'turned on', quiet_time: 'quiet time', meeting: 'meeting', sleep_hours: 'sleep hours' })[r] || 'on';
+  }
+
+  function renderQuiet(until){
+    const on = typeof until === 'number' && until > Date.now();
+    $('qEnd').hidden = !on;
+    $('qStart').innerHTML = ui.icon('clock') + (on ? 'Restart quiet time' : 'Start quiet time');
+    $('qState').innerHTML = on
+      ? ui.status('warn', 'Quiet time until ' + new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + ' Every display is in do-not-disturb.'
+      : 'Every display goes do-not-disturb, e.g. for a baby\'s nap. Notifications wait; timers and alarms still ring without speaking.';
+  }
+
+  async function setQuiet(minutes){
+    try {
+      const r = await ui.req(postJSON('/notifications/quiet', { minutes }));
+      renderQuiet(r.quiet_until_ms);
+      ui.toast(true, minutes ? 'Quiet time started.' : 'Quiet time ended.');
+    } catch (e) { ui.toast(false, 'Could not change quiet time: ' + (e.message || e)); }
+    loadDisplays();
+  }
+  $('qStart').addEventListener('click', () => busy($('qStart'), () => setQuiet(parseInt($('qMinutes').value, 10) || 60)));
+  $('qEnd').addEventListener('click', () => busy($('qEnd'), () => setQuiet(0)));
 
   $('nSend').addEventListener('click', () => busy($('nSend'), async () => {
     const prio = (document.querySelector('input[name="nPrio"]:checked') || {}).value || 'info';
     const body = { title: $('nTitle').value.trim() || undefined, body: $('nBody').value.trim() || undefined, priority: prio };
     try {
       const r = await ui.req(postJSON('/notifications/test', body));
-      const n = r.delivered || 0;
-      if (n) ui.toast(true, 'Sent to ' + n + ' display(s).');
+      const n = r.delivered || 0, held = r.held || 0;
+      const waits = held ? ' Waiting on ' + held + ' display(s) in do-not-disturb.' : '';
+      if (n) ui.toast(true, 'Sent to ' + n + ' display(s).' + waits);
+      else if (held) ui.toast(true, 'Held for ' + held + ' display(s) in do-not-disturb: it shows when do-not-disturb ends.');
       else ui.toast(false, 'Sent to 0 displays: no display is connected, so it was dropped.');
     } catch (e) { ui.toast(false, 'Send failed: ' + (e.message || e)); }
     loadDisplays();

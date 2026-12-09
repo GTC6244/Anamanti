@@ -2,15 +2,18 @@
 //! `role=notify`): reads `anamanti-notify` push frames so the orchestrator can reach the
 //! display unprompted. The connection, registration and reconnect logic is the shared
 //! [`super::push_channel`] driver (see there for the transport details); this module
-//! only decodes each frame into a [`Notification`]. (Timers have their own channel,
-//! [`super::timers_channel`].)
+//! only decodes each frame into a [`NotifyPush`]: a [`Notification`] (a held-notification
+//! summary carries its `items`), or the household quiet time. The channel also carries
+//! this display's do-not-disturb up to the Core (issue #213): on its hello and as
+//! `anamanti-dnd-update` on every change ([`crate::engine::dnd`]). (Timers have their own
+//! channel, [`super::timers_channel`].)
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::discovery::EndpointCache;
-use super::protocol::{types, WyomingEvent};
+use super::protocol::{types, HeldItem, WyomingEvent};
 use super::push_channel::{self, Channel};
 
 /// A proactive notification decoded from an `anamanti-notify` frame.
@@ -24,6 +27,28 @@ pub struct Notification {
     pub title: String,
     /// Body text.
     pub body: String,
+    /// The held notifications, when this is a "While you were busy" summary (else
+    /// empty).
+    pub items: Vec<HeldItem>,
+}
+
+/// What the notify channel hands the UI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotifyPush {
+    /// A banner to show.
+    Note(Notification),
+    /// The household quiet time ends at this epoch ms, or `None` (none / ended).
+    QuietTime(Option<i64>),
+}
+
+impl NotifyPush {
+    /// Decode a notify-channel frame (`None` for anything else).
+    pub fn from_event(ev: &WyomingEvent) -> Option<Self> {
+        if let Some(until) = ev.quiet_time_until() {
+            return Some(Self::QuietTime(until));
+        }
+        Notification::from_event(ev).map(Self::Note)
+    }
 }
 
 impl Notification {
@@ -49,13 +74,13 @@ impl Notification {
             },
             title: field("title"),
             body: field("body"),
+            items: ev.notify_items(),
         })
     }
 }
 
 /// Run the persistent notify channel until `running` is cleared or the consumer goes
-/// away (see [`push_channel::run`]). Each decoded notification is handed to
-/// `on_notification`.
+/// away (see [`push_channel::run`]). Each decoded push is handed to `on_notification`.
 #[allow(clippy::too_many_arguments)]
 pub async fn run<F>(
     cache: &EndpointCache,
@@ -67,14 +92,16 @@ pub async fn run<F>(
     running: Arc<AtomicBool>,
     on_notification: F,
 ) where
-    F: FnMut(Notification) -> bool,
+    F: FnMut(NotifyPush) -> bool,
 {
     // `instance_id` is left empty — the orchestrator only needs the role + device id +
-    // friendly name, plus this display's room mode (optional; e.g. "bedroom").
+    // friendly name, plus this display's room mode (optional; e.g. "bedroom") and its
+    // current do-not-disturb (stamped fresh on every connect, then kept current).
     let channel = Channel {
         label: "notify",
         hello: WyomingEvent::hello(device_id, "", device_name).with_room_mode(&room_mode),
-        outbound: None,
+        stamp_hello: Some(crate::engine::dnd::stamp_hello),
+        outbound: Some(crate::engine::dnd::outbound()),
     };
     push_channel::run(
         cache,
@@ -82,7 +109,7 @@ pub async fn run<F>(
         orchestrator_key,
         channel,
         running,
-        Notification::from_event,
+        NotifyPush::from_event,
         on_notification,
     )
     .await;
@@ -104,6 +131,7 @@ mod tests {
                 priority: "alert".into(),
                 title: "Doorbell".into(),
                 body: "Someone is at the door".into(),
+                items: Vec::new(),
             }
         );
     }
@@ -120,5 +148,38 @@ mod tests {
     #[test]
     fn ignores_non_notify_frames() {
         assert_eq!(Notification::from_event(&WyomingEvent::interrupt()), None);
+        assert_eq!(NotifyPush::from_event(&WyomingEvent::interrupt()), None);
+    }
+
+    #[test]
+    fn decodes_a_summary_and_the_quiet_time() {
+        let items = vec![HeldItem {
+            id: "1".into(),
+            priority: "info".into(),
+            title: "Parcel".into(),
+            body: String::new(),
+            at_ms: 4,
+        }];
+        let ev = WyomingEvent::notify_summary(
+            "s",
+            "While you were busy: 1 notification",
+            "Parcel",
+            &items,
+        );
+        match NotifyPush::from_event(&ev) {
+            Some(NotifyPush::Note(n)) => {
+                assert_eq!(n.items, items);
+                assert_eq!(n.title, "While you were busy: 1 notification");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            NotifyPush::from_event(&WyomingEvent::quiet_time(Some(9))),
+            Some(NotifyPush::QuietTime(Some(9)))
+        );
+        assert_eq!(
+            NotifyPush::from_event(&WyomingEvent::quiet_time(None)),
+            Some(NotifyPush::QuietTime(None))
+        );
     }
 }

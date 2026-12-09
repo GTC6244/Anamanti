@@ -446,8 +446,9 @@ Long-press / mic button / tap-during-reply start a turn like the wake word
       app's chip should say "Mic off")? Does `getevent -lt /dev/input/event0` show
       `KEY_POWER`, and does the screen then turn off? If so, a ROM key-layout overlay for
       the `gating` device is the fix (the app can't intercept POWER).
-- [ ] #213 fills `AssistantController.setInMeeting` (manual toggle + "a calendar event is
-      happening now"), which makes *Off during meetings* do something.
+- [x] #213 fills the meeting signal (`AssistantState.inMeeting`: the manual toggle, or a
+      calendar event happening now where calendar events count — the Office default),
+      which makes *Off during meetings* do something.
 - [ ] Try the long-press on hardware: 500 ms hold, over photos, clock face, recipe, sleep.
 - [ ] "In the dark: turn screen and mic off": check one real night in a dark bedroom.
       The camera's dark verdict should close the mic (wake trace `mic_paused 1`,
@@ -480,8 +481,9 @@ clock, motion ignored, 10 s touch peek, held banners, muted ring, reply gain 0.3
       `nextAlarm`) and fades up through the sleep-hours sunrise (`alarmSunrise`, with the
       ramp's length passed to `ScreenBrightnessController.apply`); the Core finds the
       bedroom display from the rooms the notify hello announces (remembered with the
-      timers, so it works while that display is offline). DND (#213) still to read
-      `AssistantController.inSleepHours`.
+      timers, so it works while that display is offline).
+- [x] DND (#213) reads sleep hours (`AssistantState.sleepActive`) as one of its inputs; the
+      display-side "hold banners during sleep hours" is replaced by the Core-side hold.
 
 ## 6b-alarms. Alarm clock (issue #212, built 2026-12-09)
 
@@ -513,12 +515,28 @@ Remaining (next phases, in rough order):
       confirm the banner appears on the Echo Show and reconnects after a Mac restart.
 - [ ] **Spoken notifications + barge-in**: an opt-in `speak` flag that voices a
       notification via the playback path when idle, integrated with the wake-word
-      state machine (queue while a turn is active; a wake word cancels it) + quiet hours.
-- [ ] **Reliable delivery**: send `anamanti-notify-ack` (constructor already exists in
-      both crates), SQLite store-and-forward across reconnects, TTL/dedup — so a
-      notification isn't lost if the device is briefly disconnected (today it's dropped).
-- [ ] **Per-device targeting**: `NotificationService::notify` currently broadcasts to
-      every connected channel; key by `device_id` for multi-display homes.
+      state machine (queue while a turn is active; a wake word cancels it) + do not
+      disturb: call `DndService::speech_gate` (issue #213) before speaking on a display
+      and refuse with its message ("Office is in do-not-disturb"). Same for
+      display-to-display announcements (#214).
+- [x] **Do not disturb (issue #213, 2026-12-09)**: per-display DND reported on the notify
+      hello (`dnd`) + `anamanti-dnd-update`; `NotificationService::notify` routes display by
+      display and holds non-`alert` pushes for a display in DND in a queue saved to
+      `dnd_path` (`anamanti_dnd.json`, ≤ 50 per display), delivered as one "While you were
+      busy: N notifications" summary with the held `items` when DND ends; `alert` always
+      goes through. Household quiet time (admin page / voice, `anamanti-quiet-time`), the
+      `do_not_disturb` tool, and `DndService::speech_gate` for spoken pushes. Design:
+      architecture.md §4 *Do not disturb*.
+- [ ] **Verify DND on hardware**: from Music & Devices, send an `info` test to a display
+      in DND (nothing shows, the toast says it is held), end DND on the display (the
+      summary appears and expands), and send an `alert` (shows at once). Restart the Core
+      in between to check the saved queue.
+- [ ] **Reliable delivery** (beyond DND): send `anamanti-notify-ack` (constructor already
+      exists in both crates), store-and-forward across *reconnects* for displays that are
+      not in DND, TTL/dedup — a notification for a briefly disconnected display is still
+      dropped (the DND hold queue only covers displays that reported DND).
+- [ ] **Per-device targeting**: DND routing goes display by display, but a notification
+      still goes to every connected display; there is no "send to the office only" yet.
 - [ ] **Real producers**: wire the first non-test producer (calendar reminders from the
       existing `calendar.subscriptions` feed; later timers/alerts).
 - [ ] **Security**: the notify channel widens the same unauthenticated-LAN surface the

@@ -49,8 +49,13 @@ enum SleepBacklight {
 /// dim red clock; the peek level for the touch clock and for anything the user started
 /// (a voice turn, a mode) during sleep hours.
 SleepBacklight sleepBacklightFor(AssistantState state) {
-  // An alarm ringing, or about to with a sunrise (#212), fades up out of sleep.
-  if (!state.sleepActive || state.alarmRinging || state.alarmSunrise) {
+  // An alarm ringing, or about to with a sunrise (#212), fades up out of sleep, and an
+  // `alert` banner (a smoke or leak alarm, let through do-not-disturb — #213) lights
+  // the screen fully.
+  if (!state.sleepActive ||
+      state.alarmRinging ||
+      state.alarmSunrise ||
+      state.alertShowing) {
     return SleepBacklight.none;
   }
   return switch (state.sleepFace) {

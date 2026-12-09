@@ -48,6 +48,7 @@ pub async fn run<F>(
     let channel = Channel {
         label: "timers",
         hello: WyomingEvent::hello_timers(device_id, "", device_name),
+        stamp_hello: None,
         outbound: Some(Outbound::merge(reports)),
     };
     push_channel::run(

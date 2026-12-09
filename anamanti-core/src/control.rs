@@ -1572,6 +1572,7 @@ mod tests {
                 camera: None,
                 music_display: Default::default(),
                 timers: Default::default(),
+                dnd: Default::default(),
             },
             RuntimeSettings {
                 llm: Arc::new(crate::llm::mock::MockLlm::default()),

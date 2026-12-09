@@ -475,7 +475,7 @@ async fn a_plain_text_turn_streams_token_by_token() {
         1
     );
     let req = &model.requests.lock().unwrap()[0];
-    assert_eq!(req.tools.len(), 6);
+    assert_eq!(req.tools.len(), 7);
     assert!(!req.forbid_tools);
     assert!(req
         .preamble
@@ -560,7 +560,7 @@ async fn hitting_the_round_cap_makes_one_final_round_with_tools_forbidden() {
     assert!(requests[..MAX_TOOL_ROUNDS].iter().all(|r| !r.forbid_tools));
     let last = requests.last().unwrap();
     assert!(last.forbid_tools);
-    assert_eq!(last.tools.len(), 6, "tools stay defined for the history");
+    assert_eq!(last.tools.len(), 7, "tools stay defined for the history");
 }
 
 #[tokio::test]

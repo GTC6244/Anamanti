@@ -516,6 +516,11 @@ async fn run_turn_task(
                     WakeWordEvent::font_adjust(direction)
                 }
             },
+            // A voice do-not-disturb / meeting command: the UI owns those inputs.
+            TurnUpdate::Dnd(cmd) => {
+                log::info!("turn: do not disturb {cmd:?}");
+                WakeWordEvent::do_not_disturb(dnd_command_json(cmd))
+            }
             // Record the request to reopen the mic after this reply. Acted on only after
             // this turn's reply audio drains (drain watcher below), so the follow-up mic
             // never records the tail of the TTS. Nothing to add here.
@@ -615,6 +620,16 @@ async fn run_turn_task(
     }
 }
 
+/// The JSON the UI gets for a voice do-not-disturb command (the
+/// [`WakeWordEventKind::DoNotDisturb`](crate::api::engine::WakeWordEventKind) carrier):
+/// `{"set": "dnd" | "meeting", "on": bool, "until_ms"?: epoch ms}` — the `anamanti-dnd`
+/// frame's own data.
+fn dnd_command_json(cmd: wyoming::protocol::DndCommand) -> String {
+    wyoming::protocol::WyomingEvent::dnd_command(cmd)
+        .data
+        .to_string()
+}
+
 /// Stamp everything a starting turn's `audio-start` carries: how it was started
 /// (`wake`), the follow-up chain depth + listen window, the display context, the font
 /// context and this display's id. One function for every turn — wake word, touch and
@@ -654,6 +669,26 @@ mod tests {
     use super::*;
     use crate::wyoming::protocol::{read_event, types, WyomingEvent};
     use tokio::io::BufReader;
+
+    #[test]
+    fn a_voice_dnd_command_reaches_the_ui_as_its_frame_data() {
+        use crate::wyoming::protocol::DndCommand;
+        let json = dnd_command_json(DndCommand::Dnd {
+            on: true,
+            until_ms: Some(42),
+        });
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "set": "dnd", "on": true, "until_ms": 42 })
+        );
+        let json = dnd_command_json(DndCommand::Meeting {
+            on: false,
+            until_ms: None,
+        });
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v, serde_json::json!({ "set": "meeting", "on": false }));
+    }
 
     /// The `audio-start` a turn started by `wake` sends, with the display's live state
     /// (device id, display context, font context) set the same way for both.

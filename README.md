@@ -114,6 +114,11 @@ Every screenshot here comes from a running house with three displays.
   slowly when the night ends. With "In the dark: turn screen and mic off" (on by
   default in the bedroom) the microphone switches off too once the room is dark;
   a touch turns it back on, and press-and-hold still talks.
+- 🌙 **Do not disturb** — per display: tap the moon (or say "do not disturb for two
+  hours", "I'm in a meeting"), and it turns on by itself during sleep hours, during a
+  calendar meeting (an office display, by default) and during a household quiet time
+  set on the Core for a nap. Notifications wait and arrive as one "While you were busy"
+  summary; urgent alerts still show; timers ring without speaking.
 - ✋ **Touch to talk** — press and hold the screen (or tap the mic button) to talk
   without the wake word, and tap during a reply to interrupt it. Each display can turn
   its wake word off: always, during meetings, or during its sleep hours.

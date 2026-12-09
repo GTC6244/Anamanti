@@ -25,6 +25,17 @@ use tokio::net::{TcpListener, TcpStream};
 /// Start the server on a loopback port and return its address + the shared memory
 /// store (so the test can assert on persisted state) + settings.
 async fn start_server() -> (std::net::SocketAddr, Arc<MemoryStore>, Arc<SharedSettings>) {
+    let (addr, memory, settings, _services) = start_server_with_services().await;
+    (addr, memory, settings)
+}
+
+/// [`start_server`], also returning the shared services (for the notification tests).
+async fn start_server_with_services() -> (
+    std::net::SocketAddr,
+    Arc<MemoryStore>,
+    Arc<SharedSettings>,
+    Arc<anamanti_core::app::AppServices>,
+) {
     let memory = Arc::new(MemoryStore::open_in_memory().unwrap());
     let factory = LlmFactory {
         ollama_url: "http://127.0.0.1:11434".into(),
@@ -57,6 +68,7 @@ async fn start_server() -> (std::net::SocketAddr, Arc<MemoryStore>, Arc<SharedSe
         camera: None,
         music_display: Default::default(),
         timers: Default::default(),
+        dnd: Default::default(),
     };
     let (llm, backend, model) = factory
         .build(
@@ -132,8 +144,8 @@ async fn start_server() -> (std::net::SocketAddr, Arc<MemoryStore>, Arc<SharedSe
     let services = Arc::new(anamanti_core::app::AppServices::new(
         pipeline, connector, catalog,
     ));
-    tokio::spawn(anamanti_core::server::serve(listener, services));
-    (addr, memory, settings)
+    tokio::spawn(anamanti_core::server::serve(listener, services.clone()));
+    (addr, memory, settings, services)
 }
 
 /// One control request/response round trip over a fresh connection.
@@ -381,10 +393,180 @@ async fn notify_channel_carries_no_timers() {
     write_event(&mut w, &WyomingEvent::timer_dismiss(&[t.id]))
         .await
         .unwrap();
+    // The household quiet time (issue #213) is the only frame a notify channel opens with.
+    let first = next_frame(&mut reader).await;
+    assert_eq!(first.quiet_time_until(), Some(None));
     let got = tokio::time::timeout(Duration::from_millis(300), read_event(&mut reader)).await;
     assert!(
         got.is_err(),
         "nothing is pushed on the notify channel: {got:?}"
     );
     assert_eq!(timers.list().len(), 1, "the dismissal was ignored");
+}
+
+// ---------------------------------------------------------------------------
+// Do not disturb (issue #213)
+// ---------------------------------------------------------------------------
+
+async fn nothing_within<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, ms: u64) {
+    let got = tokio::time::timeout(Duration::from_millis(ms), read_event(reader)).await;
+    assert!(got.is_err(), "expected nothing, got {got:?}");
+}
+
+fn note(id: &str, priority: &str) -> anamanti_core::notify::Notification {
+    anamanti_core::notify::Notification {
+        id: id.into(),
+        priority: priority.into(),
+        title: format!("Note {id}"),
+        body: String::new(),
+    }
+}
+
+/// The acceptance test: a display in DND shows nothing until DND ends, then one
+/// summary; an `alert` shows at once.
+#[tokio::test]
+async fn dnd_holds_notifications_until_it_ends_but_alerts_get_through() {
+    use anamanti_core::wyoming::protocol::{dnd::reason, DndState};
+    let (addr, _mem, _settings, services) = start_server_with_services().await;
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    let hello = WyomingEvent::hello("dev-o", "", "Office")
+        .with_room_mode("office")
+        .with_dnd(&DndState::on(reason::MANUAL, None));
+    write_event(&mut w, &hello).await.unwrap();
+    assert_eq!(next_frame(&mut reader).await.event_type, types::QUIET_TIME);
+    // Wait for the registration to land before pushing.
+    for _ in 0..50 {
+        if services.notify.connected() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let out = services.notify.notify(&note("1", "info"));
+    assert_eq!((out.delivered, out.held), (0, 1));
+    nothing_within(&mut reader, 300).await;
+
+    let out = services.notify.notify(&note("2", "alert"));
+    assert_eq!(out.delivered, 1);
+    let alert = next_frame(&mut reader).await;
+    assert_eq!(alert.data["priority"], "alert");
+
+    // DND ends on the display: one summary arrives.
+    write_event(&mut w, &WyomingEvent::dnd_update(&DndState::off()))
+        .await
+        .unwrap();
+    let summary = next_frame(&mut reader).await;
+    assert_eq!(summary.event_type, types::ANAMANTI_NOTIFY);
+    assert_eq!(summary.data["title"], "While you were busy: 1 notification");
+    let items = summary.notify_items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "Note 1");
+    // And the next push shows straight away.
+    services.notify.notify(&note("3", "info"));
+    assert_eq!(next_frame(&mut reader).await.data["title"], "Note 3");
+}
+
+/// The household quiet time reaches every connected display when it changes.
+#[tokio::test]
+async fn quiet_time_is_pushed_to_every_notify_channel() {
+    let (addr, _mem, settings) = start_server().await;
+    let mut readers = Vec::new();
+    for id in ["dev-a", "dev-b"] {
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (r, mut w) = stream.into_split();
+        write_event(&mut w, &WyomingEvent::hello(id, "", id))
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(r);
+        assert_eq!(next_frame(&mut reader).await.quiet_time_until(), Some(None));
+        readers.push((reader, w));
+    }
+    let until = settings
+        .dnd()
+        .set_quiet_time(Some(45), anamanti_core::timer::now_ms() as i64);
+    for (reader, _w) in readers.iter_mut() {
+        assert_eq!(next_frame(reader).await.quiet_time_until(), Some(until));
+    }
+}
+
+/// The household quiet time holds banners for a display that reports do-not-disturb
+/// from the moment it starts (before the display has answered), and ending it on the
+/// Core releases the summary even though the display had already said it was free.
+#[tokio::test]
+async fn quiet_time_holds_at_once_and_its_end_on_the_core_releases_the_summary() {
+    use anamanti_core::wyoming::protocol::DndState;
+    let (addr, _mem, settings, services) = start_server_with_services().await;
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    let hello = WyomingEvent::hello("dev-q", "", "Nursery").with_dnd(&DndState::off());
+    write_event(&mut w, &hello).await.unwrap();
+    assert_eq!(next_frame(&mut reader).await.quiet_time_until(), Some(None));
+    for _ in 0..50 {
+        if services.notify.connected() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let now = anamanti_core::timer::now_ms() as i64;
+    let until = settings.dnd().set_quiet_time(Some(30), now);
+    // Held at once — the display's own update hasn't come back yet.
+    assert_eq!(services.notify.notify(&note("q1", "info")).held, 1);
+    assert_eq!(
+        next_frame(&mut reader).await.quiet_time_until(),
+        Some(until)
+    );
+    // Ended on the Core: the quiet-time push, then the summary.
+    settings.dnd().set_quiet_time(None, now);
+    assert_eq!(next_frame(&mut reader).await.quiet_time_until(), Some(None));
+    let summary = next_frame(&mut reader).await;
+    assert_eq!(summary.notify_items()[0].id, "q1");
+    drop(w);
+}
+
+/// Held notifications are saved: after a Core restart the display still gets its
+/// summary when it reconnects out of DND.
+#[tokio::test]
+async fn held_notifications_survive_a_core_restart() {
+    use anamanti_core::wyoming::protocol::{dnd::reason, DndState};
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "anamanti-dnd-it-{}-{nanos}.json",
+        std::process::id()
+    ));
+    {
+        let (addr, _mem, settings, services) = start_server_with_services().await;
+        settings.dnd().open(&path).unwrap();
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (r, mut w) = stream.into_split();
+        let mut reader = BufReader::new(r);
+        let hello = WyomingEvent::hello("dev-b", "", "Bedroom")
+            .with_dnd(&DndState::on(reason::SLEEP_HOURS, None));
+        write_event(&mut w, &hello).await.unwrap();
+        next_frame(&mut reader).await; // quiet time
+        for _ in 0..50 {
+            if services.notify.connected() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(services.notify.notify(&note("n1", "reminder")).held, 1);
+    }
+    // A fresh Core on the same file.
+    let (addr, _mem, settings) = start_server().await;
+    settings.dnd().open(&path).unwrap();
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    let hello = WyomingEvent::hello("dev-b", "", "Bedroom").with_dnd(&DndState::off());
+    write_event(&mut w, &hello).await.unwrap();
+    assert_eq!(next_frame(&mut reader).await.event_type, types::QUIET_TIME);
+    let summary = next_frame(&mut reader).await;
+    assert_eq!(summary.notify_items()[0].id, "n1");
+    let _ = std::fs::remove_file(&path);
 }

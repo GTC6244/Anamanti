@@ -204,6 +204,11 @@ pub struct Config {
     /// timers survive a Core restart, or `None` to keep it in memory only. Defaults to
     /// `anamanti_timers.json` (plans/TimersPlan.md).
     pub timers_path: Option<PathBuf>,
+    /// Where the do-not-disturb state is saved (`dnd_path` in the config file): the
+    /// notifications held for displays in do-not-disturb and the household quiet time,
+    /// so both survive a Core restart (issue #213). `None` keeps them in memory only.
+    /// Defaults to `anamanti_dnd.json`.
+    pub dnd_path: Option<PathBuf>,
     /// Debug-only per-turn audio capture directory (AEC corpus). `None` disables it.
     pub audio_dump_dir: Option<PathBuf>,
     /// Initial Anthropic auth mode (`apikey`/`subscription`). Runtime-swappable.
@@ -879,6 +884,7 @@ impl Default for Config {
             system1: System1Config::default(),
             settings_path: Some(PathBuf::from("anamanti_settings.json")),
             timers_path: Some(PathBuf::from("anamanti_timers.json")),
+            dnd_path: Some(PathBuf::from("anamanti_dnd.json")),
             audio_dump_dir: None,
             anthropic_auth: AnthropicAuth::ApiKey,
             engine: LlmEngine::Rig,
@@ -1043,6 +1049,8 @@ pub struct FileConfig {
     pub settings_path: Option<String>,
     /// Timer list path, or the disable sentinel `off`/`none`/(empty).
     pub timers_path: Option<String>,
+    /// Do-not-disturb state path, or the disable sentinel `off`/`none`/(empty).
+    pub dnd_path: Option<String>,
     pub audio_dump_dir: Option<PathBuf>,
     pub system_prompt: Option<String>,
     /// Discrete home-address fields (Address 1/2, City, State/Prov, Zip/Postal, Country).
@@ -1779,6 +1787,10 @@ impl Config {
             None => d.timers_path.clone(),
             Some(v) => disable_sentinel(&v).map(PathBuf::from),
         };
+        let dnd_path = match fc.dnd_path {
+            None => d.dnd_path.clone(),
+            Some(v) => disable_sentinel(&v).map(PathBuf::from),
+        };
 
         let service_name = nonempty(fc.service_name).unwrap_or_else(|| d.service_name.clone());
         // Stable selection key: explicit config value, else the git branch code of the
@@ -1944,6 +1956,7 @@ impl Config {
             system1,
             settings_path,
             timers_path,
+            dnd_path,
             audio_dump_dir: fc.audio_dump_dir,
             anthropic_auth: fc
                 .llm
@@ -2209,6 +2222,7 @@ impl Config {
             camera: crate::camera::from_config(&self.camera, self.camera_password().as_deref()),
             music_display: Default::default(),
             timers: Default::default(),
+            dnd: Default::default(),
             // Prebuilt from the config: the calendar source (web .ics) and the
             // directions provider (Mapbox). The Mapbox token is seeded from the env
             // secret here but is runtime-settable (Tools tab) — `shared_settings`
@@ -3066,6 +3080,18 @@ mod tests {
         for off in ["off", "none", ""] {
             let c = Config::from_file(parse(&format!(r#"{{ "timers_path": "{off}" }}"#))).unwrap();
             assert!(c.timers_path.is_none(), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn dnd_path_defaults_is_overridable_and_can_be_switched_off() {
+        let d = Config::from_file(parse("{}")).unwrap();
+        assert_eq!(d.dnd_path, Some(PathBuf::from("anamanti_dnd.json")));
+        let c = Config::from_file(parse(r#"{ "dnd_path": "/tmp/d.json" }"#)).unwrap();
+        assert_eq!(c.dnd_path, Some(PathBuf::from("/tmp/d.json")));
+        for off in ["off", "none", ""] {
+            let c = Config::from_file(parse(&format!(r#"{{ "dnd_path": "{off}" }}"#))).unwrap();
+            assert!(c.dnd_path.is_none(), "{off:?}");
         }
     }
 

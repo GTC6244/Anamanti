@@ -3,10 +3,16 @@
 // The Core reads its web calendars and pushes the next timed event (or "nothing") over
 // the ambient `role=weather` channel as an `anamanti-agenda` frame; the Rust channel
 // hands it to Dart as `{"title","start_ms"}` JSON (empty = nothing coming up).
+//
+// Issue #213: the same push also carries the next event's `end_ms` and the timed event
+// happening now (`"now": {"title","end_ms"}`) — the calendar meeting signal
+// ([AgendaMeetings]).
 
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+
+import 'package:anamanti_display/src/engine/dnd.dart';
 
 /// How soon an event has to start to show on the clock face.
 const Duration kAgendaSoon = Duration(hours: 3);
@@ -47,4 +53,43 @@ class AgendaEvent {
 
   @override
   int get hashCode => Object.hash(title, start);
+}
+
+/// The meeting side of an agenda push (issue #213): the timed event happening now, and
+/// when the next event ends (so it becomes the meeting when it starts).
+@immutable
+class AgendaMeetings {
+  const AgendaMeetings({this.now, this.nextEnd});
+
+  final CalendarMeeting? now;
+  final DateTime? nextEnd;
+
+  /// Parse the channel's JSON; empty for "nothing" or bad input.
+  static AgendaMeetings tryParse(String json) {
+    if (json.trim().isEmpty) return const AgendaMeetings();
+    try {
+      final v = jsonDecode(json);
+      if (v is! Map) return const AgendaMeetings();
+      CalendarMeeting? now;
+      final n = v['now'];
+      if (n is Map && n['end_ms'] is num) {
+        final title = n['title'];
+        now = CalendarMeeting(
+          title: title is String ? title.trim() : '',
+          end: DateTime.fromMillisecondsSinceEpoch(
+            (n['end_ms'] as num).toInt(),
+          ),
+        );
+      }
+      final end = v['end_ms'];
+      return AgendaMeetings(
+        now: now,
+        nextEnd: end is num
+            ? DateTime.fromMillisecondsSinceEpoch(end.toInt())
+            : null,
+      );
+    } catch (_) {
+      return const AgendaMeetings();
+    }
+  }
 }

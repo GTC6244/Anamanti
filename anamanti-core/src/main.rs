@@ -130,6 +130,16 @@ async fn run() -> Result<()> {
         );
     }
 
+    // Do not disturb (issue #213): reload the notifications held for displays in
+    // do-not-disturb and the household quiet time, so neither is lost on a restart.
+    if let Some(path) = &config.dnd_path {
+        settings
+            .dnd()
+            .open(path)
+            .with_context(|| format!("opening do-not-disturb file {}", path.display()))?;
+        log::info!("do-not-disturb state at {}", path.display());
+    }
+
     // Household languages (plans/BilingualPlan.md): log the live setup and anything it
     // still needs (a missing per-language voice, STT engine setup).
     {
@@ -441,7 +451,11 @@ async fn run() -> Result<()> {
     // Proactive-notification registry (Approach A): shared by the device-facing
     // server (which registers each device's persistent notify channel) and the
     // config page (whose "Notify" tab can push a test notification).
-    let notify = Arc::new(NotificationService::new());
+    // Routing honours each display's do-not-disturb through the one DndService the voice
+    // tools also reach (via the settings).
+    let notify = Arc::new(NotificationService::with_dnd(
+        pipeline.settings().dnd().clone(),
+    ));
 
     // Custom wake words: training runs on a background worker; an interrupted job
     // resumes here. A studio that can't open its folder just leaves the feature off.

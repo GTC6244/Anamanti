@@ -50,6 +50,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Channel {
     pub label: &'static str,
     pub hello: WyomingEvent,
+    /// Stamps state that must be current on every (re)connect onto the hello just before
+    /// it is sent (the notify channel's do-not-disturb, issue #213).
+    pub stamp_hello: Option<fn(WyomingEvent) -> WyomingEvent>,
     pub outbound: Option<Outbound>,
 }
 
@@ -172,7 +175,11 @@ where
     let (read_half, write_half) = stream.into_split();
     let mut writer = write_half;
 
-    protocol::write_event(&mut writer, &channel.hello)
+    let hello = match channel.stamp_hello {
+        Some(stamp) => stamp(channel.hello.clone()),
+        None => channel.hello.clone(),
+    };
+    protocol::write_event(&mut writer, &hello)
         .await
         .with_context(|| format!("sending anamanti-hello ({label})"))?;
     log::info!("{label} channel connected to {endpoint}");
@@ -327,6 +334,7 @@ mod tests {
             Channel {
                 label: "test",
                 hello: WyomingEvent::hello("dev-1", "", "Kitchen"),
+                stamp_hello: None,
                 outbound: Some(Outbound {
                     changes: rx,
                     frames: Box::new(move || vec![report_frame(frame_id.load(Ordering::SeqCst))]),
@@ -377,6 +385,7 @@ mod tests {
             Channel {
                 label: "test",
                 hello: WyomingEvent::hello_weather("dev-1", "", "Kitchen"),
+                stamp_hello: None,
                 outbound: None,
             },
         );
