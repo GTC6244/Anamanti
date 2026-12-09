@@ -14,8 +14,8 @@ use super::debug::{
 };
 use super::drive::{drive_folders_json, drive_link_json, drive_save_json, drive_status_json};
 use super::general::{
-    about_json, config_save, models_json, notifications_status_json, notifications_test_json,
-    voices_json,
+    about_json, config_save, models_json, notifications_quiet_json, notifications_status_json,
+    notifications_test_json, voices_json,
 };
 use super::home_assistant::{ha_save_json, ha_status_json, ha_test_json, ha_token_json};
 use super::household::{
@@ -521,6 +521,11 @@ pub(super) static ROUTES: &[Route] = &[
     post(
         "/notifications/test",
         Sync(|s, r| Reply::json(notifications_test_json(&s.notify, r.body))),
+    ),
+    // The household quiet time (issue #213): every display goes do-not-disturb.
+    post(
+        "/notifications/quiet",
+        Sync(|s, r| Reply::json(notifications_quiet_json(&s.notify, r.body))),
     ),
     // Debug views (read-only) + the one debug mutation.
     get(

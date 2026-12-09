@@ -249,7 +249,10 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     peer_str(peer.as_ref()),
                     channel.label(),
                 );
-                let (conn_id, mut rx) = channel.register(&device_id, &device_name, &room_mode);
+                // Optional (newer displays): the display's do-not-disturb state (issue
+                // #213), so nothing is routed to it before the Core knows.
+                let dnd = ev.hello_dnd();
+                let (conn_id, mut rx) = channel.register(&device_id, &device_name, &room_mode, dnd);
                 // The room a display announces on its notify channel is remembered with
                 // the household timers, so a wake-up alarm set elsewhere can default to the
                 // bedroom display even while it is offline (issue #212).
@@ -259,6 +262,14 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                         .timers()
                         .display_room_seen(&device_id, &room_mode);
                 }
+                // The notify channel carries the display's do-not-disturb updates up and
+                // the household quiet time down (re-sent whenever it changes).
+                let is_notify = matches!(channel, PushChannel::Notify(_));
+                let mut quiet_changes = is_notify.then(|| {
+                    let mut rx = services.notify.dnd().subscribe_quiet();
+                    rx.borrow_and_update();
+                    rx
+                });
                 let (reader, writer) = device.split_mut();
                 // The timers channel carries the household timer list down to the
                 // display (sent now, then on every change) and the display's "Cancel
@@ -297,6 +308,11 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     tokio::select! {
                         incoming = inbound.next() => {
                             let Some(ev) = incoming else { break };
+                            if is_notify {
+                                if let Some(state) = ev.dnd_update_state() {
+                                    services.notify.update_dnd(&device_id, state);
+                                }
+                            }
                             if is_timers {
                                 if let Some(ids) = ev.timer_dismiss_ids() {
                                     let n = timers.dismiss(&ids);
@@ -324,6 +340,17 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                                 continue;
                             }
                             if write_timer_lists(&mut *writer, &timers, &device_id).await.is_err() {
+                                break;
+                            }
+                        }
+                        changed = timers_changed(&mut quiet_changes) => {
+                            if !changed {
+                                quiet_changes = None;
+                                continue;
+                            }
+                            let now = crate::clock::now_millis() as i64;
+                            let frame = services.notify.dnd().quiet_frame(now);
+                            if protocol::write_event(&mut *writer, &frame).await.is_err() {
                                 break;
                             }
                         }
@@ -367,8 +394,9 @@ where
     protocol::write_event(writer, &timers.alarms_frame_for(device_id, now as i64)).await
 }
 
-/// Wait for the timer list to change (`true`), or `false` once its service is gone.
-/// Never resolves for a channel that doesn't carry timers. Cancellation-safe.
+/// Wait for a watched list (the timers, the household quiet time) to change (`true`),
+/// or `false` once its service is gone. Never resolves for a channel that doesn't carry
+/// it. Cancellation-safe.
 async fn timers_changed(changes: &mut Option<tokio::sync::watch::Receiver<()>>) -> bool {
     match changes {
         Some(rx) => rx.changed().await.is_ok(),
@@ -414,19 +442,20 @@ impl<'a> PushChannel<'a> {
     }
 
     /// Register the channel. Notify channels record the device identity for the config
-    /// page's connected-devices list; music channels record it so each display's push
-    /// carries its own music widget style.
+    /// page's connected-devices list and its do-not-disturb state for routing; music
+    /// channels record it so each display's push carries its own music widget style.
     fn register(
         &self,
         device_id: &str,
         name: &str,
         room_mode: &str,
+        dnd: Option<protocol::DndState>,
     ) -> (
         u64,
         tokio::sync::mpsc::UnboundedReceiver<protocol::WyomingEvent>,
     ) {
         match self {
-            PushChannel::Notify(svc) => svc.register_in_room(device_id, name, room_mode),
+            PushChannel::Notify(svc) => svc.register_display(device_id, name, room_mode, dnd),
             PushChannel::Weather(svc) => svc.register(),
             PushChannel::Music(svc) => svc.register(device_id, name),
             PushChannel::WakeWord(Some(studio)) => studio.register(),

@@ -317,10 +317,24 @@ pub mod types {
     /// `result`). Reserved for a later delivery-tracking phase.
     pub const ANAMANTI_NOTIFY_ACK: &str = "anamanti-notify-ack";
     /// orchestrator → device: the household's **next calendar event** for the clock
-    /// face's status row (data: `next` = `{ "title", "start_ms" }` (epoch ms), or `null`
-    /// when nothing is coming up soon). Rides the persistent `role=weather` ambient
-    /// channel beside the current-conditions push (plans/DisplayUI.md, clock face).
+    /// face's status row (data: `next` = `{ "title", "start_ms", "end_ms"? }` (epoch ms),
+    /// or `null` when nothing is coming up soon), and the timed event **happening now**
+    /// (`now` = `{ "title", "end_ms" }` or `null`; issue #213's calendar meeting signal).
+    /// Rides the persistent `role=weather` ambient channel beside the current-conditions
+    /// push (plans/DisplayUI.md, clock face).
     pub const ANAMANTI_AGENDA: &str = "anamanti-agenda";
+
+    // ---- Do Not Disturb (issue #213; see `crate::dnd`) ----
+
+    /// device → orchestrator, on the notify channel: this display's do-not-disturb state
+    /// changed (data: `dnd` = a [`DndState`](crate::DndState)).
+    pub const DND_UPDATE: &str = "anamanti-dnd-update";
+    /// orchestrator → device: a voice do-not-disturb command for the speaking display
+    /// (data: `set` = `"dnd"` | `"meeting"`, `on` bool, optional `until_ms`).
+    pub const DND: &str = "anamanti-dnd";
+    /// orchestrator → device, on the notify channel: the household quiet time (data:
+    /// `until_ms` epoch ms, or `null` when there is none). Applies to every display.
+    pub const QUIET_TIME: &str = "anamanti-quiet-time";
 
     /// orchestrator → device: show / dismiss / drive the recipe-mode screen (data:
     /// `action` = `"show"`/`"dismiss"`/`"navigate"`/`"scroll"`/`"step"`; for `show`, `recipe` is
@@ -570,6 +584,8 @@ pub struct SharedTimer {
 
 pub mod alarm;
 pub use alarm::{AlarmAction, AlarmActionReport, AlarmStatus, SharedAlarm};
+pub mod dnd;
+pub use dnd::{DndCommand, DndState, HeldItem};
 
 // ---------------------------------------------------------------------------
 // The event
@@ -1051,11 +1067,52 @@ impl WyomingEvent {
     /// An `anamanti-agenda` push (orchestrator → device): the next calendar event
     /// (`title`, start as epoch milliseconds), or `None` for "nothing coming up".
     pub fn agenda(next: Option<(&str, i64)>) -> Self {
+        Self::agenda_with(next.map(|(title, start)| (title, start, None)), None)
+    }
+
+    /// An `anamanti-agenda` push with the next event's end (`(title, start_ms,
+    /// end_ms)`) and the timed event happening now (`(title, end_ms)`), both optional.
+    /// The display uses them as its calendar meeting signal (issue #213); an older
+    /// display reads only `next.title` / `next.start_ms`.
+    pub fn agenda_with(next: Option<(&str, i64, Option<i64>)>, now: Option<(&str, i64)>) -> Self {
         let next = match next {
-            Some((title, start_ms)) => json!({ "title": title, "start_ms": start_ms }),
+            Some((title, start_ms, end_ms)) => {
+                let mut v = json!({ "title": title, "start_ms": start_ms });
+                if let Some(end) = end_ms {
+                    v["end_ms"] = json!(end);
+                }
+                v
+            }
             None => Value::Null,
         };
-        Self::with_data(types::ANAMANTI_AGENDA, json!({ "next": next }))
+        let now = match now {
+            Some((title, end_ms)) => json!({ "title": title, "end_ms": end_ms }),
+            None => Value::Null,
+        };
+        Self::with_data(types::ANAMANTI_AGENDA, json!({ "next": next, "now": now }))
+    }
+
+    /// The timed event happening now from an `anamanti-agenda` frame: `None` if this is
+    /// a different frame, `Some(None)` when nothing is on (or an older Core sent none),
+    /// `Some(Some((title, end_ms)))` otherwise.
+    pub fn agenda_now(&self) -> Option<Option<(String, i64)>> {
+        if self.event_type != types::ANAMANTI_AGENDA {
+            return None;
+        }
+        let now = self.data.get("now").and_then(|n| {
+            let title = n.get("title")?.as_str()?.trim();
+            let end = n.get("end_ms")?.as_i64()?;
+            Some((title.to_string(), end))
+        });
+        Some(now)
+    }
+
+    /// The next event's end (epoch ms) from an `anamanti-agenda` frame, when known.
+    pub fn agenda_next_end(&self) -> Option<i64> {
+        if self.event_type != types::ANAMANTI_AGENDA {
+            return None;
+        }
+        self.data.get("next")?.get("end_ms")?.as_i64()
     }
 
     /// Decode an `anamanti-agenda` frame: `None` if this is a different frame,

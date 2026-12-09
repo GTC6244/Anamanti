@@ -1701,6 +1701,7 @@ const ROUTE_INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
         JSON,
     ),
     ("POST", "/notifications/test", "{}", "200 OK", JSON),
+    ("POST", "/notifications/quiet", "{}", "200 OK", JSON),
     (
         "POST",
         "/extraction/save",
@@ -1810,6 +1811,7 @@ const ROUTE_INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
     ("POST", "/system1/save", "not json", "200 OK", JSON),
     ("POST", "/embeddings/switch", "not json", "200 OK", JSON),
     ("POST", "/notifications/test", "not json", "200 OK", JSON),
+    ("POST", "/notifications/quiet", "not json", "200 OK", JSON),
     ("POST", "/extraction/save", "not json", "200 OK", JSON),
     ("POST", "/helix/rename-entity", "not json", "200 OK", JSON),
     ("POST", "/music/proc", "not json", "200 OK", JSON),
@@ -2913,4 +2915,45 @@ async fn companion_timers_json_carries_the_alarms() {
     let v: Value = serde_json::from_str(body).unwrap();
     assert_eq!(v["alarms"][0]["display"], "Bedroom");
     assert_eq!(v["alarms"][0]["status"], "scheduled");
+}
+
+/// Issue #213: the test notification reports what do-not-disturb held, an `alert`
+/// always gets through, and the household quiet time is set and ended from the page.
+#[test]
+fn notifications_report_do_not_disturb_and_set_quiet_time() {
+    use super::general::{
+        notifications_quiet_json, notifications_status_json, notifications_test_json,
+    };
+    use crate::wyoming::protocol::DndState;
+    let svc = NotificationService::new();
+    let (_id, _rx) = svc.register_display(
+        "dev-o",
+        "Office",
+        "office",
+        Some(DndState::on("manual", None)),
+    );
+    let r: Value =
+        serde_json::from_str(&notifications_test_json(&svc, br#"{"priority":"info"}"#)).unwrap();
+    assert_eq!(
+        (r["delivered"].as_u64(), r["held"].as_u64()),
+        (Some(0), Some(1))
+    );
+    let r: Value =
+        serde_json::from_str(&notifications_test_json(&svc, br#"{"priority":"alert"}"#)).unwrap();
+    assert_eq!(
+        (r["delivered"].as_u64(), r["held"].as_u64()),
+        (Some(1), Some(0))
+    );
+
+    let r: Value =
+        serde_json::from_str(&notifications_quiet_json(&svc, br#"{"minutes":30}"#)).unwrap();
+    assert!(r["quiet_until_ms"].as_i64().is_some());
+    let st: Value = serde_json::from_str(&notifications_status_json(&svc)).unwrap();
+    assert!(st["quiet_until_ms"].as_i64().is_some());
+    assert_eq!(st["dnd"][0]["name"], "Office");
+    assert_eq!(st["dnd"][0]["dnd"]["active"], true);
+    assert_eq!(st["dnd"][0]["held"], 1);
+    let r: Value =
+        serde_json::from_str(&notifications_quiet_json(&svc, br#"{"minutes":0}"#)).unwrap();
+    assert!(r["quiet_until_ms"].is_null());
 }

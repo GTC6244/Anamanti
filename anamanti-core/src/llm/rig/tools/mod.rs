@@ -9,7 +9,7 @@
 //! [`Tools::build`] — nothing else.
 //!
 //! Which tools are present is decided once per backend build from [`ToolDeps`]: the
-//! always-on device tools (timers, personality, font), plus each integration whose
+//! always-on device tools (timers, personality, font, do not disturb), plus each integration whose
 //! provider is configured (web search, calendar, directions, Spotify, shopping list,
 //! phone, recipe, weather, places).
 //!
@@ -21,6 +21,7 @@
 mod alarms;
 mod device;
 mod display;
+mod dnd;
 mod home;
 mod search;
 mod services;
@@ -178,6 +179,7 @@ pub(crate) fn emit(actions: Option<&ActionSink>, action: DeviceAction, what: &st
         | DeviceAction::AdjustTimer { .. }
         | DeviceAction::SnoozeAlarm { .. }
         | DeviceAction::StopAlarm
+        | DeviceAction::DoNotDisturb(_)
         | DeviceAction::SetPersonality { .. } => "device",
         _ => "display",
     };
@@ -252,6 +254,7 @@ pub(crate) fn tool_kind(name: &str, args: &Value) -> ToolKind {
         | device::ADJUST_TIMER
         | device::SET_PERSONALITY
         | device::ADJUST_FONT
+        | dnd::DO_NOT_DISTURB
         | alarms::SET_ALARM
         | alarms::CANCEL_ALARM
         | alarms::SKIP_NEXT_ALARM
@@ -312,6 +315,8 @@ impl Tools {
     /// each integration is added only when its provider is configured.
     pub fn build(deps: ToolDeps) -> Self {
         let mut tools = device::tools(deps.timers.clone());
+        // Do not disturb (issue #213): always on, like the other device tools.
+        tools.push(std::sync::Arc::new(dnd::DoNotDisturb));
         // Alarm clock tools ride the same household list as the timers (issue #212).
         if let Some(timers) = deps.timers.clone() {
             tools.extend(alarms::tools(timers));
@@ -560,6 +565,7 @@ mod tests {
             "send_phone_message",
             "close_weather",
             "show_camera",
+            "do_not_disturb",
         ] {
             assert_eq!(tool_kind(task, &none), ToolKind::Task, "{task}");
         }
@@ -609,7 +615,8 @@ mod tests {
                 "adjust_timer",
                 "set_personality",
                 "adjust_font",
-                "end_conversation"
+                "end_conversation",
+                "do_not_disturb"
             ]
         );
         let guidance = tools.preamble("");

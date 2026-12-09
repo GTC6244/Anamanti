@@ -26,6 +26,7 @@ pub mod control;
 pub mod db;
 pub mod directions;
 pub mod discovery;
+pub mod dnd;
 pub mod drive_consent;
 pub mod home_assistant;
 pub mod household;

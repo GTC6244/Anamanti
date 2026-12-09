@@ -194,6 +194,23 @@ pub fn alarm_stopped(lang: Lang) -> &'static str {
     }
 }
 
+// ---------------------------------------------------------------- do not disturb
+
+/// "Office is in do-not-disturb." — the refusal a spoken push gets when the display it
+/// is for is in do-not-disturb (issue #213, [`crate::dnd::DndService::speech_gate`]).
+/// `display` is the display's own name (not translated); empty reads "That display".
+pub fn dnd_busy(lang: Lang, display: &str) -> String {
+    let name = display.trim();
+    match (lang, name.is_empty()) {
+        (Lang::En, false) => format!("{name} is in do-not-disturb."),
+        (Lang::En, true) => "That display is in do-not-disturb.".to_string(),
+        (Lang::PtBr, false) => format!("{name} está no modo não perturbe."),
+        (Lang::PtBr, true) => "Essa tela está no modo não perturbe.".to_string(),
+        (Lang::FrCa, false) => format!("{name} est en mode ne pas déranger."),
+        (Lang::FrCa, true) => "Cet écran est en mode ne pas déranger.".to_string(),
+    }
+}
+
 // ---------------------------------------------------------------- morning briefing
 
 /// A clock time as spoken inside a sentence: "6:45 AM" / "6 horas e 45" / "6 heures 45".

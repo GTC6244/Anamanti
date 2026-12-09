@@ -10,9 +10,9 @@ use tokio::time::Instant;
 
 use crate::audio_dump::TurnAudioDump;
 use crate::config::FollowUpConfig;
-use crate::llm::{DeviceAction, FontDirection, MusicNav, RecipeNav};
+use crate::llm::{DeviceAction, DndVoice, FontDirection, MusicNav, RecipeNav};
 use crate::settings::{RuntimeSettings, SharedSettings};
-use crate::wyoming::protocol::{self, types, AudioFormat, WyomingEvent};
+use crate::wyoming::protocol::{self, types, AudioFormat, DndCommand, WyomingEvent};
 use crate::wyoming::tts::TtsSession;
 use crate::wyoming::{DynRead, DynWrite};
 
@@ -138,7 +138,21 @@ pub(crate) fn device_action_event(action: &DeviceAction) -> Option<WyomingEvent>
         | DeviceAction::CancelTimer { .. }
         | DeviceAction::AdjustTimer { .. }
         | DeviceAction::SnoozeAlarm { .. }
-        | DeviceAction::StopAlarm => return None,
+        | DeviceAction::StopAlarm
+        | DeviceAction::DoNotDisturb(DndVoice::QuietTime { .. }) => return None,
+        DeviceAction::DoNotDisturb(DndVoice::Display { on, minutes }) => {
+            WyomingEvent::dnd_command(DndCommand::Dnd {
+                on: *on,
+                until_ms: until_from_now(*on, *minutes),
+            })
+        }
+        DeviceAction::DoNotDisturb(DndVoice::Meeting { on, minutes }) => {
+            let minutes = minutes.or(Some(crate::llm::DEFAULT_MEETING_MINUTES));
+            WyomingEvent::dnd_command(DndCommand::Meeting {
+                on: *on,
+                until_ms: until_from_now(*on, minutes),
+            })
+        }
         DeviceAction::ShowRecipe(recipe) => {
             WyomingEvent::recipe(serde_json::to_value(recipe).unwrap_or(serde_json::Value::Null))
         }
@@ -174,6 +188,13 @@ pub(crate) fn device_action_event(action: &DeviceAction) -> Option<WyomingEvent>
             FontDirection::Decrease => "decrease",
         }),
     })
+}
+
+/// When a voice do-not-disturb / meeting that is turned `on` for `minutes` ends (epoch
+/// ms); `None` for "until turned off" or when turning it off.
+fn until_from_now(on: bool, minutes: Option<u32>) -> Option<i64> {
+    let minutes = minutes.filter(|m| on && *m > 0)?;
+    Some(crate::clock::now_millis() as i64 + i64::from(minutes) * 60_000)
 }
 
 /// Apply one [`DeviceAction`]: a Core-side personality change goes to the live
@@ -236,6 +257,10 @@ where
                 now as i64,
             );
             log::info!("snoozed {} alarm(s) by voice", changed.len());
+            return Ok(());
+        }
+        DeviceAction::DoNotDisturb(DndVoice::QuietTime { minutes }) => {
+            settings.dnd().set_quiet_time(*minutes, now as i64);
             return Ok(());
         }
         DeviceAction::StopAlarm => {
@@ -759,6 +784,83 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(settings.timers().list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn do_not_disturb_relays_display_commands_and_sets_quiet_time_on_the_core() {
+        use crate::wyoming::protocol::DndCommand;
+        let settings = crate::settings::SharedSettings::fixed(
+            std::sync::Arc::new(crate::llm::mock::MockLlm::default()),
+            "mock",
+            None,
+        );
+        let before = crate::clock::now_millis() as i64;
+        // This display, for two hours: an `anamanti-dnd` frame ending ~2h from now.
+        let ev = device_action_event(&DeviceAction::DoNotDisturb(DndVoice::Display {
+            on: true,
+            minutes: Some(120),
+        }))
+        .unwrap();
+        match ev.dnd_command_of() {
+            Some(DndCommand::Dnd {
+                on: true,
+                until_ms: Some(until),
+            }) => assert!(until >= before + 120 * 60_000 && until < before + 121 * 60_000),
+            other => panic!("unexpected {other:?}"),
+        }
+        // Until turned off / turning off carry no end.
+        for on in [true, false] {
+            let ev = device_action_event(&DeviceAction::DoNotDisturb(DndVoice::Display {
+                on,
+                minutes: None,
+            }))
+            .unwrap();
+            assert_eq!(
+                ev.dnd_command_of(),
+                Some(DndCommand::Dnd { on, until_ms: None })
+            );
+        }
+        // A meeting with no length lasts the default hour.
+        let ev = device_action_event(&DeviceAction::DoNotDisturb(DndVoice::Meeting {
+            on: true,
+            minutes: None,
+        }))
+        .unwrap();
+        assert!(matches!(
+            ev.dnd_command_of(),
+            Some(DndCommand::Meeting { on: true, until_ms: Some(u) }) if u >= before + 60 * 60_000
+        ));
+        // Quiet time is Core-side: no frame, the household state changes.
+        let quiet = DeviceAction::DoNotDisturb(DndVoice::QuietTime { minutes: Some(30) });
+        assert!(device_action_event(&quiet).is_none());
+        let mut wire: Vec<u8> = Vec::new();
+        apply_device_action(&quiet, &mut wire, &settings, Some("dev"))
+            .await
+            .unwrap();
+        assert!(wire.is_empty());
+        assert!(settings.dnd().quiet_until(before).is_some());
+        apply_device_action(
+            &DeviceAction::DoNotDisturb(DndVoice::QuietTime { minutes: None }),
+            &mut wire,
+            &settings,
+            Some("dev"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(settings.dnd().quiet_until(before), None);
+        // A display command is written to the turn socket.
+        apply_device_action(
+            &DeviceAction::DoNotDisturb(DndVoice::Display {
+                on: true,
+                minutes: None,
+            }),
+            &mut wire,
+            &settings,
+            Some("dev"),
+        )
+        .await
+        .unwrap();
+        assert!(!wire.is_empty());
     }
 
     #[tokio::test]

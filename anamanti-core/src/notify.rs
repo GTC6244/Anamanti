@@ -18,9 +18,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::sync::Arc;
+
 use tokio::sync::mpsc;
 
-use crate::wyoming::protocol::WyomingEvent;
+use crate::dnd::DndService;
+use crate::wyoming::protocol::{DndState, WyomingEvent};
 
 /// A proactive notification to display on the device. Visual-only in this phase.
 #[derive(Debug, Clone)]
@@ -137,6 +140,26 @@ impl<M> ChannelRegistry<M> {
         delivered
     }
 
+    /// Send `event` to every channel whose metadata matches `pick`, pruning dead
+    /// channels along the way. Returns how many channels it was delivered to.
+    pub fn send_where(&self, pick: impl Fn(&M) -> bool, event: &WyomingEvent) -> usize {
+        let mut conns = self.conns.lock().unwrap();
+        let mut delivered = 0usize;
+        conns.retain(|_, (tx, meta)| {
+            if !pick(meta) {
+                return !tx.is_closed();
+            }
+            match tx.send(event.clone()) {
+                Ok(()) => {
+                    delivered += 1;
+                    true
+                }
+                Err(_) => false,
+            }
+        });
+        delivered
+    }
+
     /// Map every registered channel's metadata through `f` (unordered).
     pub fn list<T>(&self, f: impl Fn(&M) -> T) -> Vec<T> {
         self.conns
@@ -168,16 +191,45 @@ pub struct ConnectedDevice {
 /// live channels) and the config page (which enqueues test notifications). Each
 /// channel remembers the identity the device announced in its `anamanti-hello` frame,
 /// so the config page can list which displays are connected.
+///
+/// Routing honours each display's **do-not-disturb** ([`crate::dnd`], issue #213): a
+/// non-`alert` push for a display in DND is held (saved to disk) and delivered as one
+/// "While you were busy" summary when the display leaves DND.
 #[derive(Default)]
 pub struct NotificationService {
     channels: ChannelRegistry<ConnectedDevice>,
     /// Monotonic per-process notification sequence (for id minting).
     seq: AtomicU64,
+    /// Each display's do-not-disturb state, the hold queue and the household quiet time.
+    dnd: Arc<DndService>,
+}
+
+/// What [`NotificationService::notify`] did with a notification.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct NotifyOutcome {
+    /// Channels it was shown on now.
+    pub delivered: usize,
+    /// Displays it is waiting for (in do-not-disturb).
+    pub held: usize,
 }
 
 impl NotificationService {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A service routing through `dnd` (the Core's one [`DndService`], shared with the
+    /// voice tools through the settings).
+    pub fn with_dnd(dnd: Arc<DndService>) -> Self {
+        Self {
+            dnd,
+            ..Self::default()
+        }
+    }
+
+    /// The do-not-disturb record this service routes through.
+    pub fn dnd(&self) -> &Arc<DndService> {
+        &self.dnd
     }
 
     /// Register a newly-opened notify channel. Returns a connection handle (used to
@@ -207,6 +259,68 @@ impl NotificationService {
             },
             None,
         )
+    }
+
+    /// Register a display's notify channel from its `anamanti-hello`: its identity,
+    /// room mode and do-not-disturb state (`None` = an older display that doesn't report
+    /// one). The channel is sent the household quiet time first; then, if the display
+    /// isn't in DND, anything held for it as one summary.
+    pub fn register_display(
+        &self,
+        device_id: &str,
+        name: &str,
+        room_mode: &str,
+        dnd: Option<DndState>,
+    ) -> (u64, mpsc::UnboundedReceiver<WyomingEvent>) {
+        let now = crate::clock::now_millis() as i64;
+        let free = self
+            .dnd
+            .report(device_id, name, dnd.unwrap_or_default(), now);
+        let registered = self.channels.register(
+            ConnectedDevice {
+                device_id: device_id.to_string(),
+                name: name.to_string(),
+                room_mode: room_mode.trim().to_ascii_lowercase(),
+            },
+            Some(self.dnd.quiet_frame(now)),
+        );
+        if free {
+            self.deliver_held(device_id);
+        }
+        registered
+    }
+
+    /// A display reported a new do-not-disturb state (`anamanti-dnd-update`). When it
+    /// has left DND, anything held for it is delivered as one summary.
+    pub fn update_dnd(&self, device_id: &str, state: DndState) {
+        let now = crate::clock::now_millis() as i64;
+        if self.dnd.report(device_id, "", state, now) {
+            self.deliver_held(device_id);
+        }
+    }
+
+    /// Send display `device_id` everything held for it as one "While you were busy"
+    /// summary. If no channel of that display takes it, the items go back in the queue.
+    /// Returns whether a summary was delivered.
+    pub fn deliver_held(&self, device_id: &str) -> bool {
+        if device_id.is_empty() {
+            return false;
+        }
+        let Some(summary) = self.dnd.take_summary(device_id, &self.new_id()) else {
+            return false;
+        };
+        let sent = self
+            .channels
+            .send_where(|d| d.device_id == device_id, &summary.frame);
+        if sent == 0 {
+            self.dnd.restore(device_id, summary);
+            return false;
+        }
+        log::info!(
+            "delivered {} held notification(s) to {device_id:?}",
+            summary.items.len() + summary.dropped as usize
+        );
+        true
     }
 
     /// The connected displays whose room mode is `room_mode` (case-insensitive), in
@@ -247,13 +361,31 @@ impl NotificationService {
         out
     }
 
-    /// Push `note` to every connected device. Dead channels (receiver dropped) are
-    /// pruned. Returns how many channels the notification was delivered to.
-    ///
-    /// Phase A fans out to all connected devices; per-device targeting arrives with
-    /// the multi-display work.
-    pub fn notify(&self, note: &Notification) -> usize {
-        self.channels.broadcast(&note.to_event())
+    /// Push `note` to every connected display, display by display: one in
+    /// do-not-disturb holds it (unless it is an `alert`, which always gets through); one
+    /// that isn't is first sent anything still held for it, then the note. Dead channels
+    /// are pruned.
+    pub fn notify(&self, note: &Notification) -> NotifyOutcome {
+        let now = crate::clock::now_millis() as i64;
+        let event = note.to_event();
+        let mut ids: Vec<String> = self.channels.list(|d| d.device_id.clone());
+        ids.sort();
+        ids.dedup();
+        let mut out = NotifyOutcome::default();
+        for id in ids {
+            let busy = !id.is_empty() && self.dnd.is_busy(&id, now);
+            if busy && self.dnd.should_hold(&id, note, now) {
+                self.dnd.hold(&id, note, now);
+                out.held += 1;
+                continue;
+            }
+            // An alert reaches a busy display on its own; held ones wait for DND to end.
+            if !busy {
+                self.deliver_held(&id);
+            }
+            out.delivered += self.channels.send_where(|d| d.device_id == id, &event);
+        }
+        out
     }
 
     /// Mint a unique notification id: milliseconds since the epoch plus a
@@ -286,7 +418,7 @@ mod tests {
     fn delivers_to_registered_channels_and_prunes_dead_ones() {
         let svc = NotificationService::new();
         assert_eq!(svc.connected(), 0);
-        assert_eq!(svc.notify(&note()), 0); // nobody connected
+        assert_eq!(svc.notify(&note()).delivered, 0); // nobody connected
 
         let (id_a, mut rx_a) = svc.register("dev-a", "Kitchen");
         let (_id_b, rx_b) = svc.register("dev-b", "Bedroom");
@@ -312,7 +444,7 @@ mod tests {
         // Drop one receiver → it is pruned on the next push, and only the live one
         // receives the frame.
         drop(rx_b);
-        assert_eq!(svc.notify(&note()), 1);
+        assert_eq!(svc.notify(&note()).delivered, 1);
         assert_eq!(svc.connected(), 1);
 
         let got = rx_a.try_recv().expect("live channel received the push");
@@ -363,6 +495,148 @@ mod tests {
         let (_id, mut rx) = reg.register_with((), [note().to_event(), WyomingEvent::agenda(None)]);
         assert_eq!(rx.try_recv().unwrap().event_type, types::ANAMANTI_NOTIFY);
         assert_eq!(rx.try_recv().unwrap().event_type, types::ANAMANTI_AGENDA);
+    }
+
+    fn drain(rx: &mut mpsc::UnboundedReceiver<WyomingEvent>) -> Vec<WyomingEvent> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    fn titled(id: &str, priority: &str) -> Notification {
+        Notification {
+            id: id.into(),
+            priority: priority.into(),
+            title: format!("T{id}"),
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_new_channel_gets_the_quiet_time_first() {
+        let svc = NotificationService::new();
+        let (_id, mut rx) = svc.register_display("dev", "Office", "office", None);
+        let frames = drain(&mut rx);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].quiet_time_until(), Some(None));
+    }
+
+    #[test]
+    fn holds_for_a_display_in_dnd_and_delivers_a_summary_when_it_ends() {
+        use crate::wyoming::protocol::dnd::reason;
+        let svc = NotificationService::new();
+        let (_o, mut office) = svc.register_display(
+            "dev-o",
+            "Office",
+            "office",
+            Some(DndState::on(reason::MEETING, None)),
+        );
+        let (_k, mut kitchen) = svc.register_display("dev-k", "Kitchen", "kitchen", None);
+        drain(&mut office);
+        drain(&mut kitchen);
+
+        // An info push: the kitchen shows it, the office holds it.
+        let out = svc.notify(&titled("1", "info"));
+        assert_eq!(
+            out,
+            NotifyOutcome {
+                delivered: 1,
+                held: 1
+            }
+        );
+        assert!(drain(&mut office).is_empty(), "nothing shows while in DND");
+        assert_eq!(drain(&mut kitchen).len(), 1);
+
+        // An alert always gets through.
+        let out = svc.notify(&titled("2", "alert"));
+        assert_eq!(
+            out,
+            NotifyOutcome {
+                delivered: 2,
+                held: 0
+            }
+        );
+        let got = drain(&mut office);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].data["priority"], "alert");
+        drain(&mut kitchen);
+
+        svc.notify(&titled("3", "reminder"));
+        drain(&mut kitchen);
+        assert_eq!(svc.dnd().held_count("dev-o"), 2);
+
+        // Still busy: an update that stays in DND delivers nothing.
+        svc.update_dnd("dev-o", DndState::on(reason::MEETING, None));
+        assert!(drain(&mut office).is_empty());
+
+        // DND ends: one summary with both held items, oldest first.
+        svc.update_dnd("dev-o", DndState::off());
+        let got = drain(&mut office);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].data["title"], "While you were busy: 2 notifications");
+        let ids: Vec<_> = got[0].notify_items().into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["1", "3"]);
+        assert_eq!(svc.dnd().held_count("dev-o"), 0);
+        assert!(
+            drain(&mut kitchen).is_empty(),
+            "only the office gets its summary"
+        );
+
+        // Next push shows at once.
+        assert_eq!(svc.notify(&titled("4", "info")).delivered, 2);
+    }
+
+    #[test]
+    fn a_summary_nobody_receives_stays_queued_for_the_next_connection() {
+        use crate::wyoming::protocol::dnd::reason;
+        let svc = NotificationService::new();
+        let (id, rx) = svc.register_display(
+            "dev",
+            "Office",
+            "",
+            Some(DndState::on(reason::MANUAL, None)),
+        );
+        svc.notify(&titled("1", "info"));
+        drop(rx);
+        svc.deregister(id);
+        // DND ends while the display is away: the summary has nowhere to go.
+        svc.update_dnd("dev", DndState::off());
+        assert_eq!(svc.dnd().held_count("dev"), 1);
+        // It reconnects out of DND: quiet time first, then the summary.
+        let (_id, mut rx) = svc.register_display("dev", "Office", "", Some(DndState::off()));
+        let got = drain(&mut rx);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].event_type, types::QUIET_TIME);
+        assert_eq!(got[1].notify_items().len(), 1);
+    }
+
+    #[test]
+    fn a_dnd_that_ran_out_delivers_on_the_next_push() {
+        let svc = NotificationService::new();
+        let (_id, mut rx) = svc.register_display(
+            "dev",
+            "Office",
+            "",
+            // Ended a moment ago, and the display hasn't said so yet.
+            Some(DndState::on(
+                "manual",
+                Some(crate::clock::now_millis() as i64 + 60_000),
+            )),
+        );
+        drain(&mut rx);
+        svc.notify(&titled("1", "info"));
+        assert!(drain(&mut rx).is_empty());
+        svc.update_dnd("dev", DndState::on("manual", Some(1)));
+        // `update_dnd` saw it over and delivered at once.
+        let got = drain(&mut rx);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].notify_items().len(), 1);
+    }
+
+    #[test]
+    fn displays_without_an_id_are_never_held_for() {
+        let svc = NotificationService::new();
+        let (_id, mut rx) = svc.register_display("", "", "", None);
+        drain(&mut rx);
+        assert_eq!(svc.notify(&titled("1", "info")).delivered, 1);
     }
 
     #[test]

@@ -69,12 +69,17 @@ impl AppServices {
         connector: Arc<dyn ServiceConnector>,
         catalog: Arc<ModelCatalog>,
     ) -> Self {
+        // Notifications route through the same do-not-disturb record the voice tools
+        // reach through the settings.
+        let notify = Arc::new(NotificationService::with_dnd(
+            pipeline.settings().dnd().clone(),
+        ));
         Self {
             pipeline,
             connector,
             catalog,
             voices_dir: None,
-            notify: Arc::new(NotificationService::new()),
+            notify,
             weather: Arc::new(WeatherService::new()),
             now_playing: Arc::new(NowPlayingService::new()),
             graphrag: None,
