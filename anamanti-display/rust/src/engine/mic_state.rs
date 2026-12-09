@@ -82,9 +82,14 @@ pub struct MicChange {
 }
 
 /// The engine loop's view of the mic state: remembers what it last reported so it
-/// emits only changes. A fresh watch reports an already-muted mic on its first poll.
+/// emits only changes. A fresh watch always reports the current state on its first
+/// poll (muted *or* live): the UI keeps the last state it was told across an engine
+/// restart, and the mic may have come back while no engine was running (for example
+/// `clear_silenced` when capture stops), so a new engine must not assume "live" was
+/// already shown.
 pub struct MicWatch {
-    last_muted: bool,
+    /// The state last reported; `None` until the first poll.
+    last_muted: Option<bool>,
     last_presses: u32,
     /// The hardware gate file to poll, if this device has one.
     gate: Option<PathBuf>,
@@ -110,7 +115,7 @@ impl MicWatch {
     /// A watch polling `gate` (a file holding `0` / `1`) for a hardware mic gate.
     pub fn with_gate(gate: Option<PathBuf>) -> Self {
         Self {
-            last_muted: false,
+            last_muted: None,
             // Presses before this engine started were for an older one; don't replay.
             last_presses: MUTE_KEY_PRESSES.load(Ordering::SeqCst),
             gate,
@@ -138,8 +143,8 @@ impl MicWatch {
     pub fn poll(&mut self) -> MicChange {
         self.read_gate();
         let now = muted() || self.gated;
-        let muted = (now != self.last_muted).then_some(now);
-        self.last_muted = now;
+        let muted = (self.last_muted != Some(now)).then_some(now);
+        self.last_muted = Some(now);
         let presses = MUTE_KEY_PRESSES.load(Ordering::SeqCst);
         let key_presses = presses.wrapping_sub(self.last_presses);
         self.last_presses = presses;
@@ -155,6 +160,8 @@ mod tests {
     #[test]
     fn watch_reports_mute_changes_and_key_presses_once() {
         let mut watch = MicWatch::new();
+        // The first poll always reports the current state, even when it is "live".
+        assert_eq!(watch.poll().muted, Some(false));
         assert_eq!(watch.poll(), MicChange::default());
 
         on_os_event(EVENT_MIC_MUTED, 1);
@@ -184,12 +191,26 @@ mod tests {
         std::fs::write(&file, "1\n").unwrap();
         let mut gated = MicWatch::with_gate(Some(file.clone()));
         assert_eq!(gated.poll().muted, Some(true));
+        std::fs::write(&file, "1\n").unwrap();
+        gated.next_gate_read = None;
+        assert_eq!(gated.poll().muted, None);
         std::fs::write(&file, "0\n").unwrap();
         gated.next_gate_read = None; // skip the 1 s poll interval
         assert_eq!(gated.poll().muted, Some(false));
+        // The engine restarts while the mic is cut and it comes back in between (the
+        // capture stop clears `silenced`, or the gate opens): the new engine's watch
+        // must still report "live", or the UI would keep "Mic off" and block touch to
+        // talk.
+        std::fs::write(&file, "1\n").unwrap();
+        gated.next_gate_read = None;
+        assert_eq!(gated.poll().muted, Some(true));
+        drop(gated);
+        std::fs::write(&file, "0\n").unwrap();
+        let mut restarted = MicWatch::with_gate(Some(file.clone()));
+        assert_eq!(restarted.poll().muted, Some(false));
         // A missing file is "not gated".
         std::fs::remove_dir_all(&dir).ok();
-        gated.next_gate_read = None;
-        assert_eq!(gated.poll().muted, None);
+        restarted.next_gate_read = None;
+        assert_eq!(restarted.poll().muted, None);
     }
 }
