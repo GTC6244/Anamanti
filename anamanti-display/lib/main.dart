@@ -661,11 +661,8 @@ class _AmbientHomeState extends State<AmbientHome> {
     final line = wakeTraceStateLine(
       state,
       dark: dark,
-      brightness: _brightness.levelFor(
-        state.screenAwake,
-        dark: dark,
-        sleep: sleep,
-      ),
+      // The level actually sent (a sunrise fade applied), not just the target.
+      brightness: _brightness.currentLevel,
     );
     if (line != _lastTraceState) {
       _lastTraceState = line;

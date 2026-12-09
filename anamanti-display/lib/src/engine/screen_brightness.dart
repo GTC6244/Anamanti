@@ -129,7 +129,9 @@ class ScreenBrightnessController {
           : (awake ? nearBrightness : awayBrightness),
   };
 
-  /// The level actually being actuated now (the sunrise fade applied), for logs.
+  /// The level actually being actuated now (the sunrise fade applied), for the wake
+  /// trace. Already current when [apply] returns its future (the level is recorded
+  /// before the platform call is awaited).
   double get currentLevel =>
       _lastLevel ?? levelFor(_awake, dark: _dark, sleep: _sleep);
 

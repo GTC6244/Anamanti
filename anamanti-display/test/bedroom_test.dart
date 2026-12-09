@@ -421,7 +421,12 @@ void main() {
       expect(c.sunriseActive, isTrue);
       expect(calls.last, 0.0);
       now = now.add(const Duration(minutes: 2));
-      await c.apply(false); // a state emit mid-fade re-applies the eased level
+      // A state emit mid-fade re-applies the eased level; currentLevel (the wake
+      // trace's value) reports that, not the 0.25 target — even before awaiting.
+      final pending = c.apply(false);
+      expect(c.currentLevel, closeTo(0.25 * 0.25, 1e-9));
+      expect(c.levelFor(false), 0.25);
+      await pending;
       expect(calls.last, closeTo(0.25 * 0.25, 1e-9));
       now = now.add(const Duration(minutes: 3));
       await c.apply(false);
