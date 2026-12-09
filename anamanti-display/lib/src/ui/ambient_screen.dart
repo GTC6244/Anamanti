@@ -601,7 +601,7 @@ class AmbientScreen extends StatelessWidget {
                           tooltip: 'Talk',
                           onPressed: showSettings ? talk : null,
                           icon: Icon(
-                            state.micMuted ? Icons.mic_off : Icons.mic,
+                            state.micOff ? Icons.mic_off : Icons.mic,
                             color: Colors.white.withValues(alpha: 0.9),
                           ),
                         ),

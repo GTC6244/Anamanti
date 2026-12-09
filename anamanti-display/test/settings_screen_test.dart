@@ -525,6 +525,7 @@ void main() {
     expect(h.last!.roomMode, RoomMode.bedroom);
     expect(h.last!.idleScreen, IdleScreen.clock);
     expect(h.last!.sleepHoursEnabled, isTrue);
+    expect(h.last!.sleepDarkOff, isTrue);
     expect(h.store.value.roomMode, RoomMode.bedroom);
   });
 
@@ -558,9 +559,21 @@ void main() {
           .onPressed,
       isNotNull,
     );
+    // "In the dark: turn screen and mic off" applies to the Blackout look.
+    final darkOff = find.descendant(
+      of: find.byKey(const Key('settings-sleep-dark-off')),
+      matching: find.byType(Switch),
+    );
+    await tester.ensureVisible(darkOff);
+    expect(tester.widget<Switch>(darkOff).onChanged, isNotNull);
+    await tester.tap(darkOff);
+    await settle(tester);
+    expect(h.last!.sleepDarkOff, isTrue);
+
     await tester.tap(find.byKey(const Key('settings-sleep-dimClock')));
     await settle(tester);
     expect(h.last!.sleepStyle, SleepStyle.dimClock);
+    expect(tester.widget<Switch>(darkOff).onChanged, isNull);
   });
 
   testWidgets('idle screen: clock / photos by day, clock by night', (

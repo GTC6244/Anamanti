@@ -39,6 +39,10 @@ enum RoomMode {
   /// Whether this room starts with sleep hours on.
   bool get defaultSleepHours => this == RoomMode.bedroom;
 
+  /// Whether this room starts with "In the dark: turn screen and mic off" on: the
+  /// bedroom, where a dark room means everyone is asleep.
+  bool get defaultSleepDarkOff => this == RoomMode.bedroom;
+
   /// When this room's wake word listens by default (issue #206): a bedside display
   /// must not wake from the TV or from talking in your sleep, and a desk display must
   /// not wake during calls. Touch to talk always works.

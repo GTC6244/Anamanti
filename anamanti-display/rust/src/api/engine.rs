@@ -778,6 +778,17 @@ pub fn set_wake_word_listening(enabled: bool) {
     crate::engine::set_wake_listening(enabled);
 }
 
+/// Close (`true`) or reopen (`false`) the microphone (issue #206 follow-up). The display
+/// closes it while its screen is dark for the night in a dark room ("In the dark: turn
+/// screen and mic off") and reopens it on a touch. Stronger than
+/// [`set_wake_word_listening`]: capture stops, not just inference. The engine only
+/// closes the mic while idle (no turn, no wake-word practice) and always reopens it
+/// before serving [`start_touch_turn`]. Survives engine restarts; open by default.
+#[frb(sync)]
+pub fn set_mic_paused(paused: bool) {
+    crate::engine::set_mic_paused(paused);
+}
+
 /// Register user activity that isn't camera motion — a voice turn or a screen touch
 /// — so it resets the screen-dim countdown (and brightens the screen if it had
 /// already dimmed). Flutter calls this on each voice-turn transition and on screen

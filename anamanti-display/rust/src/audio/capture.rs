@@ -36,6 +36,18 @@ pub struct CaptureStream {
     pub info: CaptureInfo,
 }
 
+impl CaptureStream {
+    /// Stop delivering audio without closing the stream (mic off in the dark).
+    pub fn pause(&self) -> Result<()> {
+        self._stream.pause().context("pausing capture stream")
+    }
+
+    /// Start delivering audio again after [`CaptureStream::pause`].
+    pub fn resume(&self) -> Result<()> {
+        self._stream.play().context("resuming capture stream")
+    }
+}
+
 /// Open the default input device and begin streaming mono `i16` samples into
 /// `producer` at the device's native rate.
 pub fn start_capture(producer: AudioProducer) -> Result<CaptureStream> {

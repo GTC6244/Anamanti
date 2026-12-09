@@ -33,12 +33,14 @@ use crate::audio::TARGET_SAMPLE_RATE;
 use crate::wakeword::{WakeWordDetector, WakeWordModelPaths};
 
 mod gate;
+mod mic_pause;
 pub(crate) mod mic_state;
 mod net;
 pub mod sample_recorder;
 pub(crate) mod timer;
 pub mod wake_trace;
 use gate::DetectionGate;
+use mic_pause::{CaptureAction, MicPause};
 use mic_state::MicWatch;
 use net::{Network, WakeSource};
 use wake_trace::TraceWindow;
@@ -262,6 +264,17 @@ static WAKE_LISTEN: AtomicBool = AtomicBool::new(true);
 
 pub fn set_wake_listening(on: bool) {
     WAKE_LISTEN.store(on, Ordering::Relaxed);
+}
+
+/// Whether the display asks for the microphone to be closed (issue #206 follow-up: "In
+/// the dark: turn screen and mic off"). Stronger than [`WAKE_LISTEN`]: capture itself
+/// stops. The engine only obeys while idle ([`mic_pause::MicPause`]); a touch-to-talk
+/// request reopens the mic before its turn starts. Global, so it survives engine
+/// restarts; off by default.
+static MIC_PAUSE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_mic_paused(on: bool) {
+    MIC_PAUSE.store(on, Ordering::Relaxed);
 }
 
 /// A touch-to-talk request (issue #206) waiting for the engine loop, which starts the
@@ -571,7 +584,7 @@ fn run_loop(
     // though the mic is clearly capturing speech. Measuring the real throughput into
     // the ring and resampling from that is self-correcting across HAL quirks.
     // AudioRecord reports its true rate, so skip the cpal rate-calibration workaround.
-    let input_rate = match precalibrated_rate {
+    let mut input_rate = match precalibrated_rate {
         Some(rate) => rate,
         None => calibrate_input_rate(&mut consumer, info.sample_rate, &running),
     };
@@ -647,6 +660,8 @@ fn run_loop(
     // Whether the previous block ran wake-word inference, to reset the detector when
     // listening resumes after being off.
     let mut was_listening = true;
+    // Mic off in the dark (issue #206 follow-up): whether capture is closed right now.
+    let mut mic_pause = MicPause::new();
 
     while running.load(Ordering::SeqCst) {
         // Ahead of the empty-ring `continue`: a touch must start its turn (and a mute
@@ -661,7 +676,52 @@ fn run_loop(
         for _ in 0..mic.key_presses {
             let _ = sink.add(WakeWordEvent::mute_button());
         }
-        if take_touch_request(generation) {
+        let touch = take_touch_request(generation);
+
+        // Mic off in the dark: close or reopen capture as the display asks, but only
+        // while idle. A touch request reopens it here, before its turn starts below.
+        let busy = touch
+            || network.as_ref().is_some_and(Network::is_active)
+            || sample_recorder::is_recording()
+            || WAKE_TEST.load(Ordering::Relaxed);
+        let now = Instant::now();
+        match mic_pause.decide(MIC_PAUSE.load(Ordering::Relaxed), busy, now) {
+            CaptureAction::Keep => {}
+            CaptureAction::Pause => {
+                if let Err(e) = pause_capture(use_audiorecord, capture_stream.as_ref()) {
+                    log::warn!("mic pause failed: {e:#}");
+                }
+                mic_pause.paused();
+                wake_trace::note("mic_paused 1");
+            }
+            CaptureAction::Resume => {
+                match resume_capture(use_audiorecord, capture_stream.as_ref(), &config) {
+                    Ok(rate) => {
+                        mic_pause.resumed();
+                        wake_trace::note(format!(
+                            "mic_paused 0 ms={}",
+                            now.elapsed().as_millis()
+                        ));
+                        if let Some(rate) = rate.filter(|&r| r != input_rate) {
+                            input_rate = rate;
+                            resampler = Resampler::new(input_rate, TARGET_SAMPLE_RATE);
+                        }
+                        // Don't score a window that straddles the gap.
+                        if let Some(d) = detector.as_mut() {
+                            d.reset();
+                        }
+                        gate.reset();
+                    }
+                    Err(e) => {
+                        log::warn!("mic resume failed: {e:#}");
+                        wake_trace::note("engine_error mic_resume_failed");
+                        mic_pause.resume_failed(now);
+                    }
+                }
+            }
+        }
+
+        if touch {
             log::info!("TOUCH TURN (touch to talk)");
             wake_trace::note("touch_turn");
             if sink.add(WakeWordEvent::touch_turn()).is_err() {
@@ -898,6 +958,42 @@ fn run_loop(
     running.store(false, Ordering::SeqCst);
     wake_trace::note("engine_stop");
     let _ = sink.add(WakeWordEvent::stopped());
+}
+
+/// Close the microphone for the dark: release the Android `AudioRecord` session, or
+/// pause the cpal stream (kept open, so resuming needs no new ring).
+fn pause_capture(use_audiorecord: bool, stream: Option<&capture::CaptureStream>) -> Result<()> {
+    if use_audiorecord {
+        #[cfg(target_os = "android")]
+        crate::audio::mic_bridge::stop();
+        return Ok(());
+    }
+    stream.map_or(Ok(()), capture::CaptureStream::pause)
+}
+
+/// Reopen the microphone after [`pause_capture`]. Returns the rate the reopened
+/// `AudioRecord` reports (`None` for the cpal stream, which keeps its rate).
+fn resume_capture(
+    use_audiorecord: bool,
+    stream: Option<&capture::CaptureStream>,
+    config: &WakeWordConfig,
+) -> Result<Option<u32>> {
+    if use_audiorecord {
+        #[cfg(target_os = "android")]
+        return crate::audio::mic_bridge::start(
+            TARGET_SAMPLE_RATE as i32,
+            config.mic_source as i32,
+            config.platform_aec,
+            config.platform_agc,
+            config.platform_ns,
+        )
+        .map(Some);
+        #[cfg(not(target_os = "android"))]
+        unreachable!("AudioRecord capture is Android-only");
+    }
+    let _ = config;
+    stream.map_or(Ok(()), capture::CaptureStream::resume)?;
+    Ok(None)
 }
 
 /// Run one block through the detector, recording how long the pass took.

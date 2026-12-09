@@ -32,4 +32,6 @@ String wakeTraceStateLine(
     // Wake word switched off (setting, meeting, sleep hours or a muted mic): a "missed"
     // wake word in this window was never listened for.
     '${state.wakeWordListening ? '' : ' wake=off'}'
-    '${state.micMuted ? ' mic=muted' : ''}';
+    '${state.micMuted ? ' mic=muted' : ''}'
+    // The display closed the mic for the dark (sleep hours, Blackout, a dark room).
+    '${state.micPaused ? ' mic=paused' : ''}';

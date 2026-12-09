@@ -71,6 +71,7 @@ class AppSettings {
     this.idleScreen = IdleScreen.photos,
     this.sleepHoursEnabled = false,
     this.sleepStyle = SleepStyle.defaultStyle,
+    this.sleepDarkOff = false,
     this.wakeWordMode = WakeWordMode.defaultMode,
     this.wakeWord = 'hey_jarvis',
     this.threshold = 0.5,
@@ -150,6 +151,13 @@ class AppSettings {
   /// What the screen shows during sleep hours: fully black (default) or a dim red clock.
   final SleepStyle sleepStyle;
 
+  /// "In the dark: turn screen and mic off" (issue #206 follow-up): during sleep hours,
+  /// with the Blackout look, once the room is dark the microphone closes too (not just
+  /// the wake word) and the backlight stays at its lowest. A touch reopens the mic and
+  /// shows the dim clock; a ringing alarm still lights the screen and sounds. On by
+  /// default in the bedroom ([RoomMode.defaultSleepDarkOff]).
+  final bool sleepDarkOff;
+
   /// When this display listens for its wake word (Settings → Listening → Wake word):
   /// always, never (touch only), off during meetings or off during sleep hours. Touch
   /// to talk works in every mode. Applied live (no engine restart).
@@ -170,6 +178,7 @@ class AppSettings {
     roomMode: mode,
     idleScreen: mode.defaultIdleScreen,
     sleepHoursEnabled: mode.defaultSleepHours,
+    sleepDarkOff: mode.defaultSleepDarkOff,
     wakeWordMode: mode.defaultWakeWordMode,
   );
 
@@ -392,6 +401,7 @@ class AppSettings {
     IdleScreen? idleScreen,
     bool? sleepHoursEnabled,
     SleepStyle? sleepStyle,
+    bool? sleepDarkOff,
     WakeWordMode? wakeWordMode,
     String? wakeWord,
     double? threshold,
@@ -444,6 +454,7 @@ class AppSettings {
       idleScreen: idleScreen ?? this.idleScreen,
       sleepHoursEnabled: sleepHoursEnabled ?? this.sleepHoursEnabled,
       sleepStyle: sleepStyle ?? this.sleepStyle,
+      sleepDarkOff: sleepDarkOff ?? this.sleepDarkOff,
       wakeWordMode: wakeWordMode ?? this.wakeWordMode,
       wakeWord: wakeWord ?? this.wakeWord,
       threshold: threshold ?? this.threshold,
@@ -499,6 +510,7 @@ class AppSettings {
     'idleScreen': idleScreen.name,
     'sleepHoursEnabled': sleepHoursEnabled,
     'sleepStyle': sleepStyle.name,
+    'sleepDarkOff': sleepDarkOff,
     'wakeWordMode': wakeWordMode.name,
     'wakeWord': wakeWord,
     'threshold': threshold,
@@ -577,6 +589,16 @@ class AppSettings {
         (m) => m.name == json['sleepStyle'],
         orElse: () => defaults.sleepStyle,
       ),
+      // Settings saved before this switch existed take the room's default, so a
+      // bedroom display gets it on.
+      sleepDarkOff: json['sleepDarkOff'] is bool
+          ? json['sleepDarkOff'] as bool
+          : RoomMode.values
+                .firstWhere(
+                  (m) => m.name == json['roomMode'],
+                  orElse: () => defaults.roomMode,
+                )
+                .defaultSleepDarkOff,
       wakeWordMode: WakeWordMode.values.firstWhere(
         (m) => m.name == json['wakeWordMode'],
         orElse: () => defaults.wakeWordMode,
@@ -749,6 +771,7 @@ class AppSettings {
       idleScreen == other.idleScreen &&
       sleepHoursEnabled == other.sleepHoursEnabled &&
       sleepStyle == other.sleepStyle &&
+      sleepDarkOff == other.sleepDarkOff &&
       wakeWordMode == other.wakeWordMode &&
       wakeWord == other.wakeWord &&
       threshold == other.threshold &&
@@ -850,6 +873,7 @@ class AppSettings {
         idleScreen,
         sleepHoursEnabled,
         sleepStyle,
+        sleepDarkOff,
         wakeWordMode,
       ),
     ),

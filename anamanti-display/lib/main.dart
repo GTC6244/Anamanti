@@ -50,6 +50,7 @@ import 'package:anamanti_display/src/rust/api/engine.dart'
         noteWakeTrace,
         setCameraContext,
         setFontContext,
+        setMicPaused,
         setMusicContext,
         setPlaceContext,
         setRecipeContext,
@@ -408,6 +409,9 @@ class _AmbientHomeState extends State<AmbientHome> {
       // (which then skips wake-word inference entirely).
       startTouchTurn: startTouchTurn,
       setWakeWordListening: (on) => setWakeWordListening(enabled: on),
+      // Mic off in the dark (sleep hours, Blackout, a dark room): the engine closes the
+      // microphone and reopens it on a touch.
+      setMicPaused: (paused) => setMicPaused(paused: paused),
       // Local end-of-speech cue tuning (device-local, A/B-adjustable in settings):
       // flip to a "processing" indicator the instant the user stops talking.
       endpointCueEnabled: _settings.endpointCueEnabled,
@@ -686,6 +690,7 @@ class _AmbientHomeState extends State<AmbientHome> {
       enabled: s.sleepHoursEnabled,
       style: s.sleepStyle,
       idleScreen: s.idleScreen,
+      darkOff: s.sleepDarkOff,
     );
     // When the wake word listens (issue #206) — live, it can depend on sleep hours.
     assistant.updateWakeWordMode(s.wakeWordMode);

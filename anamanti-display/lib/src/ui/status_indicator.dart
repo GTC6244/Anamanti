@@ -4,7 +4,8 @@
 //
 // Issue #206: a small mic-off glyph rides beside the chip while the wake word is off
 // (touch to talk still works), and a "Mic off" pill replaces the idle dot while
-// Android has muted the microphone (e.g. the hardware Mute button).
+// Android has muted the microphone (e.g. the hardware Mute button) or the display has
+// closed it for the dark (`AssistantState.micPaused`).
 
 import 'package:flutter/material.dart';
 
@@ -26,7 +27,7 @@ class StatusIndicator extends StatelessWidget {
     final chip = _chip();
     // Wake word off but the mic works: a small mic-off glyph beside the chip, so it's
     // clear the display won't answer its wake word (a long-press still talks).
-    if (state.wakeWordListening || state.micMuted) return chip;
+    if (state.wakeWordListening || state.micOff) return chip;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -102,9 +103,10 @@ class StatusIndicator extends StatelessWidget {
     if (s.phase == TurnPhase.error) {
       return (const Color(0xFFFFB4A2), 'Reconnecting', Icons.sync_problem);
     }
-    // The mic is cut (the hardware Mute button, or Android silenced the recording):
-    // nothing can be heard, so say so rather than show a healthy dot.
-    if (s.micMuted && s.phase == TurnPhase.idle) {
+    // The mic is cut (the hardware Mute button, Android silenced the recording, or the
+    // display closed it for the dark): nothing can be heard, so say so rather than show
+    // a healthy dot.
+    if (s.micOff && s.phase == TurnPhase.idle) {
       return (const Color(0xFFFF8A80), 'Mic off', Icons.mic_off);
     }
     if (!s.online && s.captureReady && s.phase == TurnPhase.idle) {
