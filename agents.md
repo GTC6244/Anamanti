@@ -948,7 +948,9 @@ Android toolchain again.
   code (no I/O) so ordinary turns pay nothing.
 - **Both languages must keep working (bilingual, `plans/BilingualPlan.md`):** every spoken
   canned reply goes through `lang::phrases` (the `Lang::En` arm is the exact English
-  text — never a literal in a spoken path); a new fast path gets a Portuguese phrase table
+  text — never a literal in a spoken path), including out-of-band speech with no turn
+  behind it (the alarm's morning briefing), which speaks the household's `language.default`
+  through `Pipeline::announce_in`; a new fast path gets a Portuguese phrase table
   and tries every enabled language (`orchestrator::language::phrase_order`), calling
   `phrase_matched` with the language that matched; a new System-1 intent is English-only
   until it passes `tests/system1_calibration.rs::calibrate_portuguese` and is added to

@@ -491,8 +491,10 @@ Time-of-day and repeating alarms on the timer design — `TimersPlan.md` § Alar
       bedroom; tune `GENTLE_FLOOR` / `GENTLE_RAMP` and the tone levels if they're harsh.
 - [ ] Try "Play my music" with Spotify linked and with radio only, and with the Core off
       (the bell must start within ~10 s).
-- [ ] The briefing is English only (like the ambient pushes). Add a pt/fr template if a
-      bilingual household uses it.
+- [x] The briefing speaks en / pt-BR / fr-CA (`lang::phrases`, the household's default
+      language and its Piper voice) — #224.
+- [ ] Hear a pt-BR and an fr-CA briefing through Piper on the Echo Show; fix any phrasing
+      espeak reads badly.
 - [ ] Snooze from another display's voice turn is allowed ("snooze" in the kitchen snoozes
       the ringing bedroom alarm); revisit if that surprises anyone.
 

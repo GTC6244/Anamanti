@@ -215,13 +215,18 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default()
                     .to_string();
+                // No turn precedes it, so it speaks the household's default language.
+                let lang = pipeline.default_lang();
                 let text =
-                    crate::timer::briefing::build(services.settings().as_ref(), &device_id).await;
+                    crate::timer::briefing::build(services.settings().as_ref(), &device_id, lang)
+                        .await;
                 log::info!(
-                    "[{}] briefing for {device_id:?}: {text:?}",
+                    "[{}] briefing for {device_id:?} ({lang}): {text:?}",
                     peer_str(peer.as_ref())
                 );
-                pipeline.announce(&mut device, connector, &text).await?;
+                pipeline
+                    .announce_in(&mut device, connector, &text, Some(lang))
+                    .await?;
             }
             // device → orchestrator: open the persistent proactive-notification
             // channel (Approach A). We register it and then hold the socket open,

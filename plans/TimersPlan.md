@@ -130,8 +130,10 @@ off overnight.
    (`anamanti-briefing`) for a short **templated** briefing — the time and date, the
    current weather (the System-1 weather line), the first three calendar items today, the
    running timers, and the alarms still to come today (else this display's next alarm). No
-   LLM; each source is bounded to 3 s and left out when off or slow. English only, like
-   the ambient pushes.
+   LLM; each source is bounded to 3 s and left out when off or slow. Like every spoken
+   canned reply it comes from `lang::phrases` in en / pt-BR / fr-CA; with no turn behind
+   it, it speaks the household's default language (`language.default`) with that
+   language's Piper voice (`Pipeline::announce_in`).
 
 ### Design
 

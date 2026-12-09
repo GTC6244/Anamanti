@@ -4,15 +4,19 @@
 //! same one-line summary as the System-1 weather fast path), the first few calendar
 //! items of the day, and today's timers and alarms. Each source is optional and
 //! bounded by [`SOURCE_BUDGET`]; one that is off, slow or failing is simply left out.
-//! English only, like the ambient weather push (`plans/BilingualPlan.md`).
+//!
+//! **Language:** like every spoken canned reply (`plans/BilingualPlan.md` §2.2), the
+//! words come from [`crate::lang::phrases`] in en / pt-BR / fr-CA. No turn precedes a
+//! briefing, so it is spoken in the household's default language (`language.default`),
+//! with that language's Piper voice ([`crate::orchestrator::Pipeline::announce_in`]).
 
 use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Timelike};
 
-use super::alarm::{spoken_time, spoken_when};
 use super::TimerService;
 use crate::calendar::{CalEvent, TimeWindow};
+use crate::lang::{phrases, Lang};
 use crate::settings::SharedSettings;
 use crate::weather::{ForecastWhen, WeatherReport};
 use crate::wyoming::protocol::alarm::{self as rule, AlarmStatus};
@@ -23,8 +27,8 @@ pub const SOURCE_BUDGET: Duration = Duration::from_millis(3000);
 /// How many calendar items it reads out.
 pub const MAX_EVENTS: usize = 3;
 
-/// Gather the sources and compose the briefing for the display `device_id`.
-pub async fn build(settings: &SharedSettings, device_id: &str) -> String {
+/// Gather the sources and compose the briefing for the display `device_id`, in `lang`.
+pub async fn build(settings: &SharedSettings, device_id: &str, lang: Lang) -> String {
     let now = Local::now();
     let household = settings.household();
     let weather = match (
@@ -66,6 +70,7 @@ pub async fn build(settings: &SharedSettings, device_id: &str) -> String {
         None => Vec::new(),
     };
     compose(
+        lang,
         &now,
         weather.as_ref(),
         &events,
@@ -75,8 +80,9 @@ pub async fn build(settings: &SharedSettings, device_id: &str) -> String {
     )
 }
 
-/// The briefing text from what was gathered (pure, for tests).
+/// The briefing text from what was gathered, in `lang` (pure, for tests).
 pub fn compose<Tz: TimeZone>(
+    lang: Lang,
     now: &DateTime<Tz>,
     weather: Option<&WeatherReport>,
     events: &[CalEvent],
@@ -87,18 +93,13 @@ pub fn compose<Tz: TimeZone>(
 where
     Tz::Offset: std::fmt::Display,
 {
-    let greeting = match now.hour() {
-        0..=11 => "Good morning",
-        12..=17 => "Good afternoon",
-        _ => "Good evening",
-    };
-    let mut parts = vec![format!(
-        "{greeting}. It's {} on {}.",
-        spoken_time(now.hour() as u8, now.minute() as u8),
-        now.format("%A, %B %-d")
-    )];
+    let mut parts = vec![phrases::briefing_greeting(lang, now)];
     if let Some(report) = weather {
-        let summary = crate::orchestrator::weather_summary(report);
+        // The System-1 weather line, as the weather fast path speaks it.
+        let summary = match lang {
+            Lang::En => crate::orchestrator::weather_summary(report),
+            other => phrases::weather_summary(other, report),
+        };
         let mut chars = summary.chars();
         if let Some(first) = chars.next() {
             parts.push(first.to_uppercase().chain(chars).collect());
@@ -111,33 +112,14 @@ where
         .filter(|e| e.start.date_naive() == today || e.all_day)
         .take(MAX_EVENTS)
         .map(|e| {
-            if e.all_day {
-                e.summary.trim().to_string()
-            } else {
-                format!(
-                    "{} at {}",
-                    e.summary.trim(),
-                    spoken_time(e.start.hour() as u8, e.start.minute() as u8)
-                )
-            }
+            let at = (!e.all_day).then(|| (e.start.hour() as u8, e.start.minute() as u8));
+            phrases::briefing_event(lang, e.summary.trim(), at)
         })
         .collect();
-    match items.as_slice() {
-        [] => {}
-        [one] => parts.push(format!("On the calendar today: {one}.")),
-        [init @ .., last] => parts.push(format!(
-            "On the calendar today: {}, and {last}.",
-            init.join(", ")
-        )),
-    }
-    let now_ms = now.timestamp_millis();
-    let running = timers.list();
-    match running.len() {
-        0 => {}
-        1 => parts.push("You have one timer running.".to_string()),
-        n => parts.push(format!("You have {n} timers running.")),
-    }
+    parts.extend(phrases::briefing_calendar(lang, &items));
+    parts.extend(phrases::briefing_timers(lang, timers.list().len()));
     // Alarms still to come today, anywhere in the house; else this display's next one.
+    let now_ms = now.timestamp_millis();
     let alarms = timers.alarms_in(now_ms, tz);
     let upcoming: Vec<(i64, &crate::wyoming::protocol::SharedAlarm)> = alarms
         .iter()
@@ -148,31 +130,38 @@ where
         .collect();
     let today_left: Vec<String> = upcoming
         .iter()
-        .filter(|(at, _)| local_date(*at, tz) == Some(today))
-        .map(|(at, a)| {
-            let when = spoken_when(*at, now_ms, tz);
-            let when = when.strip_prefix("today ").unwrap_or(&when).to_string();
-            if a.label.is_empty() {
-                format!("an alarm {when}")
-            } else {
-                format!("the {} alarm {when}", a.label)
-            }
+        .filter_map(|(at, a)| {
+            let local = local_time(*at, tz)?;
+            (local.date() == today).then(|| {
+                phrases::briefing_alarm_today(
+                    lang,
+                    &a.label,
+                    local.hour() as u8,
+                    local.minute() as u8,
+                )
+            })
         })
         .collect();
     if !today_left.is_empty() {
-        parts.push(format!("Later today: {}.", today_left.join(", ")));
+        parts.push(phrases::briefing_alarms_later(lang, &today_left));
     } else if let Some((at, _)) = upcoming.iter().find(|(_, a)| a.device_id == device_id) {
-        parts.push(format!(
-            "Your next alarm is {}.",
-            spoken_when(*at, now_ms, tz)
-        ));
+        if let Some(local) = local_time(*at, tz) {
+            let when = phrases::alarm_when(
+                lang,
+                (local.date() - today).num_days(),
+                local.date(),
+                local.hour() as u8,
+                local.minute() as u8,
+            );
+            parts.push(phrases::briefing_next_alarm(lang, &when));
+        }
     }
     parts.join(" ")
 }
 
-/// The local date of `ms` in `tz`.
-fn local_date<Tz: TimeZone>(ms: i64, tz: &Tz) -> Option<chrono::NaiveDate> {
-    DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(tz).date_naive())
+/// The local wall-clock time of `ms` in `tz`.
+fn local_time<Tz: TimeZone>(ms: i64, tz: &Tz) -> Option<chrono::NaiveDateTime> {
+    DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(tz).naive_local())
 }
 
 #[cfg(test)]
@@ -243,7 +232,15 @@ mod tests {
             event("Swim", 16, 0),
             event("Late", 18, 0),
         ];
-        let text = compose(&now, Some(&weather), &events, &timers, "dev-b", &New_York);
+        let text = compose(
+            Lang::En,
+            &now,
+            Some(&weather),
+            &events,
+            &timers,
+            "dev-b",
+            &New_York,
+        );
         assert!(
             text.starts_with("Good morning. It's 7 AM on Tuesday, December 8."),
             "{text}"
@@ -255,7 +252,15 @@ mod tests {
             "{text}"
         );
         // Nothing to say beyond the greeting when every source is quiet.
-        let quiet = compose(&now, None, &[], &TimerService::new(), "dev-b", &New_York);
+        let quiet = compose(
+            Lang::En,
+            &now,
+            None,
+            &[],
+            &TimerService::new(),
+            "dev-b",
+            &New_York,
+        );
         assert_eq!(quiet, "Good morning. It's 7 AM on Tuesday, December 8.");
         // With no alarm left today, this display's next alarm is named.
         let t2 = TimerService::new();
@@ -265,11 +270,50 @@ mod tests {
             now_ms,
         )
         .unwrap();
-        let text = compose(&now, None, &[], &t2, "dev-b", &New_York);
+        let text = compose(Lang::En, &now, None, &[], &t2, "dev-b", &New_York);
         assert!(
             text.ends_with("Your next alarm is tomorrow at 6:45 AM."),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_briefing_speaks_the_household_language() {
+        let timers = TimerService::new();
+        let now = New_York
+            .with_ymd_and_hms(2026, 12, 8, 7, 0, 0)
+            .single()
+            .unwrap();
+        let now_ms = now.timestamp_millis();
+        timers.start("dev-k", None, 300, now_ms as u64);
+        let mut gym = SharedAlarm::new(0, 17, 30, 0, 0);
+        gym.label = "academia".into();
+        timers.add_alarm(gym, "dev-b", now_ms).unwrap();
+        let pt = compose(Lang::PtBr, &now, None, &[], &timers, "dev-b", &New_York);
+        assert_eq!(
+            pt,
+            "Bom dia. São 7 horas, terça-feira, 8 de dezembro. Você tem um temporizador \
+             ativo. Mais tarde hoje: o alarme academia às 17 horas e 30."
+        );
+        let t2 = TimerService::new();
+        t2.add_alarm(
+            SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0),
+            "dev-b",
+            now_ms,
+        )
+        .unwrap();
+        let fr = compose(Lang::FrCa, &now, None, &[], &t2, "dev-b", &New_York);
+        assert_eq!(
+            fr,
+            "Bonjour. Il est 7 heures, mardi le 8 décembre. Votre prochaine alarme est \
+             demain à 6 heures 45."
+        );
+        // No English literal leaks into another language.
+        for text in [&pt, &fr] {
+            for en in ["Good", "It's", "calendar", "timer", "Later", "Your next"] {
+                assert!(!text.contains(en), "{en:?} in {text:?}");
+            }
+        }
     }
 
     #[test]
@@ -289,7 +333,15 @@ mod tests {
             event("Swim", 16, 0),
             event("Late", 18, 0),
         ];
-        let text = compose(&now, None, &events, &TimerService::new(), "dev-b", &Local);
+        let text = compose(
+            Lang::En,
+            &now,
+            None,
+            &events,
+            &TimerService::new(),
+            "dev-b",
+            &Local,
+        );
         assert!(
             text.contains(
                 "On the calendar today: Dentist at 9:30 AM, Pickup at 3 PM, and Swim at 4 PM."

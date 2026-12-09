@@ -1682,7 +1682,30 @@ impl Pipeline {
         connector: &dyn ServiceConnector,
         text: &str,
     ) -> Result<()> {
-        let runtime = self.settings.snapshot();
+        self.announce_in(device, connector, text, None).await
+    }
+
+    /// The household's default language (`language.default`) — what an out-of-band
+    /// announcement with no turn behind it (the alarm's morning briefing) speaks.
+    pub fn default_lang(&self) -> Lang {
+        self.settings.snapshot().language.default
+    }
+
+    /// [`announce`](Self::announce) in `lang`: in bilingual mode it speaks with that
+    /// language's Piper voice (`None` = the main voice, as `announce`).
+    pub async fn announce_in(
+        &self,
+        device: &mut DynConnection,
+        connector: &dyn ServiceConnector,
+        text: &str,
+        lang: Option<Lang>,
+    ) -> Result<()> {
+        let mut runtime = self.settings.snapshot();
+        if let Some(lang) = lang.filter(|_| runtime.language.is_bilingual()) {
+            runtime.tts_voice = runtime
+                .language
+                .voice_for(lang, runtime.tts_voice.as_deref());
+        }
         let (_reader, writer) = device.split_mut();
         let mut audio_started = false;
         self.speak_chunk(writer, &runtime, connector, text, &mut audio_started, None)
