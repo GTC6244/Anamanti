@@ -10,6 +10,7 @@
 
 import 'package:flutter/foundation.dart';
 
+import 'package:anamanti_display/src/engine/dnd.dart';
 import 'package:anamanti_display/src/engine/night_schedule.dart';
 import 'package:anamanti_display/src/engine/room_mode.dart';
 import 'package:anamanti_display/src/engine/sleep_hours.dart';
@@ -73,6 +74,9 @@ class AppSettings {
     this.sleepStyle = SleepStyle.defaultStyle,
     this.sleepDarkOff = false,
     this.wakeWordMode = WakeWordMode.defaultMode,
+    this.calendarMeetings = false,
+    this.dndManual,
+    this.meetingManual,
     this.wakeWord = 'hey_jarvis',
     this.threshold = 0.5,
     this.activeThreshold = 0.7,
@@ -163,6 +167,19 @@ class AppSettings {
   /// to talk works in every mode. Applied live (no engine restart).
   final WakeWordMode wakeWordMode;
 
+  /// Whether a household calendar event happening now counts as a meeting on this
+  /// display (Settings → Display → Do not disturb; issue #213): do-not-disturb turns on,
+  /// and "Off during meetings" switches the wake word off. On by default in the office
+  /// ([RoomMode.defaultCalendarMeetings]).
+  final bool calendarMeetings;
+
+  /// This display's manual do-not-disturb (touch or voice), saved so a restart keeps it;
+  /// null when none is set. The live state is [AssistantState.dnd].
+  final DndManual? dndManual;
+
+  /// The manual "I'm in a meeting" toggle, saved so a restart keeps it; null when off.
+  final MeetingToggle? meetingManual;
+
   /// This display's sleep hours: [sleepHoursEnabled] over the night window.
   SleepHours get sleepHours => SleepHours(
     enabled: sleepHoursEnabled,
@@ -181,6 +198,7 @@ class AppSettings {
     sleepHoursEnabled: mode.defaultSleepHours,
     sleepDarkOff: mode.defaultSleepDarkOff,
     wakeWordMode: mode.defaultWakeWordMode,
+    calendarMeetings: mode.defaultCalendarMeetings,
   );
 
   /// Selected wake-word model name (`<name>.onnx`).
@@ -404,6 +422,11 @@ class AppSettings {
     SleepStyle? sleepStyle,
     bool? sleepDarkOff,
     WakeWordMode? wakeWordMode,
+    bool? calendarMeetings,
+    DndManual? dndManual,
+    bool clearDndManual = false,
+    MeetingToggle? meetingManual,
+    bool clearMeetingManual = false,
     String? wakeWord,
     double? threshold,
     double? activeThreshold,
@@ -457,6 +480,11 @@ class AppSettings {
       sleepStyle: sleepStyle ?? this.sleepStyle,
       sleepDarkOff: sleepDarkOff ?? this.sleepDarkOff,
       wakeWordMode: wakeWordMode ?? this.wakeWordMode,
+      calendarMeetings: calendarMeetings ?? this.calendarMeetings,
+      dndManual: clearDndManual ? null : (dndManual ?? this.dndManual),
+      meetingManual: clearMeetingManual
+          ? null
+          : (meetingManual ?? this.meetingManual),
       wakeWord: wakeWord ?? this.wakeWord,
       threshold: threshold ?? this.threshold,
       activeThreshold: activeThreshold ?? this.activeThreshold,
@@ -513,6 +541,9 @@ class AppSettings {
     'sleepStyle': sleepStyle.name,
     'sleepDarkOff': sleepDarkOff,
     'wakeWordMode': wakeWordMode.name,
+    'calendarMeetings': calendarMeetings,
+    if (dndManual != null) 'dndManual': dndManual!.toJson(),
+    if (meetingManual != null) 'meetingManual': meetingManual!.toJson(),
     'wakeWord': wakeWord,
     'threshold': threshold,
     'activeThreshold': activeThreshold,
@@ -604,6 +635,18 @@ class AppSettings {
         (m) => m.name == json['wakeWordMode'],
         orElse: () => defaults.wakeWordMode,
       ),
+      // Settings saved before this switch existed take the room's default (on in the
+      // office).
+      calendarMeetings: json['calendarMeetings'] is bool
+          ? json['calendarMeetings'] as bool
+          : RoomMode.values
+                .firstWhere(
+                  (m) => m.name == json['roomMode'],
+                  orElse: () => defaults.roomMode,
+                )
+                .defaultCalendarMeetings,
+      dndManual: DndManual.fromJson(json['dndManual']),
+      meetingManual: MeetingToggle.fromJson(json['meetingManual']),
       wakeWord:
           json['wakeWord'] is String && (json['wakeWord'] as String).isNotEmpty
           ? json['wakeWord'] as String

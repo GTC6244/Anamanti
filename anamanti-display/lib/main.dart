@@ -18,6 +18,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'package:anamanti_display/src/engine/alarm_data.dart';
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
+import 'package:anamanti_display/src/engine/dnd.dart';
 import 'package:anamanti_display/src/engine/model_assets.dart';
 import 'package:anamanti_display/src/engine/music_channel_controller.dart';
 import 'package:anamanti_display/src/engine/notification_controller.dart';
@@ -57,6 +58,7 @@ import 'package:anamanti_display/src/rust/api/engine.dart'
         noteWakeTrace,
         setCameraContext,
         setFontContext,
+        setDoNotDisturb,
         setMicPaused,
         setMusicContext,
         setPlaceContext,
@@ -427,6 +429,17 @@ class _AmbientHomeState extends State<AmbientHome> {
       // Mic off in the dark (sleep hours, Blackout, a dark room): the engine closes the
       // microphone and reopens it on a touch.
       setMicPaused: (paused) => setMicPaused(paused: paused),
+      // Do not disturb (issue #213): the resolved state goes to the engine, which tells
+      // the Core (it holds banners) and skips a timer's spoken "Time's up"; the manual
+      // setting and meeting toggle are saved so a restart keeps them.
+      setDoNotDisturb:
+          ({
+            required bool active,
+            required String reason,
+            required int untilMs,
+          }) =>
+              setDoNotDisturb(active: active, reason: reason, untilMs: untilMs),
+      persistDnd: _saveDnd,
       // Local end-of-speech cue tuning (device-local, A/B-adjustable in settings):
       // flip to a "processing" indicator the instant the user stops talking.
       endpointCueEnabled: _settings.endpointCueEnabled,
@@ -466,6 +479,13 @@ class _AmbientHomeState extends State<AmbientHome> {
     );
     // Sleep hours + the idle screen (issue #211), over the same night window.
     _applySleepSettings(assistant, _settings);
+    // Do not disturb (issue #213): restore the saved manual setting + meeting toggle.
+    assistant.updateDndSettings(
+      calendarMeetings: _settings.calendarMeetings,
+      manual: _settings.dndManual,
+      meeting: _settings.meetingManual,
+      restore: true,
+    );
 
     // Proactive-notification channel: a persistent, device-dialed connection to the
     // pinned orchestrator that receives pushed visual notifications (Approach A).
@@ -481,6 +501,8 @@ class _AmbientHomeState extends State<AmbientHome> {
         // This display's room, announced to the Core (`room_mode` on the hello).
         roomMode: _settings.roomMode.wireName,
       ),
+      // The household quiet time rides the notify channel (issue #213).
+      onQuietTime: assistant.applyQuietTime,
     )..start();
 
     // Ambient weather channel: a persistent, device-dialed connection to the pinned
@@ -567,6 +589,19 @@ class _AmbientHomeState extends State<AmbientHome> {
 
   Future<void> _applySettingsNow(AppSettings next) async {
     if (!mounted) return;
+    // The manual do-not-disturb + meeting toggle belong to the live controller (touch,
+    // voice, expiry — saved by [_saveDnd]); the settings screen's copy may be stale, so
+    // keep the live ones.
+    if (next.dndManual != _settings.dndManual ||
+        next.meetingManual != _settings.meetingManual) {
+      next = next.copyWith(
+        dndManual: _settings.dndManual,
+        clearDndManual: _settings.dndManual == null,
+        meetingManual: _settings.meetingManual,
+        clearMeetingManual: _settings.meetingManual == null,
+      );
+      await _store.save(next);
+    }
     // Capture gain and both wake-word thresholds are live-tunable on the running
     // engine (no restart): push them straight to it. They're also persisted in
     // `_settings`, so the next engine start re-seeds the same values.
@@ -680,7 +715,6 @@ class _AmbientHomeState extends State<AmbientHome> {
       sleep: sleep,
       sunriseOver: state.alarmSunrise ? kAlarmSunriseLead : null,
     );
-    _notifications?.setHeld(state.sleepActive);
     // Photos nobody can see (clock face / sleep face) aren't fetched or decoded.
     _slideshow.setPaused(state.photosHidden);
     final gain = state.sleepActive ? kSleepReplyGain : 1.0;
@@ -707,6 +741,22 @@ class _AmbientHomeState extends State<AmbientHome> {
     }
   }
 
+  /// Save this display's manual do-not-disturb + meeting toggle (issue #213) when the
+  /// controller changes them (touch, voice, or running out), so a restart keeps them.
+  void _saveDnd({DndManual? manual, MeetingToggle? meeting}) {
+    if (!mounted) return;
+    final next = _settings.copyWith(
+      dndManual: manual,
+      clearDndManual: manual == null,
+      meetingManual: meeting,
+      clearMeetingManual: meeting == null,
+    );
+    setState(() => _settings = next);
+    _store.save(next).catchError((Object e) {
+      debugPrint('could not save do-not-disturb: $e');
+    });
+  }
+
   /// Hand the sleep-hours + idle-screen settings to [assistant] (live, no restart).
   void _applySleepSettings(AssistantController assistant, AppSettings s) {
     assistant.updateSleepSettings(
@@ -717,6 +767,8 @@ class _AmbientHomeState extends State<AmbientHome> {
     );
     // When the wake word listens (issue #206) — live, it can depend on sleep hours.
     assistant.updateWakeWordMode(s.wakeWordMode);
+    // Whether calendar events count as meetings here (issue #213) — live.
+    assistant.updateDndSettings(calendarMeetings: s.calendarMeetings);
   }
 
   /// Start the wake-word trace. Diagnostics only, so a failure here (no storage, say)

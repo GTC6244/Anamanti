@@ -52,6 +52,7 @@ import 'package:anamanti_display/src/ui/alarm_ringing_view.dart';
 import 'package:anamanti_display/src/ui/timers_overlay.dart';
 import 'package:anamanti_display/src/ui/weather_icons.dart';
 import 'package:anamanti_display/src/ui/place_view.dart';
+import 'package:anamanti_display/src/ui/dnd_controls.dart';
 import 'package:anamanti_display/src/ui/seven_day_view.dart';
 import 'package:anamanti_display/src/ui/weather_view.dart';
 
@@ -625,11 +626,30 @@ class AmbientScreen extends StatelessWidget {
                       ),
                     ),
 
+                  // Do not disturb (issue #213): a moon button beside the gear and the
+                  // mic, revealed by the same touch; its menu turns do-not-disturb on
+                  // or off and starts or ends a meeting.
+                  if (onOpenSettings != null)
+                    Positioned(
+                      left: 12 + 48.0 + (talk != null ? 48 : 0),
+                      top: 10,
+                      child: AnimatedOpacity(
+                        opacity: showSettings ? 0.7 : 0,
+                        duration: const Duration(milliseconds: 300),
+                        child: DndQuickButton(
+                          assistant: assistant,
+                          enabled: showSettings,
+                        ),
+                      ),
+                    ),
+
                   // Proactive notification banner, top layer so it sits above the
                   // conversation and clock. Rebuilds independently on its own controller,
-                  // and shows even in away mode (an alert should draw attention).
-                  // Held during sleep hours (the controller queues them; see main.dart).
-                  if (notifications != null && !state.sleepActive)
+                  // and shows even in away mode (an alert should draw attention). Do not
+                  // disturb (sleep hours included) is decided on the Core, which holds
+                  // banners for this display and lets alerts through (issue #213), so
+                  // whatever arrives is shown.
+                  if (notifications != null)
                     ListenableBuilder(
                       listenable: notifications!,
                       builder: (context, _) {
@@ -642,6 +662,9 @@ class AmbientScreen extends StatelessWidget {
                                   key: ValueKey(note.id),
                                   notification: note,
                                   onDismiss: notifications!.dismiss,
+                                  onTap: notifications!.tap,
+                                  items: notifications!.heldItems,
+                                  expanded: notifications!.expanded,
                                 ),
                         );
                       },

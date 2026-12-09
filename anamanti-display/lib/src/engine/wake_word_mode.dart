@@ -20,9 +20,9 @@ enum WakeWordMode {
   /// Never listening: touch to talk only.
   off,
 
-  /// Off while a meeting is on (`AssistantState.inMeeting`). The meeting signal is
-  /// filled in by issue #213 (a manual "in a meeting" toggle and the calendar); until
-  /// then this behaves like [alwaysOn].
+  /// Off while a meeting is on (`AssistantState.inMeeting`, issue #213): the manual
+  /// "I'm in a meeting" toggle (touch or voice), or — where calendar events count as
+  /// meetings, the office default — a household calendar event happening now.
   offDuringMeetings,
 
   /// Off during this display's sleep hours (`AssistantState.sleepActive`, issue #211).

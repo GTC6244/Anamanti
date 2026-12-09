@@ -39,6 +39,7 @@ import 'package:anamanti_display/src/ui/pair_phone_screen.dart';
 import 'package:anamanti_display/src/ui/people_screen.dart';
 import 'package:anamanti_display/src/ui/wakeword/wake_word_studio_screen.dart';
 import 'package:anamanti_display/src/wakeword/wake_word_client.dart';
+import 'package:anamanti_display/src/ui/dnd_controls.dart';
 import 'package:anamanti_display/src/ui/settings/assistant_section.dart';
 import 'package:anamanti_display/src/ui/settings/device_section.dart';
 import 'package:anamanti_display/src/ui/settings/display_section.dart';
@@ -221,6 +222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       SettingsSection.display => const [
         _TabSpec('screen', 'Screen'),
         _TabSpec('night', 'Night'),
+        _TabSpec('dnd', 'Do not disturb'),
         _TabSpec('photos', 'Photos'),
       ],
       SettingsSection.device => [
@@ -344,6 +346,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             controller: _c,
             assistant: widget.assistant,
           ),
+          'dnd' => DisplayDndTab(controller: _c, assistant: widget.assistant),
           _ => DisplayScreenTab(controller: _c),
         };
       case SettingsSection.household:

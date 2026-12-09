@@ -19,10 +19,12 @@
 // ignore_for_file: prefer_initializing_formals
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import 'package:anamanti_display/src/engine/agenda_data.dart';
+import 'package:anamanti_display/src/engine/dnd.dart';
 import 'package:anamanti_display/src/engine/alarm_data.dart';
 import 'package:anamanti_display/src/engine/camera_session.dart';
 import 'package:anamanti_display/src/engine/recipe_data.dart';
@@ -122,6 +124,21 @@ typedef TouchTurnStarter = bool Function();
 /// Switches wake-word inference on/off in the native engine (issue #206). Production
 /// wires the native [setWakeWordListening]; null (the default, for tests) disables it.
 typedef WakeListeningSink = void Function(bool listening);
+
+/// Hands this display's resolved do-not-disturb (issue #213) to the native engine,
+/// which reports it to the Core and skips a timer's spoken "Time's up" while it is on.
+/// `untilMs` is 0 when the end is unknown. Production wires the native
+/// [setDoNotDisturb]; null (the default, for tests) disables it.
+typedef DndSink =
+    void Function({
+      required bool active,
+      required String reason,
+      required int untilMs,
+    });
+
+/// Persists this display's manual do-not-disturb and meeting toggle (issue #213) so a
+/// restart keeps them. Production saves them in [AppSettings]; null (tests) skips it.
+typedef DndPersist = void Function({DndManual? manual, MeetingToggle? meeting});
 
 /// Closes (`true`) / reopens (`false`) the microphone in the native engine — mic off
 /// in the dark (issue #206 follow-up). Production wires the native [setMicPaused]; null
@@ -329,7 +346,11 @@ class AssistantState {
     this.sleepDarkOff = false,
     this.idleScreen = IdleScreen.photos,
     this.wakeWordMode = WakeWordMode.defaultMode,
-    this.inMeeting = false,
+    this.dndManual,
+    this.meetingManual,
+    this.calendarMeetings = false,
+    this.calendarMeeting,
+    this.quietUntil,
     this.micMuted = false,
     this.muteButtonOff = false,
     this.nextEvent,
@@ -483,10 +504,43 @@ class AssistantState {
   /// [wakeWordListening] for whether it is listening right now.
   final WakeWordMode wakeWordMode;
 
-  /// Whether a meeting is on right now, for [WakeWordMode.offDuringMeetings]. The hook
-  /// issue #213 fills in (a manual "in a meeting" toggle and "a calendar event is
-  /// happening now") via [AssistantController.setInMeeting]; always `false` until then.
-  final bool inMeeting;
+  /// This display's manual do-not-disturb (touch or voice), or null (issue #213).
+  final DndManual? dndManual;
+
+  /// The manual "I'm in a meeting" toggle, or null when off (issue #213).
+  final MeetingToggle? meetingManual;
+
+  /// Whether a calendar event happening now counts as a meeting on this display
+  /// (Settings → Do not disturb; on by default in the office).
+  final bool calendarMeetings;
+
+  /// The household calendar's timed event happening now (from the Core's agenda push),
+  /// or null.
+  final CalendarMeeting? calendarMeeting;
+
+  /// When the household quiet time (set on the Core) ends, or null when there is none.
+  final DateTime? quietUntil;
+
+  /// Whether a meeting is on right now: the manual toggle, or — when this display counts
+  /// them — a calendar event happening now. The one meeting signal, read by
+  /// [WakeWordMode.offDuringMeetings] and by do-not-disturb ([dnd]).
+  bool get inMeeting =>
+      meetingManual != null || (calendarMeetings && calendarMeeting != null);
+
+  /// This display's do-not-disturb right now — the single source of truth (issue #213),
+  /// combined in one place ([resolveDnd]): the manual setting, the household quiet
+  /// time, a meeting ([inMeeting]) and sleep hours ([sleepActive]). Pushed to the
+  /// engine (and through it to the Core, which holds banners) by the controller, and
+  /// shown as the moon in the status chip. Expired inputs are cleared by the controller.
+  DndStatus get dnd => resolveDnd(
+    manual: dndManual,
+    sleepHours: sleepActive,
+    meeting: inMeeting,
+    meetingEnds:
+        meetingManual?.until ??
+        (calendarMeetings ? calendarMeeting?.end : null),
+    quietUntil: quietUntil,
+  );
 
   /// Whether Android has cut the microphone: the system mic mute (the hardware Mute
   /// button on stock Android) or this app's recording being silenced (`mic_silenced`).
@@ -524,8 +578,8 @@ class AssistantState {
   }
 
   /// Whether sleep hours are in effect right now: turned on, and inside the night
-  /// window. The reusable "is it sleep hours?" answer (do-not-disturb, #213, reads it
-  /// through [AssistantController.inSleepHours]).
+  /// window. The reusable "is it sleep hours?" answer (one of do-not-disturb's inputs,
+  /// [dnd], issue #213).
   bool get sleepActive => sleepHoursEnabled && scheduledNight;
 
   /// Whether the wake word is listening right now — the single source of truth for the
@@ -831,7 +885,15 @@ class AssistantState {
     bool? sleepDarkOff,
     IdleScreen? idleScreen,
     WakeWordMode? wakeWordMode,
-    bool? inMeeting,
+    DndManual? dndManual,
+    bool clearDndManual = false,
+    MeetingToggle? meetingManual,
+    bool clearMeetingManual = false,
+    bool? calendarMeetings,
+    CalendarMeeting? calendarMeeting,
+    bool clearCalendarMeeting = false,
+    DateTime? quietUntil,
+    bool clearQuietUntil = false,
     bool? micMuted,
     bool? muteButtonOff,
     AgendaEvent? nextEvent,
@@ -896,7 +958,15 @@ class AssistantState {
       sleepDarkOff: sleepDarkOff ?? this.sleepDarkOff,
       idleScreen: idleScreen ?? this.idleScreen,
       wakeWordMode: wakeWordMode ?? this.wakeWordMode,
-      inMeeting: inMeeting ?? this.inMeeting,
+      dndManual: clearDndManual ? null : (dndManual ?? this.dndManual),
+      meetingManual: clearMeetingManual
+          ? null
+          : (meetingManual ?? this.meetingManual),
+      calendarMeetings: calendarMeetings ?? this.calendarMeetings,
+      calendarMeeting: clearCalendarMeeting
+          ? null
+          : (calendarMeeting ?? this.calendarMeeting),
+      quietUntil: clearQuietUntil ? null : (quietUntil ?? this.quietUntil),
       micMuted: micMuted ?? this.micMuted,
       muteButtonOff: muteButtonOff ?? this.muteButtonOff,
       nextEvent: clearNextEvent ? null : (nextEvent ?? this.nextEvent),
@@ -957,7 +1027,11 @@ class AssistantController extends ChangeNotifier {
     TouchTurnStarter? startTouchTurn,
     WakeListeningSink? setWakeWordListening,
     MicPauseSink? setMicPaused,
+    DndSink? setDoNotDisturb,
+    DndPersist? persistDnd,
   }) : _config = config,
+       _setDoNotDisturb = setDoNotDisturb,
+       _persistDnd = persistDnd,
        _startTouchTurn = startTouchTurn,
        _setWakeWordListening = setWakeWordListening,
        _setMicPaused = setMicPaused,
@@ -1149,6 +1223,23 @@ class AssistantController extends ChangeNotifier {
   /// The last value pushed through [_setMicPaused] (null = never pushed).
   bool? _pushedMicPaused;
 
+  /// Hands the resolved do-not-disturb to the engine (see [DndSink]).
+  final DndSink? _setDoNotDisturb;
+
+  /// The last do-not-disturb pushed through [_setDoNotDisturb] (null = never pushed).
+  DndStatus? _pushedDnd;
+
+  /// Saves the manual do-not-disturb + meeting toggle (see [DndPersist]).
+  final DndPersist? _persistDnd;
+
+  /// Fires when the next do-not-disturb input runs out (a manual end time, a meeting,
+  /// the quiet time, a calendar event starting or ending).
+  Timer? _dndTimer;
+
+  /// The household's next calendar event's end, when the agenda push carried one —
+  /// with [AssistantState.nextEvent]'s start, the calendar meeting that begins next.
+  DateTime? _nextEventEnd;
+
   /// The current global font scale, mirrored from [AppSettings.fontScale] so the pushed
   /// font context reports the live value and whether it is at the min/max bound. Updated
   /// by the app shell via [updateFontScale] after each voice adjustment.
@@ -1200,6 +1291,9 @@ class AssistantController extends ChangeNotifier {
     _pushedWakeListening = null;
     _pushedMicPaused = null;
     _syncWakeListening();
+    // Do not disturb (issue #213): the engine keeps the last state across restarts too.
+    _pushedDnd = null;
+    _syncDnd();
     // Seed the native font context before the first turn so its `audio-start` already
     // carries the current global scale (and `scalable`). Pushed here — well ahead of any
     // turn — so the value is read, not raced, when the turn stamps `screen.font`.
@@ -1622,6 +1716,10 @@ class AssistantController extends ChangeNotifier {
         // [WakeWordEvent.recipeAction] string (same carrier as font adjust). Routed
         // through the same methods a touch uses.
         _applyMusicScreen(e.recipeAction);
+      case WakeWordEventKind.doNotDisturb:
+        // Voice "do not disturb for two hours" / "I'm in a meeting" (issue #213). The
+        // command rides the generic [WakeWordEvent.recipeAction] string as JSON.
+        _applyVoiceDnd(e.recipeAction);
       case WakeWordEventKind.fontAdjust:
         // Voice "increase font" / "decrease font". The direction rides the generic
         // [WakeWordEvent.recipeAction] string (same carrier as recipe scroll). The app
@@ -2170,15 +2268,188 @@ class AssistantController extends ChangeNotifier {
     _emit(_state.copyWith(wakeWordMode: mode));
   }
 
-  /// Whether a meeting is on right now, for [WakeWordMode.offDuringMeetings]. The hook
-  /// issue #213 fills in (a manual "in a meeting" toggle, and a calendar event that is
-  /// happening now); nothing sets it yet, so it stays `false`.
+  /// Whether a meeting is on right now (see [AssistantState.inMeeting]): the manual
+  /// toggle, or a calendar event happening now when this display counts them.
   bool get inMeeting => _state.inMeeting;
 
-  /// Set whether a meeting is on (see [inMeeting]). For issue #213.
-  void setInMeeting(bool on) {
-    if (on == _state.inMeeting) return;
-    _emit(_state.copyWith(inMeeting: on));
+  /// The manual "I'm in a meeting" toggle (touch). On lasts until turned off.
+  void setInMeeting(bool on) => setMeeting(on: on);
+
+  /// The manual "I'm in a meeting" toggle (touch or voice): on until [until] (or until
+  /// turned off), or off.
+  void setMeeting({required bool on, DateTime? until}) {
+    final next = on ? MeetingToggle(until: until) : null;
+    if (next == _state.meetingManual) return;
+    _emit(
+      next == null
+          ? _state.copyWith(clearMeetingManual: true)
+          : _state.copyWith(meetingManual: next),
+    );
+    _persistDnd?.call(manual: _state.dndManual, meeting: _state.meetingManual);
+  }
+
+  /// This display's resolved do-not-disturb (see [AssistantState.dnd]).
+  DndStatus get dnd => _state.dnd;
+
+  /// Turn this display's do-not-disturb on (until [until], or until turned off) or off
+  /// (touch or voice). It overrides sleep hours and meetings: turned off during sleep
+  /// hours it stays off until sleep hours end. The household quiet time is set on the
+  /// Core and isn't ended here.
+  void setDoNotDisturb({required bool on, DateTime? until}) {
+    final auto = _state.sleepActive || _state.inMeeting;
+    final next = DndManual(on: on, until: on ? until : null, autoAtSet: auto);
+    _emit(_state.copyWith(dndManual: next));
+    _persistDnd?.call(manual: _state.dndManual, meeting: _state.meetingManual);
+  }
+
+  /// Restore the saved manual do-not-disturb + meeting toggle and the "calendar events
+  /// count as meetings" setting (at start and on a settings change). Ones that ran out
+  /// while the app was closed are dropped on the next resolve.
+  void updateDndSettings({
+    required bool calendarMeetings,
+    DndManual? manual,
+    MeetingToggle? meeting,
+    bool restore = false,
+  }) {
+    var next = _state.copyWith(calendarMeetings: calendarMeetings);
+    if (restore) {
+      next = next.copyWith(
+        dndManual: manual,
+        clearDndManual: manual == null,
+        meetingManual: meeting,
+        clearMeetingManual: meeting == null,
+      );
+    }
+    _emit(next);
+  }
+
+  /// The household quiet time pushed by the Core (`anamanti-quiet-time`): it ends at
+  /// [until], or there is none (null).
+  void applyQuietTime(DateTime? until) {
+    final now = _clock();
+    final next = until != null && until.isAfter(now) ? until : null;
+    if (next == _state.quietUntil) return;
+    _emit(
+      next == null
+          ? _state.copyWith(clearQuietUntil: true)
+          : _state.copyWith(quietUntil: next),
+    );
+  }
+
+  /// A voice do-not-disturb command from the Core (`anamanti-dnd`, as JSON:
+  /// `{"set": "dnd" | "meeting", "on": bool, "until_ms"?: epoch ms}`).
+  void _applyVoiceDnd(String json) {
+    final Object? v;
+    try {
+      v = jsonDecode(json);
+    } catch (_) {
+      return;
+    }
+    if (v is! Map || v['on'] is! bool) return;
+    final on = v['on'] as bool;
+    final ms = v['until_ms'];
+    final until = ms is num
+        ? DateTime.fromMillisecondsSinceEpoch(ms.toInt())
+        : null;
+    switch (v['set']) {
+      case 'dnd':
+        setDoNotDisturb(on: on, until: until);
+      case 'meeting':
+        setMeeting(on: on, until: until);
+    }
+  }
+
+  /// Clear inputs that ran out (at the clock's now) and a manual setting the rule says
+  /// no longer applies (see [DndStatus.manualSpent]). Called on every emit.
+  AssistantState _reconcileDnd(AssistantState next) {
+    final now = _clock();
+    var s = next;
+    var persist = false;
+    if (s.meetingManual?.expiredAt(now) ?? false) {
+      s = s.copyWith(clearMeetingManual: true);
+      persist = true;
+    }
+    if (s.quietUntil != null && !now.isBefore(s.quietUntil!)) {
+      s = s.copyWith(clearQuietUntil: true);
+    }
+    final cal = s.calendarMeeting;
+    if (cal != null && !now.isBefore(cal.end)) {
+      s = s.copyWith(clearCalendarMeeting: true);
+    }
+    // The next event has started: it is the meeting happening now.
+    final upcoming = s.nextEvent;
+    final upcomingEnd = _nextEventEnd;
+    if (s.calendarMeeting == null &&
+        upcoming != null &&
+        upcomingEnd != null &&
+        !now.isBefore(upcoming.start) &&
+        now.isBefore(upcomingEnd)) {
+      s = s.copyWith(
+        calendarMeeting: CalendarMeeting(
+          title: upcoming.title,
+          end: upcomingEnd,
+        ),
+      );
+    }
+    final manual = s.dndManual;
+    if (manual != null) {
+      final spent = resolveDnd(
+        manual: manual,
+        sleepHours: s.sleepActive,
+        meeting: s.inMeeting,
+        now: now,
+      ).manualSpent;
+      if (spent) {
+        s = s.copyWith(clearDndManual: true);
+        persist = true;
+      }
+    }
+    if (persist && !identical(s, next)) {
+      // Saved after the state lands (this runs inside [_emit]).
+      scheduleMicrotask(
+        () => _persistDnd?.call(
+          manual: _state.dndManual,
+          meeting: _state.meetingManual,
+        ),
+      );
+    }
+    return s;
+  }
+
+  /// Push the resolved do-not-disturb to the engine when it changes, and re-arm the
+  /// timer for the next input that runs out.
+  void _syncDnd() {
+    final dnd = _state.dnd;
+    final sink = _setDoNotDisturb;
+    if (sink != null && dnd != _pushedDnd) {
+      _pushedDnd = dnd;
+      try {
+        sink(
+          active: dnd.active,
+          reason: dnd.reason?.wireName ?? '',
+          untilMs: dnd.until?.millisecondsSinceEpoch ?? 0,
+        );
+      } catch (e) {
+        debugPrint('do not disturb unavailable: $e');
+      }
+    }
+    final now = _clock();
+    final ends = <DateTime?>[
+      _state.dndManual?.until,
+      _state.meetingManual?.until,
+      _state.quietUntil,
+      _state.calendarMeeting?.end,
+      if (_nextEventEnd != null) _state.nextEvent?.start,
+      if (_state.calendarMeeting == null) _nextEventEnd,
+    ].whereType<DateTime>().where((t) => t.isAfter(now)).toList()..sort();
+    _dndTimer?.cancel();
+    _dndTimer = null;
+    if (ends.isNotEmpty) {
+      _dndTimer = Timer(ends.first.difference(now), () {
+        _dndTimer = null;
+        _emit(_state);
+      });
+    }
   }
 
   /// Touch to talk (issue #206): start a turn as if the wake word had fired — the
@@ -2236,7 +2507,7 @@ class AssistantController extends ChangeNotifier {
   }
 
   /// Whether this display is in its sleep hours right now — the reusable check for
-  /// features that should stay quiet at night (do-not-disturb, #213).
+  /// features that should stay quiet at night (one of do-not-disturb's inputs, #213).
   bool get inSleepHours => _state.sleepActive;
 
   /// A touch on the screen. During sleep hours (with nothing else on screen) it shows the
@@ -2260,12 +2531,18 @@ class AssistantController extends ChangeNotifier {
   /// empty = nothing coming up) into the clock face's next-event slot.
   void applyAgendaPush(String json) {
     final next = AgendaEvent.tryParse(json);
-    if (next == _state.nextEvent) return;
-    _emit(
-      next == null
-          ? _state.copyWith(clearNextEvent: true)
-          : _state.copyWith(nextEvent: next),
-    );
+    // Issue #213: the next event's end and the event happening now (the calendar
+    // meeting signal) ride the same push.
+    final agenda = AgendaMeetings.tryParse(json);
+    _nextEventEnd = agenda.nextEnd;
+    final now = agenda.now;
+    var s = next == null
+        ? _state.copyWith(clearNextEvent: true)
+        : _state.copyWith(nextEvent: next);
+    s = now == null
+        ? s.copyWith(clearCalendarMeeting: true)
+        : s.copyWith(calendarMeeting: now);
+    _emit(s);
   }
 
   /// Take the engine's alarm list (issue #212): the alarms, the clock face's next
@@ -2578,8 +2855,9 @@ class AssistantController extends ChangeNotifier {
 
   void _emit(AssistantState next) {
     if (_disposed) return;
-    _state = next;
+    _state = _reconcileDnd(next);
     _syncMusicContext();
+    _syncDnd();
     // Wake word on/off follows the setting, meetings, sleep hours and the muted mic;
     // the mic itself closes in the dark (lightsOut) and reopens on a touch.
     _syncWakeListening();
@@ -2627,6 +2905,7 @@ class AssistantController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _dndTimer?.cancel();
     _nightTick?.cancel();
     _sunriseTimer?.cancel();
     _sleepPeekTimer?.cancel();

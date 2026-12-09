@@ -325,6 +325,11 @@ pub enum TurnUpdate {
     /// on-screen font scale up or down. Handled by the UI (device-local, persisted), so it
     /// does not change the turn's state machine.
     Font(protocol::FontCommand),
+    /// A device-action **do-not-disturb** command relayed from the orchestrator's
+    /// `do_not_disturb` tool (issue #213): this display's manual setting or meeting.
+    /// Handled by the UI (which owns and combines the inputs), so it does not change the
+    /// turn's state machine.
+    Dnd(protocol::DndCommand),
     /// The orchestrator asked the device to **listen for a follow-up** after its reply.
     /// The payload is `(depth, wait_secs)`: the chain depth the follow-up turn should
     /// carry, and how long to keep the mic open for input before sleeping (longer after
@@ -561,6 +566,13 @@ where
         types::FONT => {
             if let Some(cmd) = event.font_command() {
                 on_update(TurnUpdate::Font(cmd));
+            }
+        }
+        // A voice do-not-disturb / meeting command for this display (issue #213). The UI
+        // owns the setting, so just surface it.
+        types::DND => {
+            if let Some(cmd) = event.dnd_command_of() {
+                on_update(TurnUpdate::Dnd(cmd));
             }
         }
         // The orchestrator's reply to an enrollment capture (sample/verify). The enroll

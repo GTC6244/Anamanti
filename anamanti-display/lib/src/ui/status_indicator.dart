@@ -6,6 +6,9 @@
 // (touch to talk still works), and a "Mic off" pill replaces the idle dot while
 // Android has muted the microphone (e.g. the hardware Mute button) or the display has
 // closed it for the dark (`AssistantState.micPaused`).
+//
+// Issue #213: a small moon rides beside the chip while this display is in do-not-disturb
+// (`AssistantState.dnd`): notifications wait, timers ring without speaking.
 
 import 'package:flutter/material.dart';
 
@@ -22,34 +25,50 @@ class StatusIndicator extends StatelessWidget {
   /// The mic-off glyph's color: quiet, like the healthy dot's neighbours.
   static const wakeOffColor = Color(0xFFFFD59E);
 
+  /// The do-not-disturb moon's color: a soft lavender.
+  static const dndColor = Color(0xFFC5B8FF);
+
   @override
   Widget build(BuildContext context) {
     final chip = _chip();
-    // Wake word off but the mic works: a small mic-off glyph beside the chip, so it's
-    // clear the display won't answer its wake word (a long-press still talks).
-    if (state.wakeWordListening || state.micOff) return chip;
+    final glyphs = <Widget>[
+      // Do not disturb: a small moon, so it's clear notifications are waiting.
+      if (state.dnd.active)
+        _glyph(
+          const Key('status-dnd'),
+          Icons.nightlight_round,
+          'Do not disturb',
+          dndColor,
+        ),
+      // Wake word off but the mic works: a small mic-off glyph beside the chip, so it's
+      // clear the display won't answer its wake word (a long-press still talks).
+      if (!state.wakeWordListening && !state.micOff)
+        _glyph(
+          const Key('status-wake-off'),
+          Icons.mic_off,
+          'Wake word off',
+          wakeOffColor,
+        ),
+    ];
+    if (glyphs.isEmpty) return chip;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          key: const Key('status-wake-off'),
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.35),
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(
-            Icons.mic_off,
-            size: 14,
-            semanticLabel: 'Wake word off',
-            color: wakeOffColor,
-          ),
-        ),
-        const SizedBox(width: 8),
+        for (final g in glyphs) ...[g, const SizedBox(width: 8)],
         chip,
       ],
     );
   }
+
+  Widget _glyph(Key key, IconData icon, String label, Color color) => Container(
+    key: key,
+    padding: const EdgeInsets.all(4),
+    decoration: BoxDecoration(
+      color: Colors.black.withValues(alpha: 0.35),
+      shape: BoxShape.circle,
+    ),
+    child: Icon(icon, size: 14, semanticLabel: label, color: color),
+  );
 
   Widget _chip() {
     final (color, label, icon) = _describe(state);

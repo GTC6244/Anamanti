@@ -11,8 +11,10 @@
 //! reachable — asks the orchestrator (over a fresh Wyoming socket, same mDNS path a
 //! turn uses) to synthesize "Time's up for {name}" with Piper and plays that audio
 //! through the same `PlaybackSink`, right after the bell. When the Mac is offline the
-//! timer is bell-only. The alarm then **repeats every [`ALARM_REPEAT`]** (bell + the
-//! cached voice, no further Mac round-trips) until the timer is turned off — by voice
+//! timer is bell-only, and so it is while the display is in do-not-disturb (issue #213:
+//! the bell still rings, the spoken "Time's up" is skipped). The alarm then **repeats
+//! every [`ALARM_REPEAT`]** (bell + the cached voice, no further Mac round-trips) until
+//! the timer is turned off — by voice
 //! on any display (the Core drops it from the list), or by this display's "Cancel
 //! timer" button ([`dismiss_timer`]). A repeat is skipped while a voice turn is in
 //! flight so the alarm never talks over the user or the reply.
@@ -240,6 +242,16 @@ impl TimerManager {
             loop {
                 if !inner.turn_active.load(Ordering::SeqCst) {
                     pb.submit_pcm(&bell, bell_rate);
+                    // Do not disturb (issue #213): the bell rings (the timer was set on
+                    // purpose), but the spoken "Time's up" is skipped.
+                    let speak = crate::engine::dnd::speaks_announcements(
+                        &crate::engine::dnd::current(),
+                        crate::engine::dnd::now_ms(),
+                    );
+                    if first && !speak {
+                        first = false;
+                        log::info!("timer voice announcement skipped ({phrase:?}): do not disturb");
+                    }
                     if first {
                         first = false;
                         match synthesize_via_orchestrator(

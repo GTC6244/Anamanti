@@ -46,6 +46,7 @@ pub async fn run<F>(
     let channel = Channel {
         label: "wakeword",
         hello: WyomingEvent::hello_wakeword(device_id, "", device_name),
+        stamp_hello: None,
         outbound: None,
     };
     push_channel::run(
