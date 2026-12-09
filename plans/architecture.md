@@ -571,7 +571,7 @@ predictable memory use and no GC pauses under the 1 GB limit.
   engine loop serves through the **same** `Network::on_wake_word` as a detection (so it
   barges in the same way). Every ordinary turn's `audio-start` carries `wake: "word"` or
   `"touch"` (none on a follow-up); the Core records it as `timing.wake` in the chat log
-  (Conversations chip). `set_wake_word_listening(false)` makes the engine skip wake-word
+  (Conversations chip), and ignores any other value. `set_wake_word_listening(false)` makes the engine skip wake-word
   inference entirely while capture keeps running; the display resolves it in
   `AssistantState.wakeWordListening` (per-display mode: always / off / during meetings /
   during sleep hours, plus a muted mic).

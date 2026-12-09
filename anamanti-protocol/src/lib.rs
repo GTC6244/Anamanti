@@ -1586,14 +1586,16 @@ pub const WAKE_WORD: &str = "word";
 /// mic button, or a touch barge-in during a reply) — issue #206.
 pub const WAKE_TOUCH: &str = "touch";
 
-/// How an `audio-start` says its turn was started (`"word"` / `"touch"`), or `None`
-/// when absent: a follow-up turn, or an older display that doesn't stamp it.
-pub fn wake_source(data: &Value) -> Option<&str> {
-    data.as_object()
-        .and_then(|o| o.get("wake"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+/// How an `audio-start` says its turn was started: [`WAKE_WORD`] or [`WAKE_TOUCH`].
+/// `None` when absent (a follow-up turn, or an older display that doesn't stamp it)
+/// and for any other value: the Core logs this and records it in the chat log, so a
+/// display can't put an arbitrary string there.
+pub fn wake_source(data: &Value) -> Option<&'static str> {
+    match data.as_object()?.get("wake")?.as_str()?.trim() {
+        WAKE_WORD => Some(WAKE_WORD),
+        WAKE_TOUCH => Some(WAKE_TOUCH),
+        _ => None,
+    }
 }
 
 /// Pull the follow-up listen window (seconds) the device echoed on an `audio-start`

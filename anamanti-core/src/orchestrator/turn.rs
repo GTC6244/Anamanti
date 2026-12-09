@@ -132,6 +132,8 @@ mod tests {
         let word = start(protocol::WAKE_WORD);
         assert_eq!(touch.wake.as_deref(), Some("touch"));
         assert_eq!(word.wake.as_deref(), Some("word"));
+        // Any other value is ignored rather than logged and stored in the chat log.
+        assert_eq!(start("voice").wake, None);
         // Otherwise a touch turn is parsed exactly like a wake-word turn.
         assert_eq!(
             TurnStart {

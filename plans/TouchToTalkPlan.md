@@ -42,6 +42,8 @@ the TV or from talking in your sleep.
   Rust test `a_touch_start_sends_the_wake_word_audio_start_marked_touch`). The Core reads
   it into `TurnStart.wake` → `TurnTiming.wake` in the chat log, and Conversations shows a
   "Touch" / "Wake word" chip. Optional on the wire: old displays and Cores interoperate.
+  `wake_source` reads only `"word"` / `"touch"`; any other value counts as absent, so a
+  display can't write an arbitrary string into the Core's log or chat log.
 - **Wake word off = no inference.** `set_wake_word_listening(bool)` (FRB, sync, global,
   survives engine restarts). While off the loop skips `detector.push_audio` entirely (no
   `tract` passes) and only emits plain level events; capture keeps running so a touch

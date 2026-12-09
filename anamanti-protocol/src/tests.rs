@@ -483,6 +483,14 @@ async fn wake_source_is_stamped_and_read_back() {
         wake_source(&base.clone().with_wake(WAKE_WORD).data),
         Some("word")
     );
+    // Only the two known values are read; anything else counts as absent, so a
+    // display can't put an arbitrary string into the Core's log and chat log.
+    for odd in ["  touch  ", "TOUCH", "voice", "x".repeat(10_000).as_str()] {
+        let expected = (odd == "  touch  ").then_some(WAKE_TOUCH);
+        assert_eq!(wake_source(&json!({ "wake": odd })), expected, "{odd:.12}");
+    }
+    assert_eq!(wake_source(&json!({ "wake": 1 })), None);
+    assert_eq!(wake_source(&json!("touch")), None);
     // Only the `wake` key differs from a plain audio-start.
     let mut stripped = touch.clone();
     stripped.data.as_object_mut().unwrap().remove("wake");
