@@ -912,6 +912,28 @@ pub async fn music_control(
     ok_message(&resp, "music control failed")
 }
 
+/// Add, change (`op` = `"save"`; id 0 adds it, ringing on this display) or delete
+/// (`op` = `"delete"`) an alarm from the display's Alarms screen (issue #212). Returns the
+/// Core's confirmation; an in-band failure (bad time, gone alarm) is an `Err` carrying
+/// its speakable reason.
+pub async fn alarm_edit(
+    cache: &EndpointCache,
+    timeout: Duration,
+    preferred: Option<&str>,
+    op: &str,
+    alarm: &super::protocol::SharedAlarm,
+    device_id: &str,
+) -> Result<String> {
+    let endpoint = resolve(cache, timeout, preferred).await?;
+    let resp = round_trip(&endpoint, WyomingEvent::alarm_edit(op, alarm, device_id)).await?;
+    if resp.event_type != types::ALARM_RESULT {
+        return Err(anyhow!(
+            "this Anamanti Core doesn't manage alarms yet (update it)"
+        ));
+    }
+    ok_message(&resp, "the alarm couldn't be saved")
+}
+
 /// Delete a speaker profile; returns whether one was removed.
 pub async fn delete_speaker(
     cache: &EndpointCache,

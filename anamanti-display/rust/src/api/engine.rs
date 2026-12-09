@@ -271,6 +271,11 @@ pub enum WakeWordEventKind {
     TimerFinished,
     /// Phase 2: a running timer was cancelled. `timer_id` identifies it.
     TimerCancelled,
+    /// The alarm clock (issue #212): the household alarm list changed, or one of this
+    /// display's alarms started/stopped ringing or was snoozed. `alarms_json` carries
+    /// the whole list (each alarm's fields plus `status` and `next_ms`; `own` marks the
+    /// ones that ring here).
+    Alarms,
     /// Recipe mode: the orchestrator pushed a parsed recipe to show on the display's
     /// 3-tab recipe screen. `recipe_json` carries the recipe as a JSON string (title,
     /// summary, source_url, image_url, servings, total_time, ingredients[], steps[])
@@ -419,6 +424,8 @@ pub struct WakeWordEvent {
     /// The enrollment-step result as a JSON string (`EnrollResult`); empty for every
     /// other kind. The enroll screen decodes it to show progress / the verify outcome.
     pub enroll_json: String,
+    /// The household alarm list as a JSON array (`Alarms`); empty for every other kind.
+    pub alarms_json: String,
 }
 
 impl WakeWordEvent {
@@ -449,6 +456,7 @@ impl WakeWordEvent {
             place_json: String::new(),
             recipe_action: String::new(),
             enroll_json: String::new(),
+            alarms_json: String::new(),
         }
     }
 
@@ -597,6 +605,13 @@ impl WakeWordEvent {
         Self {
             timer_id: id,
             ..Self::base(WakeWordEventKind::TimerCancelled)
+        }
+    }
+
+    pub(crate) fn alarms(alarms_json: String) -> Self {
+        Self {
+            alarms_json,
+            ..Self::base(WakeWordEventKind::Alarms)
         }
     }
 
@@ -756,6 +771,36 @@ pub fn update_diagnostics_tuning(gain_db: f32, threshold: f32, active_threshold:
 #[frb(sync)]
 pub fn dismiss_timer(id: u32) {
     crate::engine::timer::dismiss_timer(id);
+}
+
+/// Keep this display's alarm list in `dir` and load the saved copy (issue #212). Call
+/// once at boot, before the engine starts: the alarms then ring from the saved list even
+/// if the Core never answers.
+#[frb(sync)]
+pub fn set_alarm_store_dir(dir: String) {
+    crate::engine::alarm::set_store_dir(&dir);
+}
+
+/// The household alarm list as JSON (each alarm plus `status` and `next_ms`), as of now
+/// — the same shape as the `Alarms` event, for the UI to read before the first event.
+#[frb(sync)]
+pub fn alarms_snapshot() -> String {
+    crate::engine::alarm::snapshot_json()
+}
+
+/// Snooze ringing alarm `id` — the ringing screen's big Snooze button. `minutes` 0 =
+/// the alarm's own snooze length. Works with the Core offline (it hears about it on the
+/// next connection). Returns whether the alarm was ringing (or snoozed).
+#[frb(sync)]
+pub fn snooze_alarm(id: u32, minutes: u32) -> bool {
+    crate::engine::alarm::act(id, crate::wyoming::protocol::AlarmAction::Snooze, minutes)
+}
+
+/// Stop ringing (or snoozed) alarm `id` — the ringing screen's Stop (hold or swipe). A
+/// repeating alarm keeps its next occurrence; a one-off turns off. Works offline.
+#[frb(sync)]
+pub fn stop_alarm(id: u32) -> bool {
+    crate::engine::alarm::act(id, crate::wyoming::protocol::AlarmAction::Stop, 0)
 }
 
 /// Touch to talk (issue #206): start a turn exactly as if the wake word had fired —
@@ -1263,11 +1308,22 @@ pub fn start_notify_channel(
                     device_id,
                     device_name,
                     running,
-                    // This display's "Cancel timer" dismissals, up to the Core.
-                    crate::engine::timer::dismiss_outbound(),
-                    // The household list: run this display's timers from it.
-                    |timers| {
-                        crate::engine::timer::apply_core_timers(timers);
+                    // This display's "Cancel timer" dismissals and alarm snoozes/stops,
+                    // up to the Core.
+                    vec![
+                        crate::engine::timer::dismiss_outbound(),
+                        crate::engine::alarm::actions_outbound(),
+                    ],
+                    // The household lists: run this display's timers and alarms from them.
+                    |push| {
+                        match push {
+                            crate::wyoming::timers_channel::TimersPush::Timers(t) => {
+                                crate::engine::timer::apply_core_timers(t)
+                            }
+                            crate::wyoming::timers_channel::TimersPush::Alarms(a) => {
+                                crate::engine::alarm::apply_core_alarms(a)
+                            }
+                        }
                         true
                     },
                 )

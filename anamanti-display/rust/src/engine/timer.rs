@@ -377,7 +377,7 @@ pub fn current_dismissals() -> WyomingEvent {
 pub fn dismiss_outbound() -> Outbound {
     Outbound {
         changes: dismiss_changes().subscribe(),
-        frame: Box::new(current_dismissals),
+        frames: Box::new(|| vec![current_dismissals()]),
     }
 }
 
@@ -413,7 +413,7 @@ fn repeat_interval(played: Duration) -> Duration {
 /// louder alarm; ~0.95 is about +8.7 dB while leaving headroom against clipping).
 const ALARM_PEAK: f32 = 0.95;
 
-fn alarm_pcm() -> (Vec<i16>, u32) {
+pub(crate) fn alarm_pcm() -> (Vec<i16>, u32) {
     const RATE: u32 = crate::audio::TARGET_SAMPLE_RATE;
     const STRIKES: u32 = 2;
     const STRIKE_MS: u32 = 1100; // strike + ring-out
@@ -473,15 +473,32 @@ fn announce_phrase(label: Option<&str>) -> String {
 
 /// Ask the orchestrator to synthesize `text` (Piper) and return the audio as mono
 /// `i16` PCM + its sample rate, so a ringing alarm can replay it on every repeat
-/// without another round-trip. Opens a fresh Wyoming socket to the mDNS-resolved host,
-/// sends one `anamanti-speak` frame, then collects the `audio-start`/`audio-chunk`…/
-/// `audio-stop` reply. Errors (offline, no host, dropped socket) are returned so the
-/// caller can degrade to bell-only.
+/// without another round-trip. Errors (offline, no host, dropped socket) are returned
+/// so the caller can degrade to bell-only.
 async fn synthesize_via_orchestrator(
     cache: &EndpointCache,
     discovery_timeout: Duration,
     preferred: Option<&str>,
     text: &str,
+) -> anyhow::Result<(Vec<i16>, u32)> {
+    speak_request(
+        cache,
+        discovery_timeout,
+        preferred,
+        &WyomingEvent::speak(text),
+    )
+    .await
+}
+
+/// Send one spoken-audio request to the orchestrator — `anamanti-speak` (a timer's
+/// "Time's up"), `anamanti-briefing` (an alarm's morning briefing) — over a fresh
+/// Wyoming socket to the mDNS-resolved host, and collect the `audio-start` /
+/// `audio-chunk`… / `audio-stop` reply as mono `i16` PCM + its sample rate.
+pub(crate) async fn speak_request(
+    cache: &EndpointCache,
+    discovery_timeout: Duration,
+    preferred: Option<&str>,
+    request: &WyomingEvent,
 ) -> anyhow::Result<(Vec<i16>, u32)> {
     let endpoint = resolve(cache, discovery_timeout, preferred).await?;
     let stream = TcpStream::connect(endpoint.socket_addr()).await?;
@@ -489,26 +506,33 @@ async fn synthesize_via_orchestrator(
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
 
-    protocol::write_event(&mut write_half, &WyomingEvent::speak(text)).await?;
+    protocol::write_event(&mut write_half, request).await?;
 
     let mut rate = crate::audio::TARGET_SAMPLE_RATE;
     let mut pcm = Vec::new();
-    while let Some(ev) = protocol::read_event(&mut reader).await? {
-        match ev.event_type.as_str() {
-            types::AUDIO_START => {
-                if let Some(fmt) = protocol::audio_format(&ev.data) {
-                    rate = fmt.rate;
+    // Bounded, so a Core that never answers can't hold the task forever.
+    let read = async {
+        while let Some(ev) = protocol::read_event(&mut reader).await? {
+            match ev.event_type.as_str() {
+                types::AUDIO_START => {
+                    if let Some(fmt) = protocol::audio_format(&ev.data) {
+                        rate = fmt.rate;
+                    }
                 }
-            }
-            types::AUDIO_CHUNK => {
-                if let Some(payload) = &ev.payload {
-                    pcm.extend(decode_pcm_i16(payload));
+                types::AUDIO_CHUNK => {
+                    if let Some(payload) = &ev.payload {
+                        pcm.extend(decode_pcm_i16(payload));
+                    }
                 }
+                types::AUDIO_STOP => break,
+                _ => {} // ignore any other frames on this out-of-band socket
             }
-            types::AUDIO_STOP => break,
-            _ => {} // ignore any other frames on this out-of-band socket
         }
-    }
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(60), read)
+        .await
+        .map_err(|_| anyhow::anyhow!("orchestrator took too long to answer"))??;
     anyhow::ensure!(!pcm.is_empty(), "orchestrator returned no audio");
     Ok((pcm, rate))
 }
@@ -607,7 +631,7 @@ mod tests {
         pending_dismissals().lock().unwrap().insert(77);
         publish_dismissals();
         assert!(out.changes.has_changed().unwrap());
-        let ev = (out.frame)();
+        let ev = (out.frames)().remove(0);
         assert_eq!(ev.event_type, types::TIMER_DISMISS);
         assert!(ev.timer_dismiss_ids().unwrap().contains(&77));
         // A list sent before the Core saw the dismissal still has it: it stays pending
@@ -615,7 +639,7 @@ mod tests {
         // engine that starts later.
         apply_core_timers(vec![shared(77, 0, true)]);
         assert!(pending_dismissals().lock().unwrap().contains(&77));
-        assert!((out.frame)().timer_dismiss_ids().unwrap().contains(&77));
+        assert!((out.frames)()[0].timer_dismiss_ids().unwrap().contains(&77));
         assert_eq!(latest().lock().unwrap().as_ref().map(|l| l[0].id), Some(77));
         // The Core's list no longer has it: confirmed, so it is forgotten.
         apply_core_timers(vec![]);

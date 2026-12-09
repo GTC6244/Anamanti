@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `ambient_light`, `base`, `camera_context`, `connecting`, `detected`, `disconnected`, `dismiss_camera`, `dismiss_place`, `dismiss_recipe`, `dismiss_weather`, `engine_target`, `enroll_result`, `error`, `font_adjust`, `level_diag`, `level`, `listening_followup`, `mic_muted`, `music_screen`, `mute_button`, `presence`, `recipe_navigate`, `recipe_scroll`, `recipe_step`, `reply_token`, `show_camera`, `show_place`, `show_recipe`, `show_weather`, `speaking_done`, `speaking`, `start_channel`, `started`, `status`, `stop_channel`, `stopped`, `streaming`, `timer_cancelled`, `timer_finished`, `timer_started`, `touch_turn`, `transcript`, `weather_current`
+// These functions are ignored because they are not marked as `pub`: `alarms`, `ambient_light`, `base`, `camera_context`, `connecting`, `detected`, `disconnected`, `dismiss_camera`, `dismiss_place`, `dismiss_recipe`, `dismiss_weather`, `engine_target`, `enroll_result`, `error`, `font_adjust`, `level_diag`, `level`, `listening_followup`, `mic_muted`, `music_screen`, `mute_button`, `presence`, `recipe_navigate`, `recipe_scroll`, `recipe_step`, `reply_token`, `show_camera`, `show_place`, `show_recipe`, `show_weather`, `speaking_done`, `speaking`, `start_channel`, `started`, `status`, `stop_channel`, `stopped`, `streaming`, `timer_cancelled`, `timer_finished`, `timer_started`, `touch_turn`, `transcript`, `weather_current`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ChannelHandle`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`
 
@@ -69,6 +69,27 @@ void updateDiagnosticsTuning({
 /// for an unknown id or when no engine is running.
 void dismissTimer({required int id}) =>
     RustLib.instance.api.crateApiEngineDismissTimer(id: id);
+
+/// Keep this display's alarm list in `dir` and load the saved copy (issue #212). Call
+/// once at boot, before the engine starts: the alarms then ring from the saved list even
+/// if the Core never answers.
+void setAlarmStoreDir({required String dir}) =>
+    RustLib.instance.api.crateApiEngineSetAlarmStoreDir(dir: dir);
+
+/// The household alarm list as JSON (each alarm plus `status` and `next_ms`), as of now
+/// — the same shape as the `Alarms` event, for the UI to read before the first event.
+String alarmsSnapshot() => RustLib.instance.api.crateApiEngineAlarmsSnapshot();
+
+/// Snooze ringing alarm `id` — the ringing screen's big Snooze button. `minutes` 0 =
+/// the alarm's own snooze length. Works with the Core offline (it hears about it on the
+/// next connection). Returns whether the alarm was ringing (or snoozed).
+bool snoozeAlarm({required int id, required int minutes}) =>
+    RustLib.instance.api.crateApiEngineSnoozeAlarm(id: id, minutes: minutes);
+
+/// Stop ringing (or snoozed) alarm `id` — the ringing screen's Stop (hold or swipe). A
+/// repeating alarm keeps its next occurrence; a one-off turns off. Works offline.
+bool stopAlarm({required int id}) =>
+    RustLib.instance.api.crateApiEngineStopAlarm(id: id);
 
 /// Touch to talk (issue #206): start a turn exactly as if the wake word had fired —
 /// the same Wyoming turn, listening ring and Core VAD, and a barge-in (playback
@@ -873,6 +894,9 @@ class WakeWordEvent {
   /// other kind. The enroll screen decodes it to show progress / the verify outcome.
   final String enrollJson;
 
+  /// The household alarm list as a JSON array (`Alarms`); empty for every other kind.
+  final String alarmsJson;
+
   const WakeWordEvent({
     required this.kind,
     required this.message,
@@ -899,6 +923,7 @@ class WakeWordEvent {
     required this.placeJson,
     required this.recipeAction,
     required this.enrollJson,
+    required this.alarmsJson,
   });
 
   @override
@@ -927,7 +952,8 @@ class WakeWordEvent {
       weatherJson.hashCode ^
       placeJson.hashCode ^
       recipeAction.hashCode ^
-      enrollJson.hashCode;
+      enrollJson.hashCode ^
+      alarmsJson.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -958,7 +984,8 @@ class WakeWordEvent {
           weatherJson == other.weatherJson &&
           placeJson == other.placeJson &&
           recipeAction == other.recipeAction &&
-          enrollJson == other.enrollJson;
+          enrollJson == other.enrollJson &&
+          alarmsJson == other.alarmsJson;
 }
 
 /// Discriminates the kind of [`WakeWordEvent`]. A unit-only enum so FRB maps it
@@ -1049,6 +1076,12 @@ enum WakeWordEventKind {
 
   /// Phase 2: a running timer was cancelled. `timer_id` identifies it.
   timerCancelled,
+
+  /// The alarm clock (issue #212): the household alarm list changed, or one of this
+  /// display's alarms started/stopped ringing or was snoozed. `alarms_json` carries
+  /// the whole list (each alarm's fields plus `status` and `next_ms`; `own` marks the
+  /// ones that ring here).
+  alarms,
 
   /// Recipe mode: the orchestrator pushed a parsed recipe to show on the display's
   /// 3-tab recipe screen. `recipe_json` carries the recipe as a JSON string (title,

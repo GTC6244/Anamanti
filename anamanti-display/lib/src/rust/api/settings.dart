@@ -143,6 +143,31 @@ Future<String> musicControl({
   discoveryTimeoutSecs: discoveryTimeoutSecs,
 );
 
+/// Save an alarm from the display's Alarms screen (issue #212). `alarm_json` is one
+/// alarm as the `Alarms` event lists it (`id` 0 = a new alarm, ringing on this
+/// display). Returns the Core's confirmation; a failure (bad time, Core offline or too
+/// old) is an `Err` with a reason to show.
+Future<String> saveAlarm({
+  required String orchestratorKey,
+  required String alarmJson,
+  required BigInt discoveryTimeoutSecs,
+}) => RustLib.instance.api.crateApiSettingsSaveAlarm(
+  orchestratorKey: orchestratorKey,
+  alarmJson: alarmJson,
+  discoveryTimeoutSecs: discoveryTimeoutSecs,
+);
+
+/// Delete alarm `id` (the Alarms screen). Returns the Core's confirmation.
+Future<String> deleteAlarm({
+  required String orchestratorKey,
+  required int id,
+  required BigInt discoveryTimeoutSecs,
+}) => RustLib.instance.api.crateApiSettingsDeleteAlarm(
+  orchestratorKey: orchestratorKey,
+  id: id,
+  discoveryTimeoutSecs: discoveryTimeoutSecs,
+);
+
 /// Browse stored conversation turns from the GraphRAG graph (Memory screen →
 /// Conversations), newest first. All filters optional: `query` (substring over the
 /// turn text), `speaker_id` (that speaker only), `entity` (turns mentioning that

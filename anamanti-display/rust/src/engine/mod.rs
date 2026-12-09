@@ -32,6 +32,7 @@ use crate::audio::ring_buffer::new_audio_ring;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::wakeword::{WakeWordDetector, WakeWordModelPaths};
 
+pub(crate) mod alarm;
 mod gate;
 mod mic_pause;
 pub(crate) mod mic_state;

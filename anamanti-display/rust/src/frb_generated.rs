@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 24446748;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -935820032;
 
 // Section: executor
 
@@ -45,6 +45,35 @@ flutter_rust_bridge::frb_generated_default_handler!();
 
 // Section: wire_funcs
 
+fn wire__crate__api__engine__alarms_snapshot_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "alarms_snapshot",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok(crate::api::engine::alarms_snapshot())?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__updater__cancel_download_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -179,6 +208,47 @@ fn wire__crate__api__settings__clear_memories_impl(
                     (move || {
                         let output_ok = crate::api::settings::clear_memories(
                             api_orchestrator_key,
+                            api_discovery_timeout_secs,
+                        )?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__settings__delete_alarm_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "delete_alarm",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_orchestrator_key = <String>::sse_decode(&mut deserializer);
+            let api_id = <u32>::sse_decode(&mut deserializer);
+            let api_discovery_timeout_secs = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::settings::delete_alarm(
+                            api_orchestrator_key,
+                            api_id,
                             api_discovery_timeout_secs,
                         )?;
                         Ok(output_ok)
@@ -1503,6 +1573,79 @@ fn wire__crate__api__settings__play_speaker_clips_impl(
         },
     )
 }
+fn wire__crate__api__settings__save_alarm_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "save_alarm",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_orchestrator_key = <String>::sse_decode(&mut deserializer);
+            let api_alarm_json = <String>::sse_decode(&mut deserializer);
+            let api_discovery_timeout_secs = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::settings::save_alarm(
+                            api_orchestrator_key,
+                            api_alarm_json,
+                            api_discovery_timeout_secs,
+                        )?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__engine__set_alarm_store_dir_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_alarm_store_dir",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_dir = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok({
+                    crate::api::engine::set_alarm_store_dir(api_dir);
+                })?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__engine__set_camera_context_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1948,6 +2091,38 @@ fn wire__crate__api__engine__set_weather_context_impl(
         },
     )
 }
+fn wire__crate__api__engine__snooze_alarm_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "snooze_alarm",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u32>::sse_decode(&mut deserializer);
+            let api_minutes = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok =
+                    Result::<_, ()>::Ok(crate::api::engine::snooze_alarm(api_id, api_minutes))?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__engine__start_music_channel_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -2246,6 +2421,36 @@ fn wire__crate__api__engine__start_weather_channel_impl(
                     })(),
                 )
             }
+        },
+    )
+}
+fn wire__crate__api__engine__stop_alarm_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "stop_alarm",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok(crate::api::engine::stop_alarm(api_id))?;
+                Ok(output_ok)
+            })())
         },
     )
 }
@@ -3574,6 +3779,7 @@ impl SseDecode for crate::api::engine::WakeWordEvent {
         let mut var_placeJson = <String>::sse_decode(deserializer);
         let mut var_recipeAction = <String>::sse_decode(deserializer);
         let mut var_enrollJson = <String>::sse_decode(deserializer);
+        let mut var_alarmsJson = <String>::sse_decode(deserializer);
         return crate::api::engine::WakeWordEvent {
             kind: var_kind,
             message: var_message,
@@ -3600,6 +3806,7 @@ impl SseDecode for crate::api::engine::WakeWordEvent {
             place_json: var_placeJson,
             recipe_action: var_recipeAction,
             enroll_json: var_enrollJson,
+            alarms_json: var_alarmsJson,
         };
     }
 }
@@ -3629,23 +3836,24 @@ impl SseDecode for crate::api::engine::WakeWordEventKind {
             17 => crate::api::engine::WakeWordEventKind::TimerStarted,
             18 => crate::api::engine::WakeWordEventKind::TimerFinished,
             19 => crate::api::engine::WakeWordEventKind::TimerCancelled,
-            20 => crate::api::engine::WakeWordEventKind::ShowRecipe,
-            21 => crate::api::engine::WakeWordEventKind::DismissRecipe,
-            22 => crate::api::engine::WakeWordEventKind::ShowWeather,
-            23 => crate::api::engine::WakeWordEventKind::WeatherCurrent,
-            24 => crate::api::engine::WakeWordEventKind::DismissWeather,
-            25 => crate::api::engine::WakeWordEventKind::ShowPlace,
-            26 => crate::api::engine::WakeWordEventKind::DismissPlace,
-            27 => crate::api::engine::WakeWordEventKind::ShowCamera,
-            28 => crate::api::engine::WakeWordEventKind::DismissCamera,
-            29 => crate::api::engine::WakeWordEventKind::RecipeNavigate,
-            30 => crate::api::engine::WakeWordEventKind::RecipeScroll,
-            31 => crate::api::engine::WakeWordEventKind::RecipeStep,
-            32 => crate::api::engine::WakeWordEventKind::FontAdjust,
-            33 => crate::api::engine::WakeWordEventKind::MusicScreen,
-            34 => crate::api::engine::WakeWordEventKind::Presence,
-            35 => crate::api::engine::WakeWordEventKind::AmbientLight,
-            36 => crate::api::engine::WakeWordEventKind::EnrollResult,
+            20 => crate::api::engine::WakeWordEventKind::Alarms,
+            21 => crate::api::engine::WakeWordEventKind::ShowRecipe,
+            22 => crate::api::engine::WakeWordEventKind::DismissRecipe,
+            23 => crate::api::engine::WakeWordEventKind::ShowWeather,
+            24 => crate::api::engine::WakeWordEventKind::WeatherCurrent,
+            25 => crate::api::engine::WakeWordEventKind::DismissWeather,
+            26 => crate::api::engine::WakeWordEventKind::ShowPlace,
+            27 => crate::api::engine::WakeWordEventKind::DismissPlace,
+            28 => crate::api::engine::WakeWordEventKind::ShowCamera,
+            29 => crate::api::engine::WakeWordEventKind::DismissCamera,
+            30 => crate::api::engine::WakeWordEventKind::RecipeNavigate,
+            31 => crate::api::engine::WakeWordEventKind::RecipeScroll,
+            32 => crate::api::engine::WakeWordEventKind::RecipeStep,
+            33 => crate::api::engine::WakeWordEventKind::FontAdjust,
+            34 => crate::api::engine::WakeWordEventKind::MusicScreen,
+            35 => crate::api::engine::WakeWordEventKind::Presence,
+            36 => crate::api::engine::WakeWordEventKind::AmbientLight,
+            37 => crate::api::engine::WakeWordEventKind::EnrollResult,
             _ => unreachable!("Invalid variant for WakeWordEventKind: {}", inner),
         };
     }
@@ -3700,104 +3908,106 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__api__updater__cancel_download_impl(port, ptr, rust_vec_len, data_len),
-        2 => wire__crate__api__updater__check_for_update_impl(port, ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__wakeword__check_wake_take_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__settings__clear_memories_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__settings__delete_graph_node_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__settings__delete_memory_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__settings__delete_speaker_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__updater__download_update_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__settings__enroll_cancel_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__settings__enroll_finish_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__settings__fetch_orchestrator_settings_impl(
+        2 => wire__crate__api__updater__cancel_download_impl(port, ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__updater__check_for_update_impl(port, ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__wakeword__check_wake_take_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__settings__clear_memories_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__settings__delete_alarm_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__settings__delete_graph_node_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__settings__delete_memory_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__settings__delete_speaker_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__updater__download_update_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__settings__enroll_cancel_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__settings__enroll_finish_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__settings__fetch_orchestrator_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        16 => wire__crate__api__settings__get_camera_stream_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__settings__get_drive_token_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__settings__get_functions_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__engine__init_app_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__wakeword__installed_custom_wake_words_impl(
+        18 => wire__crate__api__settings__get_camera_stream_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__settings__get_drive_token_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__settings__get_functions_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__engine__init_app_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__wakeword__installed_custom_wake_words_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        22 => wire__crate__api__settings__link_speaker_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__settings__list_entities_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__settings__list_household_members_impl(
+        24 => wire__crate__api__settings__link_speaker_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__settings__list_entities_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__settings__list_household_members_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        25 => wire__crate__api__settings__list_memories_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__settings__list_models_impl(port, ptr, rust_vec_len, data_len),
-        27 => {
+        27 => wire__crate__api__settings__list_memories_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__settings__list_models_impl(port, ptr, rust_vec_len, data_len),
+        29 => {
             wire__crate__api__settings__list_orchestrators_impl(port, ptr, rust_vec_len, data_len)
         }
-        28 => {
+        30 => {
             wire__crate__api__settings__list_speaker_clips_impl(port, ptr, rust_vec_len, data_len)
         }
-        29 => wire__crate__api__settings__list_speakers_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__settings__list_turns_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__settings__list_voices_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__settings__merge_speakers_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__settings__music_control_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__settings__name_speaker_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__settings__pair_phone_impl(port, ptr, rust_vec_len, data_len),
-        38 => {
+        31 => wire__crate__api__settings__list_speakers_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__settings__list_turns_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__settings__list_voices_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__settings__merge_speakers_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__settings__music_control_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__settings__name_speaker_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__settings__pair_phone_impl(port, ptr, rust_vec_len, data_len),
+        40 => {
             wire__crate__api__settings__play_speaker_clips_impl(port, ptr, rust_vec_len, data_len)
         }
-        51 => wire__crate__api__engine__start_music_channel_impl(port, ptr, rust_vec_len, data_len),
-        52 => {
+        41 => wire__crate__api__settings__save_alarm_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__engine__start_music_channel_impl(port, ptr, rust_vec_len, data_len),
+        57 => {
             wire__crate__api__engine__start_notify_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        53 => {
+        58 => {
             wire__crate__api__engine__start_sample_recording_impl(port, ptr, rust_vec_len, data_len)
         }
-        56 => {
+        61 => {
             wire__crate__api__engine__start_wake_word_engine_impl(port, ptr, rust_vec_len, data_len)
         }
-        57 => {
+        62 => {
             wire__crate__api__engine__start_wakeword_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        58 => {
+        63 => {
             wire__crate__api__engine__start_weather_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        59 => wire__crate__api__engine__stop_music_channel_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__engine__stop_notify_channel_impl(port, ptr, rust_vec_len, data_len),
-        61 => {
+        65 => wire__crate__api__engine__stop_music_channel_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__engine__stop_notify_channel_impl(port, ptr, rust_vec_len, data_len),
+        67 => {
             wire__crate__api__engine__stop_sample_recording_impl(port, ptr, rust_vec_len, data_len)
         }
-        62 => {
+        68 => {
             wire__crate__api__engine__stop_wake_word_engine_impl(port, ptr, rust_vec_len, data_len)
         }
-        63 => {
+        69 => {
             wire__crate__api__engine__stop_wakeword_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        64 => {
+        70 => {
             wire__crate__api__engine__stop_weather_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        66 => wire__crate__api__settings__update_orchestrator_settings_impl(
+        72 => wire__crate__api__settings__update_orchestrator_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        67 => wire__crate__api__engine__wake_trace_tail_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__wakeword__wakeword_call_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__wakeword__wakeword_download_model_impl(
+        73 => wire__crate__api__engine__wake_trace_tail_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__wakeword__wakeword_call_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__wakeword__wakeword_download_model_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        70 => wire__crate__api__wakeword__wakeword_preview_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__wakeword__wakeword_upload_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__wakeword__wakeword_preview_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__wakeword__wakeword_upload_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3810,30 +4020,34 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        8 => wire__crate__api__engine__device_hardware_id_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__engine__dismiss_timer_impl(ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__engine__engine_greeting_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__engine__engine_version_impl(ptr, rust_vec_len, data_len),
-        21 => {
+        1 => wire__crate__api__engine__alarms_snapshot_impl(ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__engine__device_hardware_id_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__engine__dismiss_timer_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__engine__engine_greeting_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__engine__engine_version_impl(ptr, rust_vec_len, data_len),
+        23 => {
             wire__crate__api__engine__is_wake_word_engine_running_impl(ptr, rust_vec_len, data_len)
         }
-        35 => wire__crate__api__engine__note_user_activity_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__engine__note_wake_trace_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__engine__set_camera_context_impl(ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__engine__set_diagnostics_context_impl(ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__engine__set_enroll_context_impl(ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__engine__set_font_context_impl(ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__engine__set_mic_paused_impl(ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__engine__set_music_context_impl(ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__engine__set_place_context_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__engine__set_recipe_context_impl(ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__engine__set_reply_gain_impl(ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__wakeword__set_wake_test_mode_impl(ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__engine__set_wake_word_listening_impl(ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__engine__set_weather_context_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__engine__start_touch_turn_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__engine__start_wake_trace_impl(ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__engine__update_diagnostics_tuning_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__engine__note_user_activity_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__engine__note_wake_trace_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__engine__set_alarm_store_dir_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__engine__set_camera_context_impl(ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__engine__set_diagnostics_context_impl(ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__engine__set_enroll_context_impl(ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__engine__set_font_context_impl(ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__engine__set_mic_paused_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__engine__set_music_context_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__engine__set_place_context_impl(ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__engine__set_recipe_context_impl(ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__engine__set_reply_gain_impl(ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__wakeword__set_wake_test_mode_impl(ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__engine__set_wake_word_listening_impl(ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__engine__set_weather_context_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__engine__snooze_alarm_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__engine__start_touch_turn_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__engine__start_wake_trace_impl(ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__engine__stop_alarm_impl(ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__engine__update_diagnostics_tuning_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4450,6 +4664,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::engine::WakeWordEvent {
             self.place_json.into_into_dart().into_dart(),
             self.recipe_action.into_into_dart().into_dart(),
             self.enroll_json.into_into_dart().into_dart(),
+            self.alarms_json.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4489,23 +4704,24 @@ impl flutter_rust_bridge::IntoDart for crate::api::engine::WakeWordEventKind {
             Self::TimerStarted => 17.into_dart(),
             Self::TimerFinished => 18.into_dart(),
             Self::TimerCancelled => 19.into_dart(),
-            Self::ShowRecipe => 20.into_dart(),
-            Self::DismissRecipe => 21.into_dart(),
-            Self::ShowWeather => 22.into_dart(),
-            Self::WeatherCurrent => 23.into_dart(),
-            Self::DismissWeather => 24.into_dart(),
-            Self::ShowPlace => 25.into_dart(),
-            Self::DismissPlace => 26.into_dart(),
-            Self::ShowCamera => 27.into_dart(),
-            Self::DismissCamera => 28.into_dart(),
-            Self::RecipeNavigate => 29.into_dart(),
-            Self::RecipeScroll => 30.into_dart(),
-            Self::RecipeStep => 31.into_dart(),
-            Self::FontAdjust => 32.into_dart(),
-            Self::MusicScreen => 33.into_dart(),
-            Self::Presence => 34.into_dart(),
-            Self::AmbientLight => 35.into_dart(),
-            Self::EnrollResult => 36.into_dart(),
+            Self::Alarms => 20.into_dart(),
+            Self::ShowRecipe => 21.into_dart(),
+            Self::DismissRecipe => 22.into_dart(),
+            Self::ShowWeather => 23.into_dart(),
+            Self::WeatherCurrent => 24.into_dart(),
+            Self::DismissWeather => 25.into_dart(),
+            Self::ShowPlace => 26.into_dart(),
+            Self::DismissPlace => 27.into_dart(),
+            Self::ShowCamera => 28.into_dart(),
+            Self::DismissCamera => 29.into_dart(),
+            Self::RecipeNavigate => 30.into_dart(),
+            Self::RecipeScroll => 31.into_dart(),
+            Self::RecipeStep => 32.into_dart(),
+            Self::FontAdjust => 33.into_dart(),
+            Self::MusicScreen => 34.into_dart(),
+            Self::Presence => 35.into_dart(),
+            Self::AmbientLight => 36.into_dart(),
+            Self::EnrollResult => 37.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -5189,6 +5405,7 @@ impl SseEncode for crate::api::engine::WakeWordEvent {
         <String>::sse_encode(self.place_json, serializer);
         <String>::sse_encode(self.recipe_action, serializer);
         <String>::sse_encode(self.enroll_json, serializer);
+        <String>::sse_encode(self.alarms_json, serializer);
     }
 }
 
@@ -5217,23 +5434,24 @@ impl SseEncode for crate::api::engine::WakeWordEventKind {
                 crate::api::engine::WakeWordEventKind::TimerStarted => 17,
                 crate::api::engine::WakeWordEventKind::TimerFinished => 18,
                 crate::api::engine::WakeWordEventKind::TimerCancelled => 19,
-                crate::api::engine::WakeWordEventKind::ShowRecipe => 20,
-                crate::api::engine::WakeWordEventKind::DismissRecipe => 21,
-                crate::api::engine::WakeWordEventKind::ShowWeather => 22,
-                crate::api::engine::WakeWordEventKind::WeatherCurrent => 23,
-                crate::api::engine::WakeWordEventKind::DismissWeather => 24,
-                crate::api::engine::WakeWordEventKind::ShowPlace => 25,
-                crate::api::engine::WakeWordEventKind::DismissPlace => 26,
-                crate::api::engine::WakeWordEventKind::ShowCamera => 27,
-                crate::api::engine::WakeWordEventKind::DismissCamera => 28,
-                crate::api::engine::WakeWordEventKind::RecipeNavigate => 29,
-                crate::api::engine::WakeWordEventKind::RecipeScroll => 30,
-                crate::api::engine::WakeWordEventKind::RecipeStep => 31,
-                crate::api::engine::WakeWordEventKind::FontAdjust => 32,
-                crate::api::engine::WakeWordEventKind::MusicScreen => 33,
-                crate::api::engine::WakeWordEventKind::Presence => 34,
-                crate::api::engine::WakeWordEventKind::AmbientLight => 35,
-                crate::api::engine::WakeWordEventKind::EnrollResult => 36,
+                crate::api::engine::WakeWordEventKind::Alarms => 20,
+                crate::api::engine::WakeWordEventKind::ShowRecipe => 21,
+                crate::api::engine::WakeWordEventKind::DismissRecipe => 22,
+                crate::api::engine::WakeWordEventKind::ShowWeather => 23,
+                crate::api::engine::WakeWordEventKind::WeatherCurrent => 24,
+                crate::api::engine::WakeWordEventKind::DismissWeather => 25,
+                crate::api::engine::WakeWordEventKind::ShowPlace => 26,
+                crate::api::engine::WakeWordEventKind::DismissPlace => 27,
+                crate::api::engine::WakeWordEventKind::ShowCamera => 28,
+                crate::api::engine::WakeWordEventKind::DismissCamera => 29,
+                crate::api::engine::WakeWordEventKind::RecipeNavigate => 30,
+                crate::api::engine::WakeWordEventKind::RecipeScroll => 31,
+                crate::api::engine::WakeWordEventKind::RecipeStep => 32,
+                crate::api::engine::WakeWordEventKind::FontAdjust => 33,
+                crate::api::engine::WakeWordEventKind::MusicScreen => 34,
+                crate::api::engine::WakeWordEventKind::Presence => 35,
+                crate::api::engine::WakeWordEventKind::AmbientLight => 36,
+                crate::api::engine::WakeWordEventKind::EnrollResult => 37,
                 _ => {
                     unimplemented!("");
                 }
