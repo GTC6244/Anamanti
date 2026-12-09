@@ -123,7 +123,7 @@ off overnight.
    with the Core offline.
 6. **Gentle wake** (on by default): a tone starts at 12% volume and reaches full over
    45 s; a Spotify alarm starts at 10% Connect volume and steps back up to the listener's
-   level. **Sunrise** (optional): from 10 minutes before the alarm the screen lifts out of
+   level (a snooze or stop before it gets there puts the listener's volume back). **Sunrise** (optional): from 10 minutes before the alarm the screen lifts out of
    sleep hours and fades up (`kAlarmSunriseLead`, #211's sunrise ramp). The sound plays at
    full volume during sleep hours (it doesn't use the reply gain).
 7. **Morning briefing** (optional, per alarm): after a stop the display asks the Core

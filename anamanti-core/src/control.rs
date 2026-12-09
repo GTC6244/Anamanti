@@ -13,6 +13,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -198,14 +199,103 @@ pub async fn music_control_response(
     }
 }
 
-/// Bumped by every alarm-music start/stop, so a running volume ramp sees it is stale.
-static ALARM_RAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// The volume a gentle music alarm starts from, and how long it takes to reach the
 /// listener's own volume.
 const ALARM_RAMP_FROM: u8 = 10;
 const ALARM_RAMP_OVER: std::time::Duration = std::time::Duration::from_secs(45);
 const ALARM_RAMP_STEPS: u32 = 9;
+
+/// A gentle "Play my music" alarm's Spotify volume ramp. `generation` is bumped by every
+/// start/stop so a running ramp sees it is stale; `restore` holds the listener's own
+/// volume while the ramp hasn't reached it, so a snooze or stop part-way puts it back
+/// instead of leaving the household's Spotify quiet.
+#[derive(Default)]
+struct AlarmMusicRamp {
+    generation: std::sync::atomic::AtomicU64,
+    restore: std::sync::Mutex<Option<(Arc<dyn crate::music::SpotifyController>, u8)>>,
+}
+
+static ALARM_MUSIC: std::sync::LazyLock<Arc<AlarmMusicRamp>> =
+    std::sync::LazyLock::new(|| Arc::new(AlarmMusicRamp::default()));
+
+impl AlarmMusicRamp {
+    /// Resume Spotify for an alarm; with `gentle`, from [`ALARM_RAMP_FROM`] up to the
+    /// listener's volume in [`ALARM_RAMP_STEPS`] steps of `step`.
+    async fn start_spotify(
+        self: &Arc<Self>,
+        ctrl: Arc<dyn crate::music::SpotifyController>,
+        gentle: bool,
+        step: std::time::Duration,
+    ) -> Result<String> {
+        use crate::music::SpotifyCommand;
+        use std::sync::atomic::Ordering;
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        // A ramp already part-way (an alarm restarted) is at a made-up level: keep the
+        // listener's real volume from before it.
+        let pending = self.restore.lock().unwrap().take().map(|(_, v)| v);
+        let target = match pending {
+            Some(v) => v,
+            None => match ctrl.now_playing().await {
+                Ok(Some(np)) if np.volume_percent > ALARM_RAMP_FROM => np.volume_percent,
+                _ => 50,
+            },
+        };
+        if gentle {
+            *self.restore.lock().unwrap() = Some((ctrl.clone(), target));
+            let _ = ctrl
+                .command(SpotifyCommand::SetVolume {
+                    percent: ALARM_RAMP_FROM,
+                })
+                .await;
+        }
+        match ctrl.command(SpotifyCommand::Resume).await {
+            Ok(_) => {
+                if gentle {
+                    let me = self.clone();
+                    tokio::spawn(async move {
+                        for i in 1..=ALARM_RAMP_STEPS {
+                            tokio::time::sleep(step).await;
+                            if me.generation.load(Ordering::SeqCst) != generation {
+                                return; // stopped or restarted (they restore the volume)
+                            }
+                            let span = u32::from(target - ALARM_RAMP_FROM);
+                            let percent = ALARM_RAMP_FROM + (span * i / ALARM_RAMP_STEPS) as u8;
+                            let _ = ctrl.command(SpotifyCommand::SetVolume { percent }).await;
+                        }
+                        // At the listener's volume: nothing left to restore.
+                        if me.generation.load(Ordering::SeqCst) == generation {
+                            me.restore.lock().unwrap().take();
+                        }
+                    });
+                }
+                Ok("Playing your music.".into())
+            }
+            Err(e) => {
+                self.restore_volume().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// End any ramp: the next ramp step sees it is stale.
+    fn cancel(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Put the listener's volume back if a ramp left it lower.
+    async fn restore_volume(&self) {
+        let pending = self.restore.lock().unwrap().take();
+        if let Some((ctrl, percent)) = pending {
+            if let Err(e) = ctrl
+                .command(crate::music::SpotifyCommand::SetVolume { percent })
+                .await
+            {
+                log::info!("alarm music: couldn't restore the volume: {e:#}");
+            }
+        }
+    }
+}
 
 /// Start the household music for a "Play my music" alarm: resume Spotify (whatever was
 /// last loaded), else play the current (or first) radio station. With `gentle`, a
@@ -217,48 +307,17 @@ async fn alarm_music_start(
     now_playing: &NowPlayingService,
     gentle: bool,
 ) -> Result<String> {
-    use crate::music::SpotifyCommand;
-    let generation = ALARM_RAMP.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let mut why = String::from("no music is set up on the Anamanti Core");
     if let Some(ctrl) = now_playing.controller(settings) {
-        let target = match ctrl.now_playing().await {
-            Ok(Some(np)) if np.volume_percent > ALARM_RAMP_FROM => np.volume_percent,
-            _ => 50,
-        };
-        if gentle {
-            let _ = ctrl
-                .command(SpotifyCommand::SetVolume {
-                    percent: ALARM_RAMP_FROM,
-                })
-                .await;
+        match ALARM_MUSIC
+            .start_spotify(ctrl, gentle, ALARM_RAMP_OVER / ALARM_RAMP_STEPS)
+            .await
+        {
+            Ok(msg) => return Ok(msg),
+            Err(e) => why = format!("{e:#}"),
         }
-        match ctrl.command(SpotifyCommand::Resume).await {
-            Ok(_) => {
-                if gentle {
-                    tokio::spawn(async move {
-                        let step = ALARM_RAMP_OVER / ALARM_RAMP_STEPS;
-                        for i in 1..=ALARM_RAMP_STEPS {
-                            tokio::time::sleep(step).await;
-                            if ALARM_RAMP.load(std::sync::atomic::Ordering::SeqCst) != generation {
-                                return; // stopped or restarted
-                            }
-                            let span = u32::from(target - ALARM_RAMP_FROM);
-                            let percent = ALARM_RAMP_FROM + (span * i / ALARM_RAMP_STEPS) as u8;
-                            let _ = ctrl.command(SpotifyCommand::SetVolume { percent }).await;
-                        }
-                    });
-                }
-                return Ok("Playing your music.".into());
-            }
-            Err(e) => {
-                if gentle {
-                    let _ = ctrl
-                        .command(SpotifyCommand::SetVolume { percent: target })
-                        .await;
-                }
-                why = format!("{e:#}");
-            }
-        }
+    } else {
+        ALARM_MUSIC.cancel();
     }
     if let Some(radio) = settings.radio_player() {
         let station = radio
@@ -271,12 +330,14 @@ async fn alarm_music_start(
     anyhow::bail!("{why}")
 }
 
-/// Stop the music a "Play my music" alarm started (pauses whatever is playing).
+/// Stop the music a "Play my music" alarm started (pauses whatever is playing), and put
+/// the listener's Spotify volume back if the gentle ramp hadn't reached it yet.
 async fn alarm_music_stop(settings: &SharedSettings, now_playing: &NowPlayingService) {
-    ALARM_RAMP.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    ALARM_MUSIC.cancel();
     if let Err(e) = now_playing.transport(settings, "pause", None).await {
         log::info!("alarm music stop: {e:#}");
     }
+    ALARM_MUSIC.restore_volume().await;
 }
 
 /// Answer an `anamanti-alarm-edit` from a display's Alarms screen: save (id 0 = add,
@@ -1900,6 +1961,77 @@ mod tests {
         let stop =
             music_control_response(&WyomingEvent::music_control("alarm_stop", None), &s, &np).await;
         assert_eq!(stop.data["ok"], json!(true));
+    }
+
+    /// A Spotify fake for the alarm ramp: records volume commands; starts at 60%.
+    #[derive(Default)]
+    struct RampSpotify(std::sync::Mutex<Vec<crate::music::SpotifyCommand>>);
+
+    #[async_trait::async_trait]
+    impl crate::music::SpotifyController for RampSpotify {
+        async fn command(&self, cmd: crate::music::SpotifyCommand) -> anyhow::Result<String> {
+            self.0.lock().unwrap().push(cmd);
+            Ok("ok".into())
+        }
+        async fn now_playing(&self) -> anyhow::Result<Option<crate::music::NowPlaying>> {
+            Ok(Some(crate::music::NowPlaying {
+                volume_percent: 60,
+                ..Default::default()
+            }))
+        }
+    }
+
+    impl RampSpotify {
+        fn last_volume(&self) -> Option<u8> {
+            self.0.lock().unwrap().iter().rev().find_map(|c| match c {
+                crate::music::SpotifyCommand::SetVolume { percent } => Some(*percent),
+                _ => None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gentle_music_alarm_stopped_mid_ramp_restores_the_volume() {
+        let ramp = Arc::new(AlarmMusicRamp::default());
+        let fake = Arc::new(RampSpotify::default());
+        let step = std::time::Duration::from_secs(3600); // never steps on its own
+        ramp.start_spotify(fake.clone(), true, step).await.unwrap();
+        assert_eq!(fake.last_volume(), Some(ALARM_RAMP_FROM));
+        // Snoozed straight away: the ramp ends and the listener's 60% comes back.
+        ramp.cancel();
+        ramp.restore_volume().await;
+        assert_eq!(fake.last_volume(), Some(60));
+        // Restarted part-way (snooze over): it ramps towards the real 60% again, not
+        // towards the quiet level it was left at.
+        ramp.start_spotify(fake.clone(), true, step).await.unwrap();
+        ramp.start_spotify(fake.clone(), true, step).await.unwrap();
+        ramp.cancel();
+        ramp.restore_volume().await;
+        assert_eq!(fake.last_volume(), Some(60));
+        // A finished ramp leaves nothing to restore.
+        let quick = Arc::new(AlarmMusicRamp::default());
+        let fake2 = Arc::new(RampSpotify::default());
+        quick
+            .start_spotify(fake2.clone(), true, std::time::Duration::from_millis(1))
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            if quick.restore.lock().unwrap().is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(quick.restore.lock().unwrap().is_none());
+        assert_eq!(fake2.last_volume(), Some(60));
+        // Not gentle: the volume is never touched.
+        let plain = Arc::new(AlarmMusicRamp::default());
+        let fake3 = Arc::new(RampSpotify::default());
+        plain
+            .start_spotify(fake3.clone(), false, step)
+            .await
+            .unwrap();
+        plain.restore_volume().await;
+        assert_eq!(fake3.last_volume(), None);
     }
 
     #[test]
