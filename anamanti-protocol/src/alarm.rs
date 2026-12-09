@@ -437,7 +437,8 @@ pub struct AlarmActionReport {
 /// applied, which is how a display knows a resent action has landed.
 ///
 /// - **Snooze** (ringing or snoozed): rings again `minutes` after `at_ms` (`0` = the
-///   alarm's own snooze length).
+///   alarm's own snooze length). A snoozed alarm's ring only ever moves later, so
+///   snoozes replayed out of order end on the latest one.
 /// - **Stop** (ringing or snoozed): the occurrence is over. A repeating alarm keeps
 ///   its next occurrence; a one-off alarm turns off.
 pub fn apply_action<Tz: TimeZone>(
@@ -450,13 +451,23 @@ pub fn apply_action<Tz: TimeZone>(
     settle(alarm, at_ms, tz);
     let settled = alarm.clone();
     match (status_at(alarm, at_ms, tz), action) {
-        (AlarmStatus::Ringing { .. } | AlarmStatus::Snoozed { .. }, AlarmAction::Snooze) => {
+        (
+            status @ (AlarmStatus::Ringing { .. } | AlarmStatus::Snoozed { .. }),
+            AlarmAction::Snooze,
+        ) => {
             let mins = if minutes == 0 {
                 alarm.snooze_mins()
             } else {
                 minutes.clamp(1, MAX_SNOOZE_MINS)
             };
-            alarm.snoozed_until_ms = at_ms + i64::from(mins) * 60_000;
+            let until = at_ms + i64::from(mins) * 60_000;
+            // Snoozing a snoozed alarm only ever pushes the ring later: an older snooze
+            // replayed after a newer one (a display's queued slap reaching the Core
+            // after a voice snooze) must not pull it back.
+            alarm.snoozed_until_ms = match status {
+                AlarmStatus::Snoozed { until_ms } => until.max(until_ms),
+                _ => until,
+            };
         }
         (AlarmStatus::Ringing { .. } | AlarmStatus::Snoozed { .. }, AlarmAction::Stop) => {
             alarm.snoozed_until_ms = 0;
@@ -789,6 +800,54 @@ mod tests {
         ));
         assert!(!once.enabled);
         assert_eq!(status_at(&once, at + 30 * MIN, &New_York), AlarmStatus::Off);
+    }
+
+    #[test]
+    fn an_older_snooze_replayed_late_never_pulls_the_ring_back() {
+        let mut a = SharedAlarm::new(1, 7, 0, days::DAILY, ny(2026, 12, 8, 0, 0));
+        let at = ny(2026, 12, 8, 7, 0);
+        // The newer snooze (say, by voice at 7:05 for 10 min) lands first…
+        assert!(apply_action(
+            &mut a,
+            AlarmAction::Snooze,
+            at + 5 * MIN,
+            10,
+            &New_York
+        ));
+        assert_eq!(a.snoozed_until_ms, at + 15 * MIN);
+        // …then a display's queued slap from 7:01 arrives: it changes nothing.
+        assert!(!apply_action(
+            &mut a,
+            AlarmAction::Snooze,
+            at + MIN,
+            0,
+            &New_York
+        ));
+        assert_eq!(a.snoozed_until_ms, at + 15 * MIN);
+        // In order, two snoozes queued on a display drain against the Core's copy: the
+        // Core applied both, and replaying either one again is a no-op.
+        let mut core = SharedAlarm::new(1, 7, 0, days::DAILY, ny(2026, 12, 8, 0, 0));
+        let s1 = (at + MIN, 0);
+        let s2 = (at + 12 * MIN, 5);
+        for (t, m) in [s1, s2] {
+            assert!(apply_action(
+                &mut core,
+                AlarmAction::Snooze,
+                t,
+                m,
+                &New_York
+            ));
+        }
+        assert_eq!(core.snoozed_until_ms, at + 17 * MIN);
+        for (t, m) in [s1, s2] {
+            assert!(!apply_action(
+                &mut core,
+                AlarmAction::Snooze,
+                t,
+                m,
+                &New_York
+            ));
+        }
     }
 
     #[test]
