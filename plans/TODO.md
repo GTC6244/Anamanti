@@ -304,6 +304,15 @@ steers both the voice-turn path and the settings/control path. SQLite opens WAL.
       choices) in `README.md` from a real deployment.
 - [ ] Confirm auto-reconnect/backoff behavior end-to-end when the Mac goes away and
       returns (slideshow keeps running; subtle offline chip; wake words queue).
+- [ ] **LAN: fix the duplicate 192.168.1.25 (owner action, found 2026-12-09).** The
+      `home-media` box has a static 192.168.1.25 inside the router's DHCP pool, and the
+      router leased the same address to the Office Echo Show (`14:0a:c5:94:2a:ca`). The
+      Mac's ARP entry for .25 flips between the two, black-holing the display's new
+      connections for ~20 s of every ~55 s (wake/touch turns go `connecting` → offline;
+      push channels die). Move `home-media` outside the pool or reserve addresses for
+      both, then re-check `arp -n 192.168.1.25` on the Mac stays on one MAC. The app side
+      now retries the turn dial once, keeps the endpoint cache, and keepalives the push
+      channels (architecture.md §5 "Resilience").
 
 ## 5. Per-person speaker identification (this branch — finish to production)
 

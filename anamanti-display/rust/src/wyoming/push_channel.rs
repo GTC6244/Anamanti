@@ -31,7 +31,7 @@ use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-use super::discovery::{resolve, EndpointCache};
+use super::discovery::{resolve, EndpointCache, WyomingEndpoint};
 use super::protocol::{self, WyomingEvent};
 
 /// Shortest / longest wait between reconnect attempts.
@@ -43,6 +43,38 @@ const READ_POLL: Duration = Duration::from_secs(2);
 /// An outbound report write that can't complete in this long (peer not reading) is
 /// treated as a dead connection and the channel reconnects.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// TCP keepalive on every channel socket: first probe after this much silence, then
+/// every [`KEEPALIVE_INTERVAL`], [`KEEPALIVE_RETRIES`] times. A channel only reads, so
+/// without it a socket whose Core end is gone (the Core closed it, and the FIN or RST
+/// never reached the display) stays "open" forever and its pushes silently stop. Seen
+/// on the Office display: the Core had closed its music, weather and timers channels,
+/// and the display still held all three hours later. With keepalive the dead socket
+/// errors within about a minute and the loop redials.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+const KEEPALIVE_RETRIES: u32 = 3;
+
+/// Dial a channel socket: bounded like the voice turn's dial, `TCP_NODELAY`, and TCP
+/// keepalive (see [`KEEPALIVE_IDLE`]).
+async fn dial_channel(endpoint: &WyomingEndpoint) -> Result<TcpStream> {
+    let stream = super::client::dial(endpoint, super::client::CONNECT_TIMEOUT).await?;
+    stream.set_nodelay(true).ok();
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(KEEPALIVE_INTERVAL);
+    #[cfg(any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
+    let keepalive = keepalive.with_retries(KEEPALIVE_RETRIES);
+    if let Err(e) = socket2::SockRef::from(&stream).set_tcp_keepalive(&keepalive) {
+        log::warn!("push channel: could not enable TCP keepalive: {e}");
+    }
+    Ok(stream)
+}
 
 /// One push channel's identity: a log/error `label` (`"notify"`, `"weather"`, …), the
 /// `anamanti-hello` frame that registers it with the orchestrator, and an optional
@@ -125,10 +157,10 @@ pub async fn run<T, D, F>(
             Ok(ListenEnd::ConsumerGone) => return,
             // Clean close (or a stop): reconnect promptly.
             Ok(ListenEnd::Closed) => backoff = MIN_BACKOFF,
-            Err(e) => {
-                log::debug!("{} channel: {e:#}; retrying in {backoff:?}", channel.label);
-                cache.clear(); // force a fresh mDNS browse next attempt
-            }
+            // The endpoint cache is kept: `resolve` browses first anyway, and the cache
+            // is the fallback when that browse comes up empty. Clearing it here (as
+            // before) also took the voice turn's fallback away whenever a channel blipped.
+            Err(e) => log::debug!("{} channel: {e:#}; retrying in {backoff:?}", channel.label),
         }
         // Sleep before retrying, but wake early if we're being stopped.
         let mut waited = Duration::ZERO;
@@ -168,10 +200,9 @@ where
     let endpoint = resolve(cache, discovery_timeout, orchestrator_key)
         .await
         .with_context(|| format!("resolving orchestrator for {label} channel"))?;
-    let stream = TcpStream::connect(endpoint.socket_addr())
+    let stream = dial_channel(&endpoint)
         .await
-        .with_context(|| format!("dialing {endpoint} for {label} channel"))?;
-    stream.set_nodelay(true).ok();
+        .with_context(|| format!("dialing {label} channel"))?;
     let (read_half, write_half) = stream.into_split();
     let mut writer = write_half;
 
@@ -263,7 +294,6 @@ async fn send_outbound(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wyoming::discovery::WyomingEndpoint;
     use crate::wyoming::protocol::types;
     use std::net::{IpAddr, SocketAddr};
     use std::sync::atomic::AtomicU32;
@@ -369,6 +399,81 @@ mod tests {
         w.write_all(tail).await.unwrap();
         w.flush().await.unwrap();
 
+        let got = tokio::time::timeout(Duration::from_secs(5), device)
+            .await
+            .expect("device ends")
+            .unwrap();
+        assert_eq!(got, Some(push));
+    }
+
+    /// A channel socket must notice a Core end that is gone without a FIN/RST reaching
+    /// the display; TCP keepalive is what makes a read-only socket find out.
+    #[tokio::test]
+    async fn a_channel_socket_has_tcp_keepalive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = cache_for(addr).get().unwrap();
+        let stream = dial_channel(&endpoint).await.unwrap();
+        let sock = socket2::SockRef::from(&stream);
+        assert!(sock.keepalive().unwrap());
+        assert_eq!(sock.keepalive_time().unwrap(), KEEPALIVE_IDLE);
+        assert_eq!(sock.keepalive_interval().unwrap(), KEEPALIVE_INTERVAL);
+        assert_eq!(sock.keepalive_retries().unwrap(), KEEPALIVE_RETRIES);
+        assert!(stream.nodelay().unwrap());
+    }
+
+    /// A failed dial used to clear the shared endpoint cache. With the browse coming up
+    /// empty (mDNS blocked, here a 0 s browse) the channel then had nothing left to
+    /// dial, and neither did the next voice turn ("no Wyoming host"). The cache stays,
+    /// so the channel connects once the Core is back.
+    #[tokio::test]
+    async fn a_failed_dial_keeps_the_endpoint_and_reconnects_when_the_core_is_back() {
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let cache = Arc::new(cache_for(addr));
+        let device_cache = cache.clone();
+        let device = tokio::spawn(async move {
+            let mut got = None;
+            run(
+                &device_cache,
+                Duration::ZERO,
+                None,
+                Channel {
+                    label: "test",
+                    hello: WyomingEvent::hello_weather("dev-1", "", "Kitchen"),
+                    stamp_hello: None,
+                    outbound: None,
+                },
+                Arc::new(AtomicBool::new(true)),
+                |ev: &WyomingEvent| (ev.event_type == types::ANAMANTI_NOTIFY).then(|| ev.clone()),
+                |ev| {
+                    got = Some(ev);
+                    false
+                },
+            )
+            .await;
+            got
+        });
+
+        // Nobody listens for the first dial; the Core comes up after it has failed.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            cache.get().is_some(),
+            "a failed dial must not forget the Core"
+        );
+        let listener = TcpListener::bind(addr).await.unwrap();
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("the channel redials the cached Core")
+            .unwrap();
+        let (r, mut w) = stream.into_split();
+        let mut reader = BufReader::new(r);
+        assert_eq!(next(&mut reader).await.event_type, types::ANAMANTI_HELLO);
+        let push = WyomingEvent::notify("n-3", "info", "Back", "");
+        protocol::write_event(&mut w, &push).await.unwrap();
         let got = tokio::time::timeout(Duration::from_secs(5), device)
             .await
             .expect("device ends")

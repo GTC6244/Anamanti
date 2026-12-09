@@ -63,6 +63,15 @@ impl From<AudioFormat> for protocol::AudioFormat {
 /// for that whole time.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How many times a voice turn dials the Core before giving up ([`WyomingConnection::
+/// connect_with_retry`]). A dial that times out lost its SYNs (the Core never saw it);
+/// one more dial on a fresh socket, after [`TURN_CONNECT_RETRY_PAUSE`], rides out a short
+/// loss on the LAN instead of failing the wake word at the first miss.
+pub const TURN_CONNECT_ATTEMPTS: u32 = 2;
+
+/// Pause between two turn dials.
+pub const TURN_CONNECT_RETRY_PAUSE: Duration = Duration::from_millis(500);
+
 /// Upper bound on any single frame write. A peer that stops reading (but keeps the
 /// socket open) fills the TCP send buffer and parks the write forever; because the
 /// write runs inside `run_turn`'s `select!` arm, the idle watchdog can't preempt it,
@@ -115,12 +124,7 @@ impl WyomingConnection<BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tc
     /// set so the tiny newline-delimited control frames flush immediately rather
     /// than waiting on Nagle's algorithm.
     pub async fn connect(endpoint: &WyomingEndpoint, format: AudioFormat) -> Result<Self> {
-        let stream =
-            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(endpoint.socket_addr()))
-                .await
-                .map_err(|_| anyhow::anyhow!("timed out after {CONNECT_TIMEOUT:?}"))
-                .and_then(|r| r.map_err(anyhow::Error::from))
-                .with_context(|| format!("dialing Wyoming host {endpoint}"))?;
+        let stream = dial(endpoint, CONNECT_TIMEOUT).await?;
         stream.set_nodelay(true).ok();
         let (read_half, write_half) = stream.into_split();
         Ok(Self::from_halves(
@@ -129,6 +133,50 @@ impl WyomingConnection<BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tc
             format,
         ))
     }
+
+    /// [`Self::connect`], tried up to `attempts` times with `pause` between tries. Used
+    /// by the voice turn: only the dial is retried (nothing has been sent yet, so the
+    /// Core can't see a turn twice). The error's outer message (what the UI shows)
+    /// names the host and how many dials failed; the chain carries the last one's cause.
+    pub async fn connect_with_retry(
+        endpoint: &WyomingEndpoint,
+        format: AudioFormat,
+        attempts: u32,
+        pause: Duration,
+    ) -> Result<Self> {
+        let attempts = attempts.max(1);
+        let mut attempt = 1;
+        loop {
+            match Self::connect(endpoint, format).await {
+                Ok(conn) => {
+                    if attempt > 1 {
+                        log::info!("turn: connected on dial {attempt} of {attempts}");
+                    }
+                    return Ok(conn);
+                }
+                Err(e) if attempt < attempts => {
+                    log::warn!("turn: dial {attempt} of {attempts} failed: {e:#}; retrying");
+                    tokio::time::sleep(pause).await;
+                    attempt += 1;
+                }
+                Err(e) => {
+                    return Err(e.context(format!(
+                        "Wyoming host {endpoint}: {attempts} dial(s) failed"
+                    )))
+                }
+            }
+        }
+    }
+}
+
+/// Dial `endpoint`, bounded by `timeout` (see [`CONNECT_TIMEOUT`]). Shared by the voice
+/// turn and the persistent push channels.
+pub async fn dial(endpoint: &WyomingEndpoint, timeout: Duration) -> Result<TcpStream> {
+    tokio::time::timeout(timeout, TcpStream::connect(endpoint.socket_addr()))
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out after {timeout:?}"))
+        .and_then(|r| r.map_err(anyhow::Error::from))
+        .with_context(|| format!("dialing Wyoming host {endpoint}"))
 }
 
 impl<R, W> WyomingConnection<R, W>
@@ -631,7 +679,9 @@ mod tests {
     use super::*;
     use crate::wyoming::protocol::{read_event, types};
     use serde_json::json;
+    use std::net::IpAddr;
     use tokio::io::BufReader as TokioBufReader;
+    use tokio::net::TcpListener;
 
     /// The PCM format a mock Piper TTS reply arrives in (22.05 kHz mono 16-bit).
     const TTS_22K: protocol::AudioFormat = protocol::AudioFormat {
@@ -1054,10 +1104,6 @@ mod tests {
 
     #[tokio::test]
     async fn connect_dials_a_real_tcp_endpoint() {
-        use crate::wyoming::discovery::WyomingEndpoint;
-        use std::net::IpAddr;
-        use tokio::net::TcpListener;
-
         // Bind a loopback listener and point a WyomingEndpoint at it to exercise
         // the production `TcpStream` dial path (not just the duplex pipe).
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1084,6 +1130,79 @@ mod tests {
         conn.send_audio_start().await.unwrap();
 
         server.await.unwrap();
+    }
+
+    fn loopback_endpoint(port: u16) -> WyomingEndpoint {
+        WyomingEndpoint {
+            address: IpAddr::from([127, 0, 0, 1]),
+            port,
+            hostname: "localhost.".to_string(),
+            key: "test-orch".to_string(),
+            name: "Test Orchestrator".to_string(),
+        }
+    }
+
+    /// A free loopback port nobody listens on (bound, then released).
+    async fn closed_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    /// The Office display's wake words failed on the first missed dial: the Core was
+    /// back a moment later, but the turn had already gone offline. The turn dial now
+    /// tries again, so a Core that answers the second dial gets the turn.
+    #[tokio::test]
+    async fn a_turn_dial_that_misses_once_connects_on_the_retry() {
+        let port = closed_port().await;
+        let endpoint = loopback_endpoint(port);
+        // The Core comes up between the first dial (refused) and the retry.
+        let server = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let (sr, _sw) = stream.into_split();
+            let start = read_event(&mut TokioBufReader::new(sr))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(start.event_type, types::AUDIO_START);
+        });
+
+        let mut conn = WyomingConnection::connect_with_retry(
+            &endpoint,
+            AudioFormat::default(),
+            TURN_CONNECT_ATTEMPTS,
+            Duration::from_millis(400),
+        )
+        .await
+        .expect("the retry reaches the Core");
+        conn.send_audio_start().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_core_that_never_answers_fails_after_every_dial() {
+        let endpoint = loopback_endpoint(closed_port().await);
+        let started = Instant::now();
+        let Err(err) = WyomingConnection::connect_with_retry(
+            &endpoint,
+            AudioFormat::default(),
+            3,
+            Duration::from_millis(30),
+        )
+        .await
+        else {
+            panic!("nobody is listening");
+        };
+        // The outer message alone (what the offline status shows) names the host.
+        let outer = err.to_string();
+        assert!(outer.contains(&endpoint.to_string()), "{outer}");
+        assert!(outer.contains("3 dial(s) failed"), "{outer}");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("dialing Wyoming host"), "{msg}");
+        // Two pauses between three refused dials: quick, not a timeout.
+        assert!(started.elapsed() >= Duration::from_millis(60));
+        assert!(started.elapsed() < CONNECT_TIMEOUT);
     }
 
     #[tokio::test]

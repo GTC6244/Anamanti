@@ -886,28 +886,39 @@ pub async fn music_control(
     // reuse the Core this cache last resolved instead of a fresh mDNS browse per tap
     // (a browse is a new mDNS daemon + up to the discovery timeout, and fails outright
     // when multicast is flaky). Strict pinning holds: a cached endpoint is used only
-    // when its key matches the pin. If it no longer answers, forget it; re-send via a
-    // fresh resolve only when the connect itself failed (the Core never saw the
-    // request), so a slow reply can't double-apply a `next`.
-    if let Some(cached) = cache
+    // when its key matches the pin. Re-send via a fresh browse only when the connect
+    // itself failed (the Core never saw the request), so a slow reply can't
+    // double-apply a `next`.
+    //
+    // The shared cache is never emptied here: it is also the voice turn's and the push
+    // channels' fallback when their browse misses (architecture.md §5 "Resilience").
+    // Clearing it on a dead dial meant one music tap during a LAN blackout turned the
+    // next voice turn into "no Wyoming host". A browse that finds the Core replaces it.
+    let endpoint = match cache
         .get()
         .filter(|c| preferred.is_none_or(|key| c.key == key))
     {
-        match round_trip(&cached, request.clone()).await {
+        Some(cached) => match round_trip(&cached, request.clone()).await {
             Ok(resp) => return ok_message(&resp, "music control failed"),
             Err(e) => {
-                cache.clear();
                 let never_sent = format!("{e:#}").contains("connecting to orchestrator");
                 if !never_sent {
                     return Err(e);
                 }
                 log::debug!(
-                    "music control: cached orchestrator {cached} unreachable ({e:#}); re-resolving"
+                    "music control: cached orchestrator {cached} unreachable ({e:#}); re-browsing"
                 );
+                // Browse only (a throwaway cache): falling back to the shared cache
+                // would just redial the Core that didn't answer.
+                let found = resolve(&EndpointCache::new(), timeout, preferred)
+                    .await
+                    .with_context(|| format!("cached orchestrator {cached} unreachable ({e})"))?;
+                cache.set(found.clone());
+                found
             }
-        }
-    }
-    let endpoint = resolve(cache, timeout, preferred).await?;
+        },
+        None => resolve(cache, timeout, preferred).await?,
+    };
     let resp = round_trip(&endpoint, request).await?;
     ok_message(&resp, "music control failed")
 }
@@ -1883,8 +1894,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn music_control_drops_an_unreachable_cached_core() {
-        // Bind then drop: nothing listens on that port any more.
+    async fn music_control_keeps_the_cached_core_when_the_re_browse_finds_nothing() {
+        // Bind then drop: nothing listens on that port any more, and the re-browse (a 0 s
+        // discovery) finds nothing. The cache is the voice turn's fallback too, so a
+        // music tap during a LAN blackout must not empty it.
         let addr = TcpListener::bind("127.0.0.1:0")
             .await
             .unwrap()
@@ -1894,7 +1907,13 @@ mod tests {
         let err = music_control(&cache, Duration::from_millis(0), None, "pause", None, "")
             .await
             .unwrap_err();
-        assert!(cache.get().is_none(), "stale endpoint forgotten: {err:#}");
+        assert_eq!(
+            cache.get().map(|c| c.socket_addr()),
+            Some(addr),
+            "the cached Core is kept: {err:#}"
+        );
+        let msg = format!("{err:#}");
+        assert!(msg.contains("unreachable"), "{msg}");
     }
 
     #[tokio::test]

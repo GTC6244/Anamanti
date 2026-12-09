@@ -37,7 +37,7 @@ use crate::engine::timer::TimerManager;
 use crate::frb_generated::StreamSink;
 use crate::wyoming::{
     self, AudioFormat, EndpointCache, TurnUpdate, WyomingConnection, DEFAULT_DISCOVERY_TIMEOUT,
-    DEFAULT_TURN_TIMEOUT,
+    DEFAULT_TURN_TIMEOUT, TURN_CONNECT_ATTEMPTS, TURN_CONNECT_RETRY_PAUSE,
 };
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
@@ -368,7 +368,7 @@ impl Shared {
 async fn run_turn_task(
     shared: &Arc<Shared>,
     pcm_rx: mpsc::Receiver<Vec<i16>>,
-    interrupt: mpsc::Receiver<()>,
+    mut interrupt: mpsc::Receiver<()>,
     wake: Option<WakeSource>,
     followup_depth: u32,
     followup_wait_secs: u32,
@@ -403,13 +403,28 @@ async fn run_turn_task(
         "connecting to {endpoint}"
     )));
 
-    let mut conn = match WyomingConnection::connect(&endpoint, AudioFormat::default()).await {
-        Ok(c) => c,
-        Err(e) => {
-            // A stale cached endpoint may be why the dial failed; drop it so the
-            // next turn re-browses instead of retrying a dead host.
-            shared.cache.clear();
-            log::warn!("turn: connect failed: {e}");
+    // Dial with one quick retry: a dial that times out lost its SYNs on the LAN (the
+    // Core never saw it), and the next dial often gets through. The endpoint cache is
+    // left alone on failure: `resolve` always browses first and uses the cache only when
+    // the browse finds nothing, so clearing it here only turned the next turn's slow
+    // browse into "no Wyoming host" without even trying the Core.
+    let dialed = dial_turn(
+        &endpoint,
+        &mut interrupt,
+        TURN_CONNECT_ATTEMPTS,
+        TURN_CONNECT_RETRY_PAUSE,
+    )
+    .await;
+    let mut conn = match dialed {
+        // A barge-in (or the engine stopping) while dialling: nothing was sent, so just
+        // end here; the barge-in's restart turn takes over at once (spawn_turn).
+        None => {
+            log::info!("turn: interrupted while connecting; abandoning the dial");
+            return;
+        }
+        Some(Ok(c)) => c,
+        Some(Err(e)) => {
+            log::warn!("turn: connect failed: {e:#}");
             let _ = sink.add(WakeWordEvent::disconnected(format!("connect failed: {e}")));
             return;
         }
@@ -650,6 +665,35 @@ fn dnd_command_json(cmd: wyoming::protocol::DndCommand) -> String {
         .to_string()
 }
 
+/// A voice turn's socket to the Core.
+type TurnConnection = WyomingConnection<
+    tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+    tokio::net::tcp::OwnedWriteHalf,
+>;
+
+/// Dial the Core for a turn ([`WyomingConnection::connect_with_retry`]), giving up as
+/// soon as a barge-in (or the engine stopping) arrives on `interrupt`. With the retry a
+/// black-holed dial can take ~10.5 s; a second wake word in that window must not wait it
+/// out, nor cost the Core an `audio-start` followed at once by an interrupt. `None` means
+/// interrupted: nothing was sent, and the in-flight dial (socket included) is dropped.
+async fn dial_turn(
+    endpoint: &wyoming::WyomingEndpoint,
+    interrupt: &mut mpsc::Receiver<()>,
+    attempts: u32,
+    pause: Duration,
+) -> Option<anyhow::Result<TurnConnection>> {
+    tokio::select! {
+        biased;
+        Some(()) = interrupt.recv() => None,
+        dialed = WyomingConnection::connect_with_retry(
+            endpoint,
+            AudioFormat::default(),
+            attempts,
+            pause,
+        ) => Some(dialed),
+    }
+}
+
 /// Stamp everything a starting turn's `audio-start` carries: how it was started
 /// (`wake`), the follow-up chain depth + listen window, the display context, the font
 /// context and this display's id. One function for every turn — wake word, touch and
@@ -770,6 +814,63 @@ mod tests {
         for depth in 2..=5 {
             assert!(!follow_up_allowed(depth, false), "depth {depth}");
         }
+    }
+
+    fn loopback_endpoint(port: u16) -> wyoming::WyomingEndpoint {
+        wyoming::WyomingEndpoint {
+            address: std::net::IpAddr::from([127, 0, 0, 1]),
+            port,
+            hostname: "localhost.".to_string(),
+            key: "test-orch".to_string(),
+            name: "Test Orchestrator".to_string(),
+        }
+    }
+
+    /// A second wake word while the turn is still dialling (here: in the retry pause
+    /// after a refused dial) ends the dial at once instead of waiting out the retry, so
+    /// the barge-in's restart turn starts straight away.
+    #[tokio::test]
+    async fn a_barge_in_during_the_dial_retry_abandons_the_dial() {
+        let port = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let (tx, mut rx) = mpsc::channel::<()>(1);
+        let barge_in = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            tx.send(()).await.unwrap();
+            tx // keep the sender alive: only a real interrupt may end the dial
+        });
+        let started = std::time::Instant::now();
+        let dialed = dial_turn(
+            &loopback_endpoint(port),
+            &mut rx,
+            2,
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(dialed.is_none(), "the barge-in ends the dial");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        barge_in.await.unwrap();
+    }
+
+    /// With no barge-in the turn dial is the plain retrying connect: a listening Core
+    /// gets the socket, and an idle interrupt channel is not mistaken for a barge-in.
+    #[tokio::test]
+    async fn a_turn_dial_without_a_barge_in_connects() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_tx, mut rx) = mpsc::channel::<()>(1);
+        let accept = tokio::spawn(async move { listener.accept().await.map(|_| ()) });
+        let dialed = dial_turn(
+            &loopback_endpoint(port),
+            &mut rx,
+            2,
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(matches!(dialed, Some(Ok(_))));
+        accept.await.unwrap().unwrap();
     }
 
     #[test]

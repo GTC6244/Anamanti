@@ -1099,6 +1099,35 @@ design + release runbook: [`UpdaterPlan.md`](./UpdaterPlan.md).
   Mac is unreachable. The idle photo slideshow keeps running; a subtle
   **disconnected** indicator reflects status; wake words queue until the socket
   is restored.
+  - **Turn dial (2026-12-09):** a voice turn dials the Core up to
+    `TURN_CONNECT_ATTEMPTS` (2) times, `TURN_CONNECT_RETRY_PAUSE` (0.5 s) apart, each
+    bounded by `CONNECT_TIMEOUT` (5 s) — `WyomingConnection::connect_with_retry`. Only
+    the dial is retried (nothing is sent before it succeeds), so the Core never sees a
+    turn twice. Time to offline: a refused dial (the Mac is up, the Core isn't) shows
+    offline in about 0.5 s; a black-holed dial (SYNs lost, no reply at all) shows
+    `Connecting` for up to ~10.5 s (2 × 5 s + 0.5 s), against 5 s before the retry. A
+    barge-in (second wake word or touch) while dialling abandons the dial at once
+    (`engine::net::dial_turn`) and the restart turn takes over; nothing was sent, so
+    the Core sees no turn from the abandoned dial.
+  - **The endpoint cache is never cleared on a failed dial** (turn, push channel or
+    music control). `resolve` always browses first and uses the cache only when the
+    browse finds nothing, so clearing it bought nothing and turned the next browse miss
+    into "no Wyoming host" without trying the Core. The music-control fast path dials
+    the cache *without* browsing; when that dial fails it re-browses on its own and
+    replaces the cache only if the browse finds the Core, so a music tap during a LAN
+    blackout can't take the voice turn's fallback away.
+  - **Push channels use TCP keepalive** (30 s idle, then 10 s × 3 probes;
+    `push_channel::dial_channel`) and the same bounded dial. A channel only reads, so
+    without keepalive a socket whose Core end was closed, with the FIN/RST lost, stayed
+    "open" on the display forever and its pushes silently stopped.
+  - **Duplicate IP on the LAN (found 2026-12-09).** The Office display's wake words went
+    `connecting` → 5 s → offline because another host (the `home-media` box, a static
+    192.168.1.25 inside the router's DHCP pool) shared its address: whenever the Mac's
+    ARP entry pointed at that box, the Core's SYN-ACKs and push frames went there, so
+    display-originated connections were black-holed for ~20 s of every ~55 s. No app
+    change can fix that; give every static host an address outside the DHCP pool (or a
+    DHCP reservation for each display). Symptom to recognise it by: `arp -n <display IP>`
+    on the Mac flips between two MACs.
 - **Advertisement backend — OS `mDNSResponder` on macOS**: the Core registers
   `_wyoming._tcp` through Apple's **system `mDNSResponder`** via `DNSServiceRegister`
   (the `astro-dnssd` wrapper in `anamanti-core/src/discovery.rs`). The OS daemon —
