@@ -54,8 +54,9 @@ events; nothing here touches audio buffers or sockets directly.
   `Listener` reports every touch to `AssistantController.noteTouch` — user activity
   (resets the dim countdown / brightens the screen), or during sleep hours the brief
   dim "peek" clock. Its assistant listener also drives the sleep-hours side effects:
-  the backlight override (`sleepBacklightFor`), holding banners
-  (`NotificationController.setHeld`) and the quieter reply voice (`setReplyGain`).
+  the backlight override (`sleepBacklightFor`) and the quieter reply voice
+  (`setReplyGain`). (Banners are no longer held on the display: do not disturb — sleep
+  hours included — is decided on the Core, issue #213.)
 - Before the engine config resolves it shows a bare black `Scaffold` +
   `SlideshowView` (screen is never blank); once the assistant controller exists it
   swaps to `AmbientScreen`. Opens `SettingsScreen` via a `MaterialPageRoute` — the
@@ -129,7 +130,8 @@ events; nothing here touches audio buffers or sockets directly.
 12. `StatusIndicator` — `Positioned(right: 20, top: 18)`; hidden in away mode.
 13. Settings gear `IconButton` — `Positioned(left: 12, top: 10)`, key
     `open-settings`; **hidden by default** — shown only for 5 s after a touch, and only
-    when no full-screen widget is displayed and not in away mode (see §2).
+    when no full-screen widget is displayed and not in away mode (see §2). The mic
+    button and the do-not-disturb moon button sit to its right, revealed the same way.
 14. `NotificationBanner` — shows even in away mode.
 15. `UpdateBanner` — in-app updater prompt/progress (selfUpdate flavor).
 16. `CompactTimersOverlay` — top-center chip row, above every other overlay
@@ -221,6 +223,9 @@ Core-owned path).
   glyph (key `status-wake-off`) sits left of the chip; while Android has cut the mic
   (`state.micMuted`), or the display has closed it for the dark (`state.micPaused`), an
   idle display shows a "Mic off" pill instead of the dot (`state.micOff`).
+- Issue #213: while this display is in do-not-disturb (`state.dnd.active`) a small
+  lavender moon (key `status-dnd`, `Icons.nightlight_round`, semantics "Do not
+  disturb") sits left of the chip (left of the mic-off glyph when both show).
 
 **Touch to talk** (issue #206) — `lib/src/ui/ambient_screen.dart`
 - A translucent `GestureDetector` (key `touch-to-talk`) around the whole ambient stack:
@@ -230,6 +235,14 @@ Core-owned path).
   swipes keep their meaning (the slideshow's horizontal drag wins a moving finger).
 - A **mic button** (key `touch-talk-button`, `Icons.mic`, `mic_off` while muted) right of
   the gear, revealed and hidden exactly like the gear. Absent when `onTalk` is null.
+
+**Do-not-disturb button** (issue #213) — `lib/src/ui/dnd_controls.dart` `DndQuickButton`
+- A moon `PopupMenuButton` (key `dnd-quick-button`; filled moon while in DND) right of the
+  mic button, revealed and hidden exactly like the gear (absent when `onOpenSettings` is
+  null). Its menu shows the state line (`dnd-quick-status`), *Turn off do not disturb*
+  (`dnd-quick-off`, while on), *for 1 hour* / *for 2 hours* / *until I turn it off*
+  (`dnd-quick-hour|two-hours|until-off`, unless a manual DND is already on), and *I'm in
+  a meeting (1 hour)* / *The meeting is over* (`dnd-quick-meeting|end-meeting`).
 
 **Settings gear** — `lib/src/ui/ambient_screen.dart`
 - Top-left `IconButton` (key `open-settings`, opacity 0.7) → `onOpenSettings`. The
@@ -498,8 +511,9 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   `kSleepPeekBrightness` (0.02), with a dim settings button (the normal one is hidden
   while the screen sleeps); a voice turn / mode shows normally at that same dim
   backlight with the listening ring muted; a ringing timer/alarm (`alarmRinging`) lifts
-  the override. Banners are held (`NotificationController.setHeld`, shown one by one
-  afterwards) and the reply voice plays at `kSleepReplyGain` (0.35; bells/alarms are not
+  the override. Sleep hours put the display in do-not-disturb (issue #213), so the Core
+  holds its banners and sends one "While you were busy" summary afterwards (alerts still
+  show), and the reply voice plays at `kSleepReplyGain` (0.35; bells/alarms are not
   lowered). Leaving sleep hours — or `ScreenBrightnessController.startSunrise()`, the
   hook for #212 alarms — fades the backlight up over `kSunriseDuration` (3 min).
   `FLAG_KEEP_SCREEN_ON` stays set (a sleeping screen would lose the mic), so "off" is
@@ -521,10 +535,15 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   (Approach A; `anamanti-hello` → `anamanti-notify`). Managed by
   `NotificationController` (`lib/src/engine/notification_controller.dart`):
   subscribes to `startNotifyChannel(config)`, auto-dismisses after 20 s or on tap;
-  a `ChangeNotifier` independent of the voice-turn lifecycle. Shows even in away
-  mode, but **not during sleep hours**: `setHeld(true)` queues new pushes (newest 10,
-  a banner already up goes back in the queue) and they show one after another once
-  sleep hours end. Design: `architecture.md §4`; follow-ups: `TODO.md §6a`.
+  a `ChangeNotifier` independent of the voice-turn lifecycle. Shows whatever arrives,
+  even in away mode and during sleep hours: **do not disturb is decided on the Core**
+  (issue #213), which holds banners for a display in DND and lets `alert`s through.
+  When DND ends the Core sends one **"While you were busy: N notifications"** summary
+  (moon icon, "Tap to see them"); a tap opens the held items as a scrollable list
+  (title, body, time) and it stays 2 min; the close (`x`) dismisses it. The notify
+  channel also carries the household quiet time, handed to
+  `AssistantController.applyQuietTime`. Design: `architecture.md §4`; follow-ups:
+  `TODO.md §6a`.
 
 **`UpdateBanner`** — `lib/src/ui/update_banner.dart`
 - Top-center card (same styling as `NotificationBanner`, blue `system_update_alt`
@@ -773,6 +792,14 @@ and `settings_controller.dart`). Layout and rationale:
     (`settings-sleep-blackout|dimClock`, disabled while sleep hours are off), then
     **In the dark: turn screen and mic off** (`settings-sleep-dark-off`, enabled only
     with sleep hours on and Blackout picked; on by default in the Bedroom room).
+  - **Do not disturb** (issue #213, `lib/src/ui/dnd_controls.dart` `DisplayDndTab`) — the
+    live state line (`settings-dnd-status`, e.g. "In a meeting until 3:30 PM"), *Turn
+    off* (`settings-dnd-off`, only while on; also ends a meeting) and *1 hour* / *2
+    hours* / *Until I turn it off* (`settings-dnd-hour|two-hours|until-off`), the **I'm
+    in a meeting** switch (`settings-dnd-meeting`, ends by itself after an hour), and
+    **Calendar events are meetings** (`settings-dnd-calendar`, `AppSettings.calendarMeetings`,
+    on by default in the Office room). Needs the running engine controller for the live
+    part.
   - **Photos** — **Idle screen** chips Photos / Clock / Photos by day, clock by night
     (`settings-idle-screen`, each `settings-idle-<photos|clock|photosByDayClockByNight>`;
     applied live); idle photo source (segmented Gradients · Google Photos · Drive,

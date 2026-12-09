@@ -59,10 +59,13 @@ the TV or from talking in your sleep.
   hours) && !micMuted && !muteButtonOff. The controller pushes it to the engine on every
   change (`_syncWakeListening` in `_emit`) and once on start. The wake trace's state line
   gains ` wake=off` / ` mic=muted`.
-- **Meetings hook (#213).** `AssistantState.inMeeting`, set through
-  `AssistantController.setInMeeting(bool)`, read via `AssistantController.inMeeting`.
-  Nothing sets it yet, so *Off during meetings* behaves like *Always on* until #213 adds
-  the manual "in a meeting" toggle and "a calendar event is happening now".
+- **Meetings hook (#213, filled).** `AssistantState.inMeeting` is now a getter: the manual
+  "I'm in a meeting" toggle (`AssistantController.setMeeting` / `setInMeeting`, touch —
+  the moon button, Settings → Display → Do not disturb — or voice) or, where calendar
+  events count as meetings (on by default in the Office room), a household calendar event
+  happening now (the `now` of the Core's `anamanti-agenda` push). *Off during meetings*
+  follows it. The same signal is one of do-not-disturb's inputs; DND itself never touches
+  the wake word.
 - **Mic state.** `engine/mic_state.rs` collects three OS signals arriving on the wake-trace
   JNI call: `mic_silenced` (12, this app's recording silenced), `mute_key` (13, the app
   received `KEYCODE_MUTE`) and `mic_muted` (14, `AudioManager.isMicrophoneMute`, from the

@@ -455,10 +455,12 @@ anamanti-core/scripts/build-webui-css.sh
 #     Mac needs distinct bind_addr + config_addr + companion_addr (or "off") + service_name; sharing prod's data
 #     files means memory_backend="sqlite" — two processes can't share an embedded Helix graph.)
 #   db_path / chatlog_path / promptlog_path / helix_path / settings_path / timers_path /
-#   audio_dump_dir
+#   dnd_path / audio_dump_dir
 #     (settings_path is the runtime OVERLAY file — see below; "off"/"none" disables persistence.
 #     timers_path, default anamanti_timers.json, saves the household timers AND alarms (and
-#     each display's room) — plans/TimersPlan.md; "off"/"none" keeps them in memory only)
+#     each display's room) — plans/TimersPlan.md; "off"/"none" keeps them in memory only.
+#     dnd_path, default anamanti_dnd.json, saves the notifications held for displays in
+#     do-not-disturb and the household quiet time — issue #213)
 #   system_prompt / home_address / weather_units / turn_timeout_secs / memory_backend
 #     (home_address is a discrete-field object {address1,address2,city,state,postal,country};
 #     directions + nearby-places geocode the full combined address, weather + the prompt's
@@ -985,13 +987,27 @@ Android toolchain again.
   never a second turn path — so its `audio-start` differs only by `wake`. Whether the wake
   word listens is resolved once, in `AssistantState.wakeWordListening` (mode, meeting,
   sleep hours, muted mic), and pushed to the engine by the controller; a feature that
-  needs the wake word quiet changes an input to that getter (e.g. #213 calls
-  `AssistantController.setInMeeting`), never the engine flag directly. The same goes
+  needs the wake word quiet changes an input to that getter (e.g. the meeting signal,
+  `AssistantState.inMeeting`, #213), never the engine flag directly. The same goes
   for closing the mic altogether: `AssistantState.micPaused` (= `lightsOut`: the "In
   the dark" setting, the blackout face, a dark room) → `set_mic_paused`. The engine only
   closes capture while idle and reopens it itself for a touch request or a turn
   (`engine/mic_pause.rs`). `micOff` (muted or paused) is for display. Only `micMuted`
   blocks a touch turn.
+
+- **Do not disturb (issue #213):** a display's DND is resolved in **one** place,
+  `AssistantState.dnd` (`lib/src/engine/dnd.dart`: manual setting, sleep hours, the
+  meeting signal, the household quiet time), pushed to the engine (`set_do_not_disturb`)
+  and from there to the Core on the notify channel. **The Core routes on it**
+  (`crate::dnd::DndService`, reachable as `SharedSettings::dnd()` and
+  `NotificationService::dnd()`): a banner goes through `NotificationService::notify`, which
+  holds non-`alert` pushes for a display in DND and sends one summary afterwards — never
+  add a display-side hold. **Anything that speaks on a display unprompted** (spoken
+  notifications, announcements from another display — #214) must first call
+  `DndService::speech_gate(device_id, priority, lang, now)` and, on `Busy`, refuse with
+  its `message` (already localized). A new "stay quiet" input changes `resolveDnd`'s
+  inputs, never a feature's own check. DND never touches the wake word (that is #206's
+  own setting).
 
 ## Working agreements for agents
 

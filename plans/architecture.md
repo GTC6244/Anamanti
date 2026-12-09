@@ -859,6 +859,9 @@ mDNS + `instance_id` pin the voice path uses):
   display's Settings → Device → Room; issue #211). It is omitted when empty, so an older
   Core sees the same frame; the Core records it on `ConnectedDevice.room_mode` (empty for
   older displays) and `NotificationService::devices_in_room` finds e.g. the bedroom display.
+  Newer displays also add an optional **`data.dnd`** = `{active, reason?, until_ms?}` (the
+  display's do-not-disturb, issue #213; see *Do not disturb* below), stamped fresh on every
+  (re)connect so the Core never routes a banner before it knows. Absent = not in DND.
 - **`anamanti-notify`** (Anamanti Core → device): a proactive notification
   (`data.id`, `data.priority` = `info`|`reminder`|`alert`, `data.title`, `data.body`).
   The device decodes it to a `NotifyEvent` on a dedicated FRB stream; Flutter's
@@ -868,6 +871,44 @@ mDNS + `instance_id` pin the voice path uses):
 - **`anamanti-notify-ack`** (device → Anamanti Core): reserved for a later
   delivery-tracking phase (store-and-forward across reconnects); the constructor exists
   in the shared `anamanti-protocol` crate but nothing sends it yet.
+- **Do not disturb (issue #213).** Each display works out its own DND in **one** place
+  (`lib/src/engine/dnd.dart` → `AssistantState.dnd`) from four inputs: its manual
+  setting (touch — the moon button / Settings → Display → Do not disturb — or voice),
+  its sleep hours, a meeting (the "I'm in a meeting" toggle, or a household calendar event
+  happening now where calendar events count — on by default in the Office room), and the
+  household **quiet time** set on the Core. Rule: quiet time → DND (a display can't switch
+  it off); else the manual setting overrides the schedule (manual ON until its end or
+  until turned off; manual OFF until the schedule next changes, e.g. the end of sleep
+  hours); else DND during sleep hours or a meeting. The display hands the result to the
+  engine (`set_do_not_disturb`, process-wide `engine/dnd.rs`), which stamps it on the
+  notify hello and sends **`anamanti-dnd-update`** (`data.dnd`) up the notify channel on
+  every change (the push driver's `Outbound`). The **Core is the source of truth for
+  routing** (`crate::dnd::DndService`, shared through `SharedSettings::dnd()`):
+  `NotificationService::notify` goes display by display and **holds** a non-`alert`
+  notification for a display in DND; the hold queue (≤ 50 per display, oldest dropped and
+  counted) and the quiet time are saved to `dnd_path` (default `anamanti_dnd.json`), so a
+  Core restart loses neither. When the display leaves DND (an update, a reconnect out of
+  DND, or its `until_ms` passing before the next push) it gets **one** summary: an
+  ordinary `anamanti-notify` titled "While you were busy: N notifications" whose optional
+  `data.items[]` (`{id, priority, title, body, at_ms}`) the banner expands into a list (an
+  older display shows the title + the newest titles as the body). If no channel takes the
+  summary the items go back in the queue. **`alert` always gets through at once**, and
+  never flushes the queue early. The household quiet time goes down every notify channel
+  as **`anamanti-quiet-time`** (`data.until_ms` or `null`): first on connect, then on each
+  change. The display shows whatever banner arrives (there is no display-side hold), a
+  moon in the status chip, and skips a ringing timer's spoken "Time's up" (the bell still
+  rings) while in DND. The wake word is **not** part of DND: it follows the display's own
+  wake setting (#206), whose *Off during meetings* reads the same meeting signal
+  (`AssistantState.inMeeting`). **Spoken pushes** (spoken notifications, display-to-display
+  announcements — #214) must call `DndService::speech_gate(device_id, priority, lang, now)`
+  first: `Busy { message }` carries a speakable refusal ("Office is in do-not-disturb.", en
+  / pt-BR / fr-CA via `lang::phrases::dnd_busy`). Voice: the always-on `do_not_disturb` tool
+  (`on`/`off` [minutes], `meeting_start`/`meeting_end`, `quiet_time_start`/`quiet_time_end`)
+  → `DeviceAction::DoNotDisturb`; the display's own setting and meeting go down the turn
+  socket as **`anamanti-dnd`** (`data.set` = `dnd`|`meeting`, `on`, optional `until_ms`),
+  the quiet time is applied on the Core. Admin page (Music & Devices → Displays): each
+  display's DND and waiting count, the quiet time (`POST /notifications/quiet`
+  `{minutes}`, 0 ends it), and the test notification reports `{delivered, held}`.
 - **`anamanti-timers`** (Anamanti Core → device, on the display's **own** persistent
   `role=timers` channel — opened beside the notify channel by `start_notify_channel`, so
   the notify channel stays visual-only): the
@@ -886,11 +927,15 @@ mDNS + `instance_id` pin the voice path uses):
   then pushes `anamanti-weather` `current` frames down it on a timer; the device surfaces
   them as a `WeatherPush` FRB stream that refreshes the clock's weather indicator. Same
   dialer/backoff/pin model as notify — see `WeatherPlan.md`. The same ambient channel
-  also carries **`anamanti-agenda`** (`data.next` = `{title, start_ms}` or `null`): when a
+  also carries **`anamanti-agenda`** (`data.next` = `{title, start_ms, end_ms?}` or
+  `null`, and `data.now` = the timed event happening now `{title, end_ms}` or `null` —
+  the displays' calendar meeting signal, issue #213): when a
   web calendar is configured, a Core task (`weather::service::spawn_agenda_periodic`,
   every 5 min) pushes the next timed event starting within 3 h for the display's clock
   face; it is replayed to a newly connected channel after the last weather report. The
-  device hands it to Dart as a `WeatherPush` with `kind = "agenda"`.
+  device hands it to Dart as a `WeatherPush` with `kind = "agenda"` (flat next-event JSON
+  plus `now`); the display turns the next event into the meeting itself when it starts,
+  so the meeting signal doesn't wait for the next 5-minute push.
 - The **music now-playing push** reuses the same design again: the device opens a *fourth*
   long-lived connection (`rust/src/wyoming/music.rs`, started by `start_music_channel`)
   with `anamanti-hello` `data.role="music"`, which the server registers with the
