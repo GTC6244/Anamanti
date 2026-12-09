@@ -103,6 +103,11 @@ Every screenshot here comes from a running house with three displays.
 - 🌙 **A calm room** — the front camera is used only as a presence and light sensor:
   brighter when you walk up, dim when the room is empty or the lights go off. Nothing
   from the camera is stored or sent.
+- 🛏️ **A bedside clock** — set a display's room to Bedroom and it shows a big clock
+  (date, temperature, the next event) instead of photos, and goes dark during its
+  sleep hours: movement is ignored, a touch shows the time for a few seconds,
+  notifications wait until morning, replies are quieter, and the screen brightens
+  slowly when the night ends.
 
 ## You decide what leaves the house
 
