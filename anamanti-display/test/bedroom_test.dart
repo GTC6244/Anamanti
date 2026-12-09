@@ -224,6 +224,47 @@ void main() {
         isTrue,
       );
     });
+
+    test('photos are hidden by the clock face or a sleep face', () {
+      expect(const AssistantState(userPresent: true).photosHidden, isFalse);
+      expect(
+        const AssistantState(idleScreen: IdleScreen.clock).photosHidden,
+        isTrue,
+      );
+      expect(_asleep.photosHidden, isTrue);
+      // A voice turn during sleep hours lifts the sleep face; photos show behind it.
+      expect(
+        _asleep.copyWith(phase: TurnPhase.listening).photosHidden,
+        isFalse,
+      );
+    });
+  });
+
+  group('slideshow pause', () {
+    // testWidgets for its fake clock: `pump(d)` elapses the slideshow's timer.
+    testWidgets('a paused slideshow stops advancing and resumes', (
+      tester,
+    ) async {
+      final s = SlideshowController(interval: const Duration(seconds: 10));
+      await s.start();
+      expect(s.photos.length, greaterThan(2));
+      await tester.pump(const Duration(seconds: 10));
+      expect(s.index, 1);
+
+      s.setPaused(true);
+      expect(s.paused, isTrue);
+      await tester.pump(const Duration(minutes: 5));
+      expect(s.index, 1, reason: 'no advance while hidden');
+      // An interval change while paused doesn't restart the timer.
+      s.setInterval(const Duration(seconds: 20));
+      await tester.pump(const Duration(minutes: 5));
+      expect(s.index, 1);
+
+      s.setPaused(false);
+      await tester.pump(const Duration(seconds: 20));
+      expect(s.index, 2);
+      s.dispose();
+    });
   });
 
   group('controller', () {

@@ -164,7 +164,10 @@ events; nothing here touches audio buffers or sockets directly.
   clamped 3 s…10 min), set on Settings → Display → Photos ("Change photo every") and
   applied live via `setInterval` (restarts the timer; no engine restart).
   Silently falls back to `LocalPhotoSource` if the configured source throws or
-  returns empty.
+  returns empty. **Paused** (`setPaused`) while the photos are fully hidden —
+  `AssistantState.photosHidden`: the clock face idle screen or a sleep-hours face
+  (issue #211) — so a bedroom display doesn't download/decode photos nobody sees; the
+  app shell sets it from `_applyBrightness` on every state emit.
 
 **`PhotoSource` backends** — `lib/src/slideshow/photo_source.dart`
 - `LocalPhotoSource` — always-available offline fallback: 5 curated ambient

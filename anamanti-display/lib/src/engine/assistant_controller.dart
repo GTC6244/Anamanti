@@ -457,6 +457,11 @@ class AssistantState {
   /// the night window).
   bool get clockIdle => idleScreen.showsClock(night: scheduledNight);
 
+  /// Whether the photo slideshow is fully hidden — by the clock face idle screen or a
+  /// sleep-hours face — so the app shell pauses its auto-advance (no photo downloads
+  /// nobody sees).
+  bool get photosHidden => clockIdle || sleepFace != SleepFace.none;
+
   /// What sleep hours put on screen — the single source of truth for the sleep overlay
   /// in [AmbientScreen] and the sleep backlight in the app shell. Nothing while sleep
   /// hours are off, or while the screen is awake for a reason that survives sleep hours

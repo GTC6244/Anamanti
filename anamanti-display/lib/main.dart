@@ -647,6 +647,8 @@ class _AmbientHomeState extends State<AmbientHome> {
     final sleep = sleepBacklightFor(state);
     _brightness.apply(state.screenAwake, dark: dark, sleep: sleep);
     _notifications?.setHeld(state.sleepActive);
+    // Photos nobody can see (clock face / sleep face) aren't fetched or decoded.
+    _slideshow.setPaused(state.photosHidden);
     final gain = state.sleepActive ? kSleepReplyGain : 1.0;
     if (gain != _lastReplyGain) {
       _lastReplyGain = gain;

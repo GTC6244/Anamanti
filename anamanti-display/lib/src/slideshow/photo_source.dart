@@ -253,12 +253,36 @@ class SlideshowController extends ChangeNotifier {
   /// Load photos and begin cycling. Falls back to local ambient gradients if the
   /// configured source throws (offline / not authorized).
   Future<void> start() async {
+    _started = true;
     await _reload();
     _restartTimer();
   }
 
+  bool _started = false;
+  bool _paused = false;
+
+  /// Whether auto-advance is paused ([setPaused]).
+  bool get paused => _paused;
+
+  /// Pause (or resume) auto-advance while the photos can't be seen — the clock face idle
+  /// screen or a sleep-hours face (issue #211) — so the device doesn't download and
+  /// decode photos nobody sees. Resuming gives the current photo a full interval. A
+  /// no-op when unchanged.
+  void setPaused(bool paused) {
+    if (paused == _paused || _disposed) return;
+    _paused = paused;
+    if (paused) {
+      _timer?.cancel();
+      _timer = null;
+    } else if (_started) {
+      _restartTimer();
+    }
+  }
+
   void _restartTimer() {
     _timer?.cancel();
+    _timer = null;
+    if (_paused) return;
     _timer = Timer.periodic(_interval, (_) => next());
   }
 
