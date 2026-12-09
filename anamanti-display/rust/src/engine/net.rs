@@ -41,6 +41,21 @@ use crate::wyoming::{
 };
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
+/// The deepest follow-up the device reopens the mic for while the wake word is off
+/// (touch only — the Bedroom default — a meeting, sleep hours, the Mute key). The Core
+/// asks to listen after every spoken reply and, with `follow_up.max_chain` 0 (its
+/// default), never stops asking, so without this cap room talk or a TV heard in one
+/// follow-up window would keep a conversation going with no further touch. The one
+/// follow-up after a touch turn is part of that turn (the person just touched the
+/// screen; the "listening for your reply" cue shows); a reply to it needs a new touch.
+pub const MAX_FOLLOWUP_DEPTH_WAKE_OFF: u32 = 1;
+
+/// Whether the device reopens the mic for a follow-up of chain `depth` (`0` = none was
+/// asked for), given whether the wake word is listening right now.
+fn follow_up_allowed(depth: u32, wake_listening: bool) -> bool {
+    depth > 0 && (wake_listening || depth <= MAX_FOLLOWUP_DEPTH_WAKE_OFF)
+}
+
 /// How an ordinary turn was started (issue #206). Stamped as `wake` on the turn's
 /// `audio-start` ([`WakeSource::wire`]) so the Core's Conversations can tell a
 /// touch-started turn from a wake-word one; otherwise the two turns are identical. A
@@ -597,8 +612,13 @@ async fn run_turn_task(
             // Reopen the mic for the follow-up. The `active` compare-exchange makes
             // this lose to a barge-in restart (which already spawned a fresh turn),
             // so we never double-start; `!pending_restart` skips it outright when a
-            // barge-in is pending.
-            if followup > 0
+            // barge-in is pending. With the wake word off (touch only, a meeting,
+            // sleep hours) only the first follow-up after a touch is honoured.
+            let wake_on = crate::engine::wake_listening();
+            if followup > 0 && !follow_up_allowed(followup, wake_on) {
+                log::info!("follow-up: not reopening the mic (depth {followup}, wake word off)");
+            }
+            if follow_up_allowed(followup, wake_on)
                 && !watch_shared.pending_restart.load(Ordering::SeqCst)
                 && watch_shared
                     .active
@@ -734,6 +754,22 @@ mod tests {
         let follow = turn_audio_start(None, 1, 10).await;
         assert!(follow.data.get("wake").is_none());
         assert_eq!(follow.data["followup_depth"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn with_the_wake_word_off_only_the_first_follow_up_reopens_the_mic() {
+        // Nothing asked for: never.
+        assert!(!follow_up_allowed(0, true));
+        assert!(!follow_up_allowed(0, false));
+        // Wake word listening: the Core's chain is honoured as before.
+        for depth in 1..=5 {
+            assert!(follow_up_allowed(depth, true), "depth {depth}");
+        }
+        // Touch only (Bedroom): the follow-up right after the touch turn, no further.
+        assert!(follow_up_allowed(1, false));
+        for depth in 2..=5 {
+            assert!(!follow_up_allowed(depth, false), "depth {depth}");
+        }
     }
 
     #[test]

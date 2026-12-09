@@ -268,6 +268,12 @@ pub fn set_wake_listening(on: bool) {
     WAKE_LISTEN.store(on, Ordering::Relaxed);
 }
 
+/// Whether the display has the wake word listening right now ([`WAKE_LISTEN`]). Read
+/// when a follow-up would reopen the mic (`net::follow_up_allowed`).
+pub(crate) fn wake_listening() -> bool {
+    WAKE_LISTEN.load(Ordering::Relaxed)
+}
+
 /// Whether the display asks for the microphone to be closed (issue #206 follow-up: "In
 /// the dark: turn screen and mic off"). Stronger than [`WAKE_LISTEN`]: capture itself
 /// stops. The engine only obeys while idle ([`mic_pause::MicPause`]); a touch-to-talk

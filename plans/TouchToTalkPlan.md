@@ -56,6 +56,10 @@ sleep hours, alarms and do not disturb.
   "Touch" / "Wake word" chip. Optional on the wire: old displays and Cores interoperate.
   `wake_source` reads only `"word"` / `"touch"` (trimmed); any other value counts as absent, so a
   display can't write an arbitrary string into the Core's log or chat log.
+- **Follow-ups with the wake word off.** The Core's `anamanti-listen` after a reply is
+  honoured only to depth 1 while the wake word is off (`engine::net::follow_up_allowed`):
+  the one follow-up after a touch turn belongs to it, a deeper one needs a new touch
+  (DisplayModes.md §4, issue #231).
 - **Wake word off = no inference.** `set_wake_word_listening(bool)` (FRB, sync, global,
   survives engine restarts). While off the loop skips `detector.push_audio` entirely (no
   `tract` passes) and only emits plain level events; capture keeps running so a touch

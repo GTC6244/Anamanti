@@ -144,6 +144,18 @@ Notes:
 - **Off means no inference:** `set_wake_word_listening(false)` makes the engine skip
   `detector.push_audio` entirely; capture keeps running so a touch streams at once. With
   the wake word off there is no voice barge-in either, only a tap.
+- **Follow-ups while the wake word is off** (decision 2026-12-09, issue #231): the Core
+  asks the display to listen again after every spoken reply (`anamanti-listen`, 5 s, or
+  10 s after a question) and, with `follow_up.max_chain` 0 (its default), never stops
+  asking. While the wake word is off (touch only, a meeting, sleep hours, the Mute key)
+  the engine reopens the mic for **one** follow-up after a touch turn and no more
+  (`engine::net::follow_up_allowed`, `MAX_FOLLOWUP_DEPTH_WAKE_OFF`). That one is part of
+  the touch turn: the person just touched the screen and the "listening for your reply"
+  cue shows, so "which timer?" can be answered without a second touch. Answering the
+  answer needs a new touch, so room talk or a TV heard in a follow-up window can't keep a
+  Bedroom conversation going. With the wake word listening the Core's chain is honoured
+  as before. No other Core frame opens the mic: `anamanti-listen` is only read on a turn's
+  own socket, and the briefing, timer and push channels never start a turn.
 - **Gestures** (`lib/src/ui/ambient_screen.dart`): **press and hold** anywhere (500 ms,
   also over the sleep overlay and full-screen modes); the **mic button** beside the gear
   (revealed by a tap, like the gear); **any tap while a reply is audible** barges in.
@@ -286,6 +298,7 @@ Notes:
 | Touch during Blackout | Pointer-down: peek clock 10 s at 0.02, mic reopens (if paused). Hold 500 ms: a turn, shown at the peek backlight, ring hidden, reply at 0.35. Then back to Blackout. |
 | Wake word in a Bedroom (defaults), day or night | Not heard (inference off; at night in the dark the mic is closed too). Use touch. |
 | Room talk sounds like the wake word, Bedroom, afternoon | Nothing: touch only at all hours, so no false wake. |
+| Bedroom touch turn, the reply asks a question | The mic reopens once for the answer (the follow-up cue shows). After that answer is replied to, the mic stays closed until the next touch. |
 | Timer ends during DND | Bell rings, no "Time's up" voice. Screen wakes (`alarmRinging`). |
 | User turns DND off during sleep hours | Off until sleep hours end; next night DND again. |
 | User turns DND off during quiet time | Still in DND (quiet time wins over a manual off). |
