@@ -270,6 +270,17 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     rx.borrow_and_update();
                     rx
                 });
+                // When the household quiet time runs out, anything held for this display
+                // goes out (the Core applies the quiet time itself, so the display's own
+                // "off" may already have come and gone).
+                let quiet_end = |now: i64| {
+                    if is_notify {
+                        services.notify.dnd().quiet_until(now)
+                    } else {
+                        None
+                    }
+                };
+                let mut quiet_ends = quiet_end(crate::clock::now_millis() as i64);
                 let (reader, writer) = device.split_mut();
                 // The timers channel carries the household timer list down to the
                 // display (sent now, then on every change) and the display's "Cancel
@@ -349,15 +360,26 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                                 continue;
                             }
                             let now = crate::clock::now_millis() as i64;
+                            quiet_ends = quiet_end(now);
                             let frame = services.notify.dnd().quiet_frame(now);
                             if protocol::write_event(&mut *writer, &frame).await.is_err() {
                                 break;
                             }
+                            // Ended early: release what it held.
+                            services.notify.deliver_held_if_free(&device_id);
+                        }
+                        () = sleep_until_ms(quiet_ends) => {
+                            // Re-armed if the wall clock stepped back and it isn't over yet.
+                            quiet_ends = quiet_end(crate::clock::now_millis() as i64);
+                            services.notify.deliver_held_if_free(&device_id);
                         }
                         outgoing = rx.recv() => {
                             match outgoing {
                                 Some(frame) => {
                                     if protocol::write_event(&mut *writer, &frame).await.is_err() {
+                                        if is_notify {
+                                            services.notify.requeue_undelivered(&device_id, &frame);
+                                        }
                                         break;
                                     }
                                 }
@@ -367,6 +389,14 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     }
                 }
                 channel.deregister(conn_id);
+                // A "While you were busy" summary still queued for this connection never
+                // reached the display: back in the hold queue (issue #213).
+                if is_notify {
+                    rx.close();
+                    while let Ok(frame) = rx.try_recv() {
+                        services.notify.requeue_undelivered(&device_id, &frame);
+                    }
+                }
                 log::info!(
                     "[{}] {} channel closed",
                     peer_str(peer.as_ref()),
@@ -392,6 +422,20 @@ where
     let now = crate::timer::now_ms();
     protocol::write_event(writer, &timers.frame_for(device_id, now)).await?;
     protocol::write_event(writer, &timers.alarms_frame_for(device_id, now as i64)).await
+}
+
+/// Sleep until the wall-clock time `until_ms` (epoch ms); never resolves for `None`.
+/// Cancellation-safe.
+async fn sleep_until_ms(until_ms: Option<i64>) {
+    match until_ms {
+        Some(until) => {
+            let left = until
+                .saturating_sub(crate::clock::now_millis() as i64)
+                .max(0);
+            tokio::time::sleep(std::time::Duration::from_millis(left as u64)).await;
+        }
+        None => std::future::pending().await,
+    }
 }
 
 /// Wait for a watched list (the timers, the household quiet time) to change (`true`),

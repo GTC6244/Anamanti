@@ -199,6 +199,29 @@ impl WyomingEvent {
         ev
     }
 
+    /// Record on a summary how many older held notifications were dropped (past the
+    /// Core's per-display cap) and so aren't in its `items` — the optional `dropped`
+    /// field, so a summary that couldn't be delivered goes back in the queue with its
+    /// full count. A no-op on anything but `anamanti-notify`, or for 0.
+    pub fn with_dropped(mut self, dropped: u32) -> Self {
+        if self.event_type == types::ANAMANTI_NOTIFY && dropped > 0 {
+            self.data["dropped"] = json!(dropped);
+        }
+        self
+    }
+
+    /// How many dropped notifications a summary stands for beyond its `items` (0 when
+    /// absent).
+    pub fn notify_dropped(&self) -> u32 {
+        if self.event_type != types::ANAMANTI_NOTIFY {
+            return 0;
+        }
+        self.data
+            .get("dropped")
+            .and_then(Value::as_u64)
+            .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
     /// The held notifications an `anamanti-notify` summary carries (empty for an
     /// ordinary notification or another frame).
     pub fn notify_items(&self) -> Vec<HeldItem> {
@@ -307,5 +330,13 @@ mod tests {
         assert!(WyomingEvent::notify("a", "info", "t", "b")
             .notify_items()
             .is_empty());
+        // The dropped count rides along (absent = 0) and only on a notify frame.
+        assert_eq!(ev.notify_dropped(), 0);
+        assert_eq!(ev.clone().with_dropped(0).data.get("dropped"), None);
+        assert_eq!(ev.with_dropped(4).notify_dropped(), 4);
+        assert_eq!(
+            WyomingEvent::interrupt().with_dropped(4),
+            WyomingEvent::interrupt()
+        );
     }
 }

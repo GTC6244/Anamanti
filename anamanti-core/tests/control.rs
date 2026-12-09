@@ -491,6 +491,38 @@ async fn quiet_time_is_pushed_to_every_notify_channel() {
     }
 }
 
+/// The household quiet time holds banners for a display that reports do-not-disturb
+/// from the moment it starts (before the display has answered), and ending it on the
+/// Core releases the summary even though the display had already said it was free.
+#[tokio::test]
+async fn quiet_time_holds_at_once_and_its_end_on_the_core_releases_the_summary() {
+    use anamanti_core::wyoming::protocol::DndState;
+    let (addr, _mem, settings, services) = start_server_with_services().await;
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    let hello = WyomingEvent::hello("dev-q", "", "Nursery").with_dnd(&DndState::off());
+    write_event(&mut w, &hello).await.unwrap();
+    assert_eq!(next_frame(&mut reader).await.quiet_time_until(), Some(None));
+    for _ in 0..50 {
+        if services.notify.connected() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let now = anamanti_core::timer::now_ms() as i64;
+    let until = settings.dnd().set_quiet_time(Some(30), now);
+    // Held at once — the display's own update hasn't come back yet.
+    assert_eq!(services.notify.notify(&note("q1", "info")).held, 1);
+    assert_eq!(next_frame(&mut reader).await.quiet_time_until(), Some(until));
+    // Ended on the Core: the quiet-time push, then the summary.
+    settings.dnd().set_quiet_time(None, now);
+    assert_eq!(next_frame(&mut reader).await.quiet_time_until(), Some(None));
+    let summary = next_frame(&mut reader).await;
+    assert_eq!(summary.notify_items()[0].id, "q1");
+    drop(w);
+}
+
 /// Held notifications are saved: after a Core restart the display still gets its
 /// summary when it reconnects out of DND.
 #[tokio::test]

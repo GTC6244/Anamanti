@@ -17,7 +17,15 @@
 //!   language.
 //! * **Household quiet time** (e.g. a baby's nap): set here from the admin page or by
 //!   voice, saved with the held notifications, and pushed to every display
-//!   (`anamanti-quiet-time`), which folds it into its own state.
+//!   (`anamanti-quiet-time`), which folds it into its own state. The Core applies it
+//!   itself, at once, to every display that reports DND (so nothing slips through while
+//!   the displays catch up, or on a reconnect before one has heard of it), and releases
+//!   what it held when it ends.
+//!
+//! Held items are capped at [`MAX_HELD`] per display and dropped after
+//! [`MAX_HELD_AGE_MS`]. A summary that never reaches the display (a failed write, a
+//! dropped connection) goes back in the queue. The one remaining window is a display's
+//! own change travelling up its socket: a banner the Core sends in that moment shows.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -36,6 +44,11 @@ pub const MAX_HELD: usize = 50;
 
 /// The longest household quiet time that can be set (12 hours).
 pub const MAX_QUIET_MINUTES: u32 = 12 * 60;
+
+/// How long a held notification waits before it is dropped (7 days): a display that
+/// never comes back (retired, or reinstalled under a new device id) doesn't keep its
+/// queue in `dnd_path` and on the admin page forever.
+pub const MAX_HELD_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The `priority` that always gets through.
 pub const ALERT: &str = "alert";
@@ -59,6 +72,10 @@ struct Saved {
 struct Reported {
     name: String,
     state: DndState,
+    /// Whether the display reports its do-not-disturb (its hello carried `dnd`). Only
+    /// such a display folds the household quiet time into its state, so only for it does
+    /// the Core apply the quiet time itself (see [`DndService::is_busy`]).
+    reports: bool,
 }
 
 /// Whether a spoken push may go to a display (see [`DndService::speech_gate`]).
@@ -121,7 +138,7 @@ impl DndService {
     /// Load the saved quiet time and held notifications from `path` (a missing file is
     /// empty) and save every later change there.
     pub fn open(&self, path: &Path) -> Result<()> {
-        let loaded = match std::fs::read_to_string(path) {
+        let mut loaded = match std::fs::read_to_string(path) {
             Ok(text) => serde_json::from_str::<Saved>(&text)
                 .with_context(|| format!("parsing do-not-disturb file {}", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
@@ -130,8 +147,12 @@ impl DndService {
                     .with_context(|| format!("reading do-not-disturb file {}", path.display()))
             }
         };
+        let aged = prune_aged(&mut loaded, crate::clock::now_millis() as i64);
         *self.saved.lock().unwrap() = loaded;
         *self.path.lock().unwrap() = Some(path.to_path_buf());
+        if aged {
+            self.save(&self.saved.lock().unwrap());
+        }
         self.quiet_changes.send_replace(());
         Ok(())
     }
@@ -139,11 +160,11 @@ impl DndService {
     // ------------------------------------------------------------ display reports
 
     /// Record what display `device_id` (named `name`) reported. Returns whether it is
-    /// free (not in DND) at `now_ms` — the caller then delivers anything held for it.
+    /// free (not in DND, the household quiet time included) at `now_ms` — the caller
+    /// then delivers anything held for it.
     pub fn report(&self, device_id: &str, name: &str, state: DndState, now_ms: i64) -> bool {
-        let free = !state.busy_at(now_ms);
         if device_id.is_empty() {
-            return free;
+            return !state.busy_at(now_ms);
         }
         if state.active {
             log::info!(
@@ -160,17 +181,42 @@ impl DndService {
             entry.name = name.to_string();
         }
         entry.state = state;
-        free
+        entry.reports = true;
+        let entry = entry.clone();
+        drop(reported);
+        !self.busy(&entry, now_ms)
     }
 
-    /// Whether display `device_id` is in do-not-disturb at `now_ms`, from its last
-    /// report. A display that never reported (an older build) is never busy.
+    /// Record a display that doesn't report do-not-disturb (an older build: no `dnd` on
+    /// its hello). It is never busy; its name still shows on the admin page.
+    pub fn report_unaware(&self, device_id: &str, name: &str) {
+        if device_id.is_empty() {
+            return;
+        }
+        let mut reported = self.reported.lock().unwrap();
+        let entry = reported.entry(device_id.to_string()).or_default();
+        if !name.is_empty() {
+            entry.name = name.to_string();
+        }
+        entry.state = DndState::off();
+        entry.reports = false;
+    }
+
+    /// Whether `r` is busy at `now_ms`: its own report, or — for a display that reports
+    /// DND — the household quiet time, which the Core applies itself the moment it
+    /// starts (and on a reconnect before the display has heard of it), so nothing slips
+    /// through while the display is still catching up. The display's own rule puts it
+    /// in DND for the whole quiet time anyway (a manual "off" doesn't end it).
+    fn busy(&self, r: &Reported, now_ms: i64) -> bool {
+        r.state.busy_at(now_ms) || (r.reports && self.quiet_until(now_ms).is_some())
+    }
+
+    /// Whether display `device_id` is in do-not-disturb at `now_ms`: its last report,
+    /// or the household quiet time for a display that reports DND. A display that never
+    /// reported (an older build) is never busy.
     pub fn is_busy(&self, device_id: &str, now_ms: i64) -> bool {
-        self.reported
-            .lock()
-            .unwrap()
-            .get(device_id)
-            .is_some_and(|r| r.state.busy_at(now_ms))
+        let r = self.reported.lock().unwrap().get(device_id).cloned();
+        r.is_some_and(|r| self.busy(&r, now_ms))
     }
 
     /// The last state display `device_id` reported, if any.
@@ -196,6 +242,7 @@ impl DndService {
             return;
         }
         let mut saved = self.saved.lock().unwrap();
+        prune_aged(&mut saved, now_ms);
         let held = saved.held.entry(device_id.to_string()).or_default();
         if held.iter().any(|h| h.id == note.id) {
             return;
@@ -237,7 +284,7 @@ impl DndService {
             return None;
         }
         self.save(&saved);
-        let frame = summary_frame(summary_id, &items, dropped);
+        let frame = summary_frame(summary_id, &items, dropped).with_dropped(dropped);
         Some(HeldSummary {
             frame,
             items,
@@ -247,15 +294,25 @@ impl DndService {
 
     /// Put a summary that couldn't be delivered back in front of anything held since.
     pub fn restore(&self, device_id: &str, summary: HeldSummary) {
+        self.restore_items(device_id, summary.items, summary.dropped);
+    }
+
+    /// Put held `items` (and a `dropped` count) back in front of anything held since —
+    /// a summary that couldn't be delivered, recovered from its frame. A repeat id is
+    /// kept once.
+    pub fn restore_items(&self, device_id: &str, items: Vec<HeldItem>, dropped: u32) {
+        if device_id.is_empty() || (items.is_empty() && dropped == 0) {
+            return;
+        }
         let mut saved = self.saved.lock().unwrap();
         let held = saved.held.entry(device_id.to_string()).or_default();
-        let mut items = summary.items;
+        let mut items = items;
         items.retain(|i| !held.iter().any(|h| h.id == i.id));
         items.append(held);
         let over = items.len().saturating_sub(MAX_HELD);
         items.drain(..over);
         *held = items;
-        let dropped = summary.dropped + over as u32;
+        let dropped = dropped + over as u32;
         if dropped > 0 {
             *saved.dropped.entry(device_id.to_string()).or_default() += dropped;
         }
@@ -273,13 +330,20 @@ impl DndService {
         if is_alert(priority) {
             return DndGate::Allow;
         }
-        let reported = self.reported.lock().unwrap();
-        match reported.get(device_id) {
-            Some(r) if r.state.busy_at(now_ms) => DndGate::Busy {
-                message: phrases::dnd_busy(lang, &r.name),
-                until_ms: r.state.until_ms,
-            },
-            _ => DndGate::Allow,
+        let Some(r) = self.reported.lock().unwrap().get(device_id).cloned() else {
+            return DndGate::Allow;
+        };
+        if !self.busy(&r, now_ms) {
+            return DndGate::Allow;
+        }
+        let until_ms = if r.state.busy_at(now_ms) {
+            r.state.until_ms
+        } else {
+            self.quiet_until(now_ms)
+        };
+        DndGate::Busy {
+            message: phrases::dnd_busy(lang, &r.name),
+            until_ms,
         }
     }
 
@@ -383,6 +447,34 @@ pub struct HeldSummary {
     pub frame: WyomingEvent,
     pub items: Vec<HeldItem>,
     pub dropped: u32,
+}
+
+/// Drop held items older than [`MAX_HELD_AGE_MS`] at `now_ms`, and the entries (with
+/// their dropped counts) of displays left with nothing. Returns whether anything went.
+fn prune_aged(saved: &mut Saved, now_ms: i64) -> bool {
+    let cutoff = now_ms.saturating_sub(MAX_HELD_AGE_MS);
+    let mut emptied = Vec::new();
+    let mut changed = false;
+    saved.held.retain(|device_id, items| {
+        let before = items.len();
+        items.retain(|i| i.at_ms >= cutoff);
+        if items.len() != before {
+            changed = true;
+            log::info!(
+                "dropped {} held notification(s) for {device_id:?}: older than a week",
+                before - items.len()
+            );
+            if items.is_empty() {
+                emptied.push(device_id.clone());
+            }
+        }
+        !items.is_empty()
+    });
+    // A display whose whole queue aged out has nothing left to summarize.
+    for device_id in emptied {
+        saved.dropped.remove(&device_id);
+    }
+    changed
 }
 
 /// Whether `priority` always gets through.
@@ -521,16 +613,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("anamanti-dnd-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("anamanti_dnd.json");
+        let now = crate::clock::now_millis() as i64;
         {
             let svc = DndService::new();
             svc.open(&path).unwrap();
-            svc.hold("dev", &note("1", "info"), 1);
-            svc.set_quiet_time(Some(30), 0);
+            svc.hold("dev", &note("1", "info"), now);
+            svc.set_quiet_time(Some(30), now);
         }
         let svc = DndService::new();
         svc.open(&path).unwrap();
         assert_eq!(svc.held_count("dev"), 1);
-        assert_eq!(svc.quiet_until(0), Some(30 * 60_000));
+        assert_eq!(svc.quiet_until(now), Some(now + 30 * 60_000));
         let s = svc.take_summary("dev", "s").unwrap();
         assert_eq!(s.items[0].title, "T1");
         // Taking it is saved too.
@@ -592,6 +685,66 @@ mod tests {
             svc.speech_gate("anon", "info", Lang::En, 0),
             DndGate::Busy { message, .. } if message == "That display is in do-not-disturb."
         ));
+    }
+
+    #[test]
+    fn quiet_time_holds_at_once_for_displays_that_report_dnd_but_not_older_ones() {
+        let svc = DndService::new();
+        // A newer display, not (yet) in DND by its own account; an older one.
+        assert!(svc.report("new", "Office", DndState::off(), 0));
+        svc.report_unaware("old", "Kitchen");
+        svc.set_quiet_time(Some(10), 0);
+        // The Core applies the quiet time itself before the display reports it back.
+        assert!(svc.should_hold("new", &note("1", "info"), 1));
+        assert!(!svc.should_hold("new", &note("1", "alert"), 1));
+        assert!(!svc.should_hold("old", &note("1", "info"), 1));
+        // A (re)connecting display that hasn't heard of it yet isn't free either.
+        assert!(!svc.report("new", "", DndState::off(), 2));
+        match svc.speech_gate("new", "info", Lang::En, 2) {
+            DndGate::Busy { until_ms, .. } => assert_eq!(until_ms, Some(10 * 60_000)),
+            DndGate::Allow => panic!("quiet time should refuse"),
+        }
+        assert_eq!(svc.speech_gate("old", "info", Lang::En, 2), DndGate::Allow);
+        // Over (by the clock, or ended early).
+        assert!(!svc.is_busy("new", 10 * 60_000));
+        svc.set_quiet_time(Some(10), 0);
+        svc.set_quiet_time(None, 3);
+        assert!(!svc.is_busy("new", 4));
+        // An older display stays unaware after a newer build of it has reported before.
+        svc.report_unaware("new", "");
+        svc.set_quiet_time(Some(10), 5);
+        assert!(!svc.is_busy("new", 6));
+    }
+
+    #[test]
+    fn held_notifications_age_out_after_a_week() {
+        let svc = DndService::new();
+        svc.hold("gone", &note("1", "info"), 0);
+        svc.hold("here", &note("2", "info"), MAX_HELD_AGE_MS - 1);
+        // A later hold prunes everything older than a week, with its dropped count.
+        svc.saved.lock().unwrap().dropped.insert("gone".into(), 3);
+        svc.hold("here", &note("3", "info"), MAX_HELD_AGE_MS + 1);
+        assert_eq!(svc.held_count("gone"), 0);
+        assert_eq!(svc.held_count("here"), 2);
+        assert!(svc
+            .displays(&HashMap::new())
+            .iter()
+            .all(|d| d.device_id != "gone"));
+    }
+
+    #[test]
+    fn items_recovered_from_an_undelivered_frame_go_back_with_their_dropped_count() {
+        let svc = DndService::new();
+        for i in 0..(MAX_HELD + 2) {
+            svc.hold("dev", &note(&i.to_string(), "info"), i as i64);
+        }
+        let s = svc.take_summary("dev", "s").unwrap();
+        assert_eq!(s.frame.notify_dropped(), 2);
+        svc.restore_items("dev", s.frame.notify_items(), s.frame.notify_dropped());
+        assert_eq!(svc.held_count("dev"), MAX_HELD + 2);
+        // Nothing to put back is a no-op.
+        svc.restore_items("other", Vec::new(), 0);
+        assert_eq!(svc.held_count("other"), 0);
     }
 
     #[test]

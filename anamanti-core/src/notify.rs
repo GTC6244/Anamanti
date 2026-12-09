@@ -202,6 +202,12 @@ pub struct NotificationService {
     seq: AtomicU64,
     /// Each display's do-not-disturb state, the hold queue and the household quiet time.
     dnd: Arc<DndService>,
+    /// Serializes routing against do-not-disturb changes: a push's busy check, hold and
+    /// send, a display's report and the summary it releases. Without it a notification
+    /// held just as its display leaves DND would miss that summary and sit in the queue,
+    /// and one sent just as a display reports DND would show anyway. Never held across
+    /// an `await`; taken before the DND and channel locks, never after.
+    route: Mutex<()>,
 }
 
 /// What [`NotificationService::notify`] did with a notification.
@@ -272,10 +278,15 @@ impl NotificationService {
         room_mode: &str,
         dnd: Option<DndState>,
     ) -> (u64, mpsc::UnboundedReceiver<WyomingEvent>) {
+        let _route = self.route.lock().unwrap();
         let now = crate::clock::now_millis() as i64;
-        let free = self
-            .dnd
-            .report(device_id, name, dnd.unwrap_or_default(), now);
+        let free = match dnd {
+            Some(state) => self.dnd.report(device_id, name, state, now),
+            None => {
+                self.dnd.report_unaware(device_id, name);
+                true
+            }
+        };
         let registered = self.channels.register(
             ConnectedDevice {
                 device_id: device_id.to_string(),
@@ -285,7 +296,7 @@ impl NotificationService {
             Some(self.dnd.quiet_frame(now)),
         );
         if free {
-            self.deliver_held(device_id);
+            self.deliver_held_locked(device_id);
         }
         registered
     }
@@ -293,9 +304,10 @@ impl NotificationService {
     /// A display reported a new do-not-disturb state (`anamanti-dnd-update`). When it
     /// has left DND, anything held for it is delivered as one summary.
     pub fn update_dnd(&self, device_id: &str, state: DndState) {
+        let _route = self.route.lock().unwrap();
         let now = crate::clock::now_millis() as i64;
         if self.dnd.report(device_id, "", state, now) {
-            self.deliver_held(device_id);
+            self.deliver_held_locked(device_id);
         }
     }
 
@@ -303,6 +315,45 @@ impl NotificationService {
     /// summary. If no channel of that display takes it, the items go back in the queue.
     /// Returns whether a summary was delivered.
     pub fn deliver_held(&self, device_id: &str) -> bool {
+        let _route = self.route.lock().unwrap();
+        self.deliver_held_locked(device_id)
+    }
+
+    /// [`deliver_held`](Self::deliver_held) if display `device_id` isn't in DND now — for
+    /// a moment DND may have ended without the display saying so (the household quiet
+    /// time running out or ended on the Core).
+    pub fn deliver_held_if_free(&self, device_id: &str) -> bool {
+        let _route = self.route.lock().unwrap();
+        let now = crate::clock::now_millis() as i64;
+        !self.dnd.is_busy(device_id, now) && self.deliver_held_locked(device_id)
+    }
+
+    /// A frame for display `device_id` that never made it out (its socket write failed,
+    /// or the connection closed with it still queued). A "While you were busy" summary
+    /// goes back in the hold queue — and straight out again on another live channel of
+    /// that display, if there is one — so a dropped connection never loses what was
+    /// held. Anything else is dropped. Returns whether it was requeued.
+    pub fn requeue_undelivered(&self, device_id: &str, frame: &WyomingEvent) -> bool {
+        let items = frame.notify_items();
+        let dropped = frame.notify_dropped();
+        if device_id.is_empty() || (items.is_empty() && dropped == 0) {
+            return false;
+        }
+        let _route = self.route.lock().unwrap();
+        log::info!(
+            "summary of {} held notification(s) for {device_id:?} not delivered: requeued",
+            items.len() + dropped as usize
+        );
+        self.dnd.restore_items(device_id, items, dropped);
+        let now = crate::clock::now_millis() as i64;
+        if !self.dnd.is_busy(device_id, now) {
+            self.deliver_held_locked(device_id);
+        }
+        true
+    }
+
+    /// [`deliver_held`](Self::deliver_held) with the routing lock already held.
+    fn deliver_held_locked(&self, device_id: &str) -> bool {
         if device_id.is_empty() {
             return false;
         }
@@ -366,6 +417,7 @@ impl NotificationService {
     /// that isn't is first sent anything still held for it, then the note. Dead channels
     /// are pruned.
     pub fn notify(&self, note: &Notification) -> NotifyOutcome {
+        let _route = self.route.lock().unwrap();
         let now = crate::clock::now_millis() as i64;
         let event = note.to_event();
         let mut ids: Vec<String> = self.channels.list(|d| d.device_id.clone());
@@ -381,7 +433,7 @@ impl NotificationService {
             }
             // An alert reaches a busy display on its own; held ones wait for DND to end.
             if !busy {
-                self.deliver_held(&id);
+                self.deliver_held_locked(&id);
             }
             out.delivered += self.channels.send_where(|d| d.device_id == id, &event);
         }
@@ -606,6 +658,149 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].event_type, types::QUIET_TIME);
         assert_eq!(got[1].notify_items().len(), 1);
+    }
+
+    #[test]
+    fn an_undelivered_summary_is_requeued_and_redelivered() {
+        use crate::wyoming::protocol::dnd::reason;
+        let svc = NotificationService::new();
+        let (id, mut rx) = svc.register_display(
+            "dev",
+            "Office",
+            "",
+            Some(DndState::on(reason::MANUAL, None)),
+        );
+        svc.notify(&titled("1", "info"));
+        svc.notify(&titled("2", "info"));
+        svc.update_dnd("dev", DndState::off());
+        let summary = drain(&mut rx).pop().expect("summary");
+        assert_eq!(summary.notify_items().len(), 2);
+        assert_eq!(svc.dnd().held_count("dev"), 0);
+        // Its socket write failed: the connection closes and the summary goes back.
+        svc.deregister(id);
+        assert!(svc.requeue_undelivered("dev", &summary));
+        assert_eq!(svc.dnd().held_count("dev"), 2);
+        // An ordinary banner isn't requeued.
+        assert!(!svc.requeue_undelivered("dev", &titled("3", "info").to_event()));
+        // The next connection gets it.
+        let (_id, mut rx) = svc.register_display("dev", "Office", "", Some(DndState::off()));
+        let got = drain(&mut rx);
+        assert_eq!(got.last().unwrap().notify_items().len(), 2);
+        // With another live channel, a requeued summary goes straight out on it.
+        assert!(svc.requeue_undelivered("dev", got.last().unwrap()));
+        assert_eq!(drain(&mut rx).len(), 1);
+        assert_eq!(svc.dnd().held_count("dev"), 0);
+    }
+
+    #[test]
+    fn quiet_time_holds_at_once_and_releases_when_it_ends() {
+        let svc = NotificationService::new();
+        let (_n, mut newer) = svc.register_display("new", "Office", "", Some(DndState::off()));
+        let (_o, mut older) = svc.register_display("old", "Kitchen", "", None);
+        drain(&mut newer);
+        drain(&mut older);
+        let now = crate::clock::now_millis() as i64;
+        svc.dnd().set_quiet_time(Some(30), now);
+        // Before the newer display has answered with its own update: held there; the
+        // older display, which knows nothing of quiet time, shows it as before.
+        let out = svc.notify(&titled("1", "info"));
+        assert_eq!(
+            out,
+            NotifyOutcome {
+                delivered: 1,
+                held: 1
+            }
+        );
+        assert!(drain(&mut newer).is_empty());
+        // Nothing released while it lasts, even if the display says it is free.
+        assert!(!svc.deliver_held_if_free("new"));
+        svc.update_dnd("new", DndState::off());
+        assert!(drain(&mut newer).is_empty());
+        // Ended on the Core: the summary goes out.
+        svc.dnd().set_quiet_time(None, now);
+        assert!(svc.deliver_held_if_free("new"));
+        assert_eq!(drain(&mut newer)[0].notify_items().len(), 1);
+    }
+
+    #[test]
+    fn a_push_racing_the_end_of_dnd_is_never_stranded() {
+        use crate::wyoming::protocol::dnd::reason;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        // A push waits for a DND change in progress (and the reverse): routing is one
+        // critical section, so a push can't be held after the summary was taken.
+        let svc = Arc::new(NotificationService::new());
+        let (_id, mut rx) = svc.register_display(
+            "dev",
+            "Office",
+            "",
+            Some(DndState::on(reason::MANUAL, None)),
+        );
+        let done = Arc::new(AtomicBool::new(false));
+        let pusher = {
+            let route = svc.route.lock().unwrap();
+            let (svc2, done2) = (svc.clone(), done.clone());
+            let pusher = std::thread::spawn(move || {
+                svc2.notify(&titled("1", "info"));
+                done2.store(true, Ordering::SeqCst);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!done.load(Ordering::SeqCst), "the push waited");
+            // (Here a DND change would run in full: report, summary, send.)
+            assert_eq!(svc.dnd().held_count("dev"), 0);
+            drop(route);
+            pusher
+        };
+        pusher.join().unwrap();
+        assert_eq!(svc.dnd().held_count("dev"), 1);
+        svc.update_dnd("dev", DndState::off());
+        assert_eq!(drain(&mut rx).last().unwrap().notify_items().len(), 1);
+
+        // Toggle DND on and off while another thread pushes: every push reaches the
+        // display (on its own or inside a summary) and nothing is left in the queue.
+        for round in 0..5 {
+            let svc = Arc::new(NotificationService::new());
+            let (_id, mut rx) = svc.register_display(
+                "dev",
+                "Office",
+                "",
+                Some(DndState::on(reason::MANUAL, None)),
+            );
+            let pusher = {
+                let svc = svc.clone();
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        svc.notify(&titled(&format!("{round}-{i}"), "info"));
+                    }
+                })
+            };
+            for _ in 0..200 {
+                svc.update_dnd("dev", DndState::off());
+                {
+                    // Out of DND, nothing may be waiting: a push that saw it busy has
+                    // either been held and released with the summary, or not held.
+                    let _route = svc.route.lock().unwrap();
+                    assert_eq!(svc.dnd().held_count("dev"), 0, "round {round}");
+                }
+                svc.update_dnd("dev", DndState::on(reason::MANUAL, None));
+            }
+            pusher.join().unwrap();
+            svc.update_dnd("dev", DndState::off());
+            assert_eq!(svc.dnd().held_count("dev"), 0, "round {round}");
+            // Each push arrived once: on its own, inside a summary, or counted in a
+            // summary's `dropped` (past the per-display cap).
+            let mut arrived = 0;
+            for frame in drain(&mut rx) {
+                let items = frame.notify_items();
+                let dropped = frame.notify_dropped() as usize;
+                if items.is_empty() && dropped == 0 {
+                    arrived += usize::from(frame.event_type == types::ANAMANTI_NOTIFY);
+                } else {
+                    arrived += items.len() + dropped;
+                }
+            }
+            assert_eq!(arrived, 200, "round {round}");
+        }
     }
 
     #[test]
