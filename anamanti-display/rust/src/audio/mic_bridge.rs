@@ -97,6 +97,8 @@ pub fn start(sample_rate: i32, source: i32, aec: bool, agc: bool, ns: bool) -> R
 
 /// Up-call `MicBridge.stopRecording()`. Best-effort; errors are logged, not fatal.
 pub fn stop() {
+    // The session's "silenced" flag ends with it; the next one reports its own.
+    crate::engine::mic_state::clear_silenced();
     let ctx = ndk_context::android_context();
     // SAFETY: `ndk_context` was initialized in `JNI_OnLoad` with a valid `JavaVM`.
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) };
@@ -129,6 +131,8 @@ pub extern "system" fn Java_com_anamanti_anamanti_1display_MicBridge_nativeTrace
     value: jint,
 ) {
     crate::engine::wake_trace::note_event(code, value);
+    // The mic-cut / Mute-button signals also drive the on-screen state (issue #206).
+    crate::engine::mic_state::on_os_event(code, value);
 }
 
 /// JNI down-call: `MicBridge.nativePush(short[] data, int len)`. Copies the first

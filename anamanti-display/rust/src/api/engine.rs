@@ -216,6 +216,19 @@ pub enum WakeWordEventKind {
     Level,
     /// The wake word fired; `model` and `score` are populated.
     Detected,
+    /// Touch to talk (issue #206): the user started a turn by touch (long-press, the
+    /// on-screen mic button, or a touch during a reply). The UI treats it like
+    /// `Detected` — a fresh turn, listening ring up — but it is not a wake detection
+    /// (diagnostics don't count it). The turn's `audio-start` carries `wake: "touch"`.
+    TouchTurn,
+    /// The microphone was cut or restored by Android (issue #206): the system mic mute
+    /// (the hardware Mute button on stock Android) or this app's recording being
+    /// silenced. `recipe_action` (the generic string carrier) is `"muted"` or `"live"`.
+    /// While muted the UI shows a mic-off state and the wake word stays off.
+    MicMuted,
+    /// The app received a press of the hardware Mute key (`KEYCODE_MUTE`) itself,
+    /// rather than Android muting the mic. The UI toggles the wake word off/on.
+    MuteButton,
     /// Phase 3: a turn began — discovering/dialing the Wyoming host. `message`
     /// describes the resolved endpoint when known.
     Connecting,
@@ -493,6 +506,21 @@ impl WakeWordEvent {
         }
     }
 
+    pub(crate) fn touch_turn() -> Self {
+        Self::base(WakeWordEventKind::TouchTurn)
+    }
+
+    pub(crate) fn mic_muted(muted: bool) -> Self {
+        Self {
+            recipe_action: if muted { "muted" } else { "live" }.to_string(),
+            ..Self::base(WakeWordEventKind::MicMuted)
+        }
+    }
+
+    pub(crate) fn mute_button() -> Self {
+        Self::base(WakeWordEventKind::MuteButton)
+    }
+
     pub(crate) fn connecting(message: String) -> Self {
         Self {
             message,
@@ -728,6 +756,26 @@ pub fn update_diagnostics_tuning(gain_db: f32, threshold: f32, active_threshold:
 #[frb(sync)]
 pub fn dismiss_timer(id: u32) {
     crate::engine::timer::dismiss_timer(id);
+}
+
+/// Touch to talk (issue #206): start a turn exactly as if the wake word had fired —
+/// the same Wyoming turn, listening ring and Core VAD, and a barge-in (playback
+/// flushed, `anamanti-interrupt`) when a reply is in progress. The turn's `audio-start`
+/// is stamped `wake: "touch"`. Returns `false` when no engine is running, so the UI
+/// shows the offline state at once; otherwise the engine emits `TouchTurn` and then the
+/// usual turn events (or `Disconnected` when no Core is reachable).
+#[frb(sync)]
+pub fn start_touch_turn() -> bool {
+    crate::engine::request_touch_turn()
+}
+
+/// Switch wake-word listening on or off (issue #206). Off skips wake-word inference
+/// entirely (no `tract` passes) while the mic keeps capturing, so touch to talk starts
+/// instantly. The display resolves it from its "Wake word" setting, meetings, sleep
+/// hours and the muted mic. Survives engine restarts; on by default.
+#[frb(sync)]
+pub fn set_wake_word_listening(enabled: bool) {
+    crate::engine::set_wake_listening(enabled);
 }
 
 /// Register user activity that isn't camera motion — a voice turn or a screen touch

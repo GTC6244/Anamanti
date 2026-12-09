@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1257146932;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -708921799;
 
 // Section: executor
 
@@ -1842,6 +1842,38 @@ fn wire__crate__api__wakeword__set_wake_test_mode_impl(
         },
     )
 }
+fn wire__crate__api__engine__set_wake_word_listening_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_wake_word_listening",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_enabled = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok({
+                    crate::api::engine::set_wake_word_listening(api_enabled);
+                })?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__engine__set_weather_context_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1998,6 +2030,35 @@ fn wire__crate__api__engine__start_sample_recording_impl(
                     })(),
                 )
             }
+        },
+    )
+}
+fn wire__crate__api__engine__start_touch_turn_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "start_touch_turn",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok(crate::api::engine::start_touch_turn())?;
+                Ok(output_ok)
+            })())
         },
     )
 }
@@ -3520,36 +3581,39 @@ impl SseDecode for crate::api::engine::WakeWordEventKind {
             1 => crate::api::engine::WakeWordEventKind::Status,
             2 => crate::api::engine::WakeWordEventKind::Level,
             3 => crate::api::engine::WakeWordEventKind::Detected,
-            4 => crate::api::engine::WakeWordEventKind::Connecting,
-            5 => crate::api::engine::WakeWordEventKind::Streaming,
-            6 => crate::api::engine::WakeWordEventKind::Transcript,
-            7 => crate::api::engine::WakeWordEventKind::ReplyToken,
-            8 => crate::api::engine::WakeWordEventKind::Speaking,
-            9 => crate::api::engine::WakeWordEventKind::SpeakingDone,
-            10 => crate::api::engine::WakeWordEventKind::ListeningFollowup,
-            11 => crate::api::engine::WakeWordEventKind::Disconnected,
-            12 => crate::api::engine::WakeWordEventKind::Stopped,
-            13 => crate::api::engine::WakeWordEventKind::Error,
-            14 => crate::api::engine::WakeWordEventKind::TimerStarted,
-            15 => crate::api::engine::WakeWordEventKind::TimerFinished,
-            16 => crate::api::engine::WakeWordEventKind::TimerCancelled,
-            17 => crate::api::engine::WakeWordEventKind::ShowRecipe,
-            18 => crate::api::engine::WakeWordEventKind::DismissRecipe,
-            19 => crate::api::engine::WakeWordEventKind::ShowWeather,
-            20 => crate::api::engine::WakeWordEventKind::WeatherCurrent,
-            21 => crate::api::engine::WakeWordEventKind::DismissWeather,
-            22 => crate::api::engine::WakeWordEventKind::ShowPlace,
-            23 => crate::api::engine::WakeWordEventKind::DismissPlace,
-            24 => crate::api::engine::WakeWordEventKind::ShowCamera,
-            25 => crate::api::engine::WakeWordEventKind::DismissCamera,
-            26 => crate::api::engine::WakeWordEventKind::RecipeNavigate,
-            27 => crate::api::engine::WakeWordEventKind::RecipeScroll,
-            28 => crate::api::engine::WakeWordEventKind::RecipeStep,
-            29 => crate::api::engine::WakeWordEventKind::FontAdjust,
-            30 => crate::api::engine::WakeWordEventKind::MusicScreen,
-            31 => crate::api::engine::WakeWordEventKind::Presence,
-            32 => crate::api::engine::WakeWordEventKind::AmbientLight,
-            33 => crate::api::engine::WakeWordEventKind::EnrollResult,
+            4 => crate::api::engine::WakeWordEventKind::TouchTurn,
+            5 => crate::api::engine::WakeWordEventKind::MicMuted,
+            6 => crate::api::engine::WakeWordEventKind::MuteButton,
+            7 => crate::api::engine::WakeWordEventKind::Connecting,
+            8 => crate::api::engine::WakeWordEventKind::Streaming,
+            9 => crate::api::engine::WakeWordEventKind::Transcript,
+            10 => crate::api::engine::WakeWordEventKind::ReplyToken,
+            11 => crate::api::engine::WakeWordEventKind::Speaking,
+            12 => crate::api::engine::WakeWordEventKind::SpeakingDone,
+            13 => crate::api::engine::WakeWordEventKind::ListeningFollowup,
+            14 => crate::api::engine::WakeWordEventKind::Disconnected,
+            15 => crate::api::engine::WakeWordEventKind::Stopped,
+            16 => crate::api::engine::WakeWordEventKind::Error,
+            17 => crate::api::engine::WakeWordEventKind::TimerStarted,
+            18 => crate::api::engine::WakeWordEventKind::TimerFinished,
+            19 => crate::api::engine::WakeWordEventKind::TimerCancelled,
+            20 => crate::api::engine::WakeWordEventKind::ShowRecipe,
+            21 => crate::api::engine::WakeWordEventKind::DismissRecipe,
+            22 => crate::api::engine::WakeWordEventKind::ShowWeather,
+            23 => crate::api::engine::WakeWordEventKind::WeatherCurrent,
+            24 => crate::api::engine::WakeWordEventKind::DismissWeather,
+            25 => crate::api::engine::WakeWordEventKind::ShowPlace,
+            26 => crate::api::engine::WakeWordEventKind::DismissPlace,
+            27 => crate::api::engine::WakeWordEventKind::ShowCamera,
+            28 => crate::api::engine::WakeWordEventKind::DismissCamera,
+            29 => crate::api::engine::WakeWordEventKind::RecipeNavigate,
+            30 => crate::api::engine::WakeWordEventKind::RecipeScroll,
+            31 => crate::api::engine::WakeWordEventKind::RecipeStep,
+            32 => crate::api::engine::WakeWordEventKind::FontAdjust,
+            33 => crate::api::engine::WakeWordEventKind::MusicScreen,
+            34 => crate::api::engine::WakeWordEventKind::Presence,
+            35 => crate::api::engine::WakeWordEventKind::AmbientLight,
+            36 => crate::api::engine::WakeWordEventKind::EnrollResult,
             _ => unreachable!("Invalid variant for WakeWordEventKind: {}", inner),
         };
     }
@@ -3656,52 +3720,52 @@ fn pde_ffi_dispatcher_primary_impl(
         38 => {
             wire__crate__api__settings__play_speaker_clips_impl(port, ptr, rust_vec_len, data_len)
         }
-        49 => wire__crate__api__engine__start_music_channel_impl(port, ptr, rust_vec_len, data_len),
-        50 => {
+        50 => wire__crate__api__engine__start_music_channel_impl(port, ptr, rust_vec_len, data_len),
+        51 => {
             wire__crate__api__engine__start_notify_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        51 => {
+        52 => {
             wire__crate__api__engine__start_sample_recording_impl(port, ptr, rust_vec_len, data_len)
         }
-        53 => {
+        55 => {
             wire__crate__api__engine__start_wake_word_engine_impl(port, ptr, rust_vec_len, data_len)
         }
-        54 => {
+        56 => {
             wire__crate__api__engine__start_wakeword_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        55 => {
+        57 => {
             wire__crate__api__engine__start_weather_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        56 => wire__crate__api__engine__stop_music_channel_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__engine__stop_notify_channel_impl(port, ptr, rust_vec_len, data_len),
-        58 => {
+        58 => wire__crate__api__engine__stop_music_channel_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__engine__stop_notify_channel_impl(port, ptr, rust_vec_len, data_len),
+        60 => {
             wire__crate__api__engine__stop_sample_recording_impl(port, ptr, rust_vec_len, data_len)
         }
-        59 => {
+        61 => {
             wire__crate__api__engine__stop_wake_word_engine_impl(port, ptr, rust_vec_len, data_len)
         }
-        60 => {
+        62 => {
             wire__crate__api__engine__stop_wakeword_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        61 => {
+        63 => {
             wire__crate__api__engine__stop_weather_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        63 => wire__crate__api__settings__update_orchestrator_settings_impl(
+        65 => wire__crate__api__settings__update_orchestrator_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        64 => wire__crate__api__engine__wake_trace_tail_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__wakeword__wakeword_call_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__wakeword__wakeword_download_model_impl(
+        66 => wire__crate__api__engine__wake_trace_tail_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__wakeword__wakeword_call_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__wakeword__wakeword_download_model_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        67 => wire__crate__api__wakeword__wakeword_preview_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__wakeword__wakeword_upload_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__wakeword__wakeword_preview_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__wakeword__wakeword_upload_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3732,9 +3796,11 @@ fn pde_ffi_dispatcher_sync_impl(
         45 => wire__crate__api__engine__set_recipe_context_impl(ptr, rust_vec_len, data_len),
         46 => wire__crate__api__engine__set_reply_gain_impl(ptr, rust_vec_len, data_len),
         47 => wire__crate__api__wakeword__set_wake_test_mode_impl(ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__engine__set_weather_context_impl(ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__engine__start_wake_trace_impl(ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__engine__update_diagnostics_tuning_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__engine__set_wake_word_listening_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__engine__set_weather_context_impl(ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__engine__start_touch_turn_impl(ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__engine__start_wake_trace_impl(ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__engine__update_diagnostics_tuning_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4374,36 +4440,39 @@ impl flutter_rust_bridge::IntoDart for crate::api::engine::WakeWordEventKind {
             Self::Status => 1.into_dart(),
             Self::Level => 2.into_dart(),
             Self::Detected => 3.into_dart(),
-            Self::Connecting => 4.into_dart(),
-            Self::Streaming => 5.into_dart(),
-            Self::Transcript => 6.into_dart(),
-            Self::ReplyToken => 7.into_dart(),
-            Self::Speaking => 8.into_dart(),
-            Self::SpeakingDone => 9.into_dart(),
-            Self::ListeningFollowup => 10.into_dart(),
-            Self::Disconnected => 11.into_dart(),
-            Self::Stopped => 12.into_dart(),
-            Self::Error => 13.into_dart(),
-            Self::TimerStarted => 14.into_dart(),
-            Self::TimerFinished => 15.into_dart(),
-            Self::TimerCancelled => 16.into_dart(),
-            Self::ShowRecipe => 17.into_dart(),
-            Self::DismissRecipe => 18.into_dart(),
-            Self::ShowWeather => 19.into_dart(),
-            Self::WeatherCurrent => 20.into_dart(),
-            Self::DismissWeather => 21.into_dart(),
-            Self::ShowPlace => 22.into_dart(),
-            Self::DismissPlace => 23.into_dart(),
-            Self::ShowCamera => 24.into_dart(),
-            Self::DismissCamera => 25.into_dart(),
-            Self::RecipeNavigate => 26.into_dart(),
-            Self::RecipeScroll => 27.into_dart(),
-            Self::RecipeStep => 28.into_dart(),
-            Self::FontAdjust => 29.into_dart(),
-            Self::MusicScreen => 30.into_dart(),
-            Self::Presence => 31.into_dart(),
-            Self::AmbientLight => 32.into_dart(),
-            Self::EnrollResult => 33.into_dart(),
+            Self::TouchTurn => 4.into_dart(),
+            Self::MicMuted => 5.into_dart(),
+            Self::MuteButton => 6.into_dart(),
+            Self::Connecting => 7.into_dart(),
+            Self::Streaming => 8.into_dart(),
+            Self::Transcript => 9.into_dart(),
+            Self::ReplyToken => 10.into_dart(),
+            Self::Speaking => 11.into_dart(),
+            Self::SpeakingDone => 12.into_dart(),
+            Self::ListeningFollowup => 13.into_dart(),
+            Self::Disconnected => 14.into_dart(),
+            Self::Stopped => 15.into_dart(),
+            Self::Error => 16.into_dart(),
+            Self::TimerStarted => 17.into_dart(),
+            Self::TimerFinished => 18.into_dart(),
+            Self::TimerCancelled => 19.into_dart(),
+            Self::ShowRecipe => 20.into_dart(),
+            Self::DismissRecipe => 21.into_dart(),
+            Self::ShowWeather => 22.into_dart(),
+            Self::WeatherCurrent => 23.into_dart(),
+            Self::DismissWeather => 24.into_dart(),
+            Self::ShowPlace => 25.into_dart(),
+            Self::DismissPlace => 26.into_dart(),
+            Self::ShowCamera => 27.into_dart(),
+            Self::DismissCamera => 28.into_dart(),
+            Self::RecipeNavigate => 29.into_dart(),
+            Self::RecipeScroll => 30.into_dart(),
+            Self::RecipeStep => 31.into_dart(),
+            Self::FontAdjust => 32.into_dart(),
+            Self::MusicScreen => 33.into_dart(),
+            Self::Presence => 34.into_dart(),
+            Self::AmbientLight => 35.into_dart(),
+            Self::EnrollResult => 36.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -5099,36 +5168,39 @@ impl SseEncode for crate::api::engine::WakeWordEventKind {
                 crate::api::engine::WakeWordEventKind::Status => 1,
                 crate::api::engine::WakeWordEventKind::Level => 2,
                 crate::api::engine::WakeWordEventKind::Detected => 3,
-                crate::api::engine::WakeWordEventKind::Connecting => 4,
-                crate::api::engine::WakeWordEventKind::Streaming => 5,
-                crate::api::engine::WakeWordEventKind::Transcript => 6,
-                crate::api::engine::WakeWordEventKind::ReplyToken => 7,
-                crate::api::engine::WakeWordEventKind::Speaking => 8,
-                crate::api::engine::WakeWordEventKind::SpeakingDone => 9,
-                crate::api::engine::WakeWordEventKind::ListeningFollowup => 10,
-                crate::api::engine::WakeWordEventKind::Disconnected => 11,
-                crate::api::engine::WakeWordEventKind::Stopped => 12,
-                crate::api::engine::WakeWordEventKind::Error => 13,
-                crate::api::engine::WakeWordEventKind::TimerStarted => 14,
-                crate::api::engine::WakeWordEventKind::TimerFinished => 15,
-                crate::api::engine::WakeWordEventKind::TimerCancelled => 16,
-                crate::api::engine::WakeWordEventKind::ShowRecipe => 17,
-                crate::api::engine::WakeWordEventKind::DismissRecipe => 18,
-                crate::api::engine::WakeWordEventKind::ShowWeather => 19,
-                crate::api::engine::WakeWordEventKind::WeatherCurrent => 20,
-                crate::api::engine::WakeWordEventKind::DismissWeather => 21,
-                crate::api::engine::WakeWordEventKind::ShowPlace => 22,
-                crate::api::engine::WakeWordEventKind::DismissPlace => 23,
-                crate::api::engine::WakeWordEventKind::ShowCamera => 24,
-                crate::api::engine::WakeWordEventKind::DismissCamera => 25,
-                crate::api::engine::WakeWordEventKind::RecipeNavigate => 26,
-                crate::api::engine::WakeWordEventKind::RecipeScroll => 27,
-                crate::api::engine::WakeWordEventKind::RecipeStep => 28,
-                crate::api::engine::WakeWordEventKind::FontAdjust => 29,
-                crate::api::engine::WakeWordEventKind::MusicScreen => 30,
-                crate::api::engine::WakeWordEventKind::Presence => 31,
-                crate::api::engine::WakeWordEventKind::AmbientLight => 32,
-                crate::api::engine::WakeWordEventKind::EnrollResult => 33,
+                crate::api::engine::WakeWordEventKind::TouchTurn => 4,
+                crate::api::engine::WakeWordEventKind::MicMuted => 5,
+                crate::api::engine::WakeWordEventKind::MuteButton => 6,
+                crate::api::engine::WakeWordEventKind::Connecting => 7,
+                crate::api::engine::WakeWordEventKind::Streaming => 8,
+                crate::api::engine::WakeWordEventKind::Transcript => 9,
+                crate::api::engine::WakeWordEventKind::ReplyToken => 10,
+                crate::api::engine::WakeWordEventKind::Speaking => 11,
+                crate::api::engine::WakeWordEventKind::SpeakingDone => 12,
+                crate::api::engine::WakeWordEventKind::ListeningFollowup => 13,
+                crate::api::engine::WakeWordEventKind::Disconnected => 14,
+                crate::api::engine::WakeWordEventKind::Stopped => 15,
+                crate::api::engine::WakeWordEventKind::Error => 16,
+                crate::api::engine::WakeWordEventKind::TimerStarted => 17,
+                crate::api::engine::WakeWordEventKind::TimerFinished => 18,
+                crate::api::engine::WakeWordEventKind::TimerCancelled => 19,
+                crate::api::engine::WakeWordEventKind::ShowRecipe => 20,
+                crate::api::engine::WakeWordEventKind::DismissRecipe => 21,
+                crate::api::engine::WakeWordEventKind::ShowWeather => 22,
+                crate::api::engine::WakeWordEventKind::WeatherCurrent => 23,
+                crate::api::engine::WakeWordEventKind::DismissWeather => 24,
+                crate::api::engine::WakeWordEventKind::ShowPlace => 25,
+                crate::api::engine::WakeWordEventKind::DismissPlace => 26,
+                crate::api::engine::WakeWordEventKind::ShowCamera => 27,
+                crate::api::engine::WakeWordEventKind::DismissCamera => 28,
+                crate::api::engine::WakeWordEventKind::RecipeNavigate => 29,
+                crate::api::engine::WakeWordEventKind::RecipeScroll => 30,
+                crate::api::engine::WakeWordEventKind::RecipeStep => 31,
+                crate::api::engine::WakeWordEventKind::FontAdjust => 32,
+                crate::api::engine::WakeWordEventKind::MusicScreen => 33,
+                crate::api::engine::WakeWordEventKind::Presence => 34,
+                crate::api::engine::WakeWordEventKind::AmbientLight => 35,
+                crate::api::engine::WakeWordEventKind::EnrollResult => 36,
                 _ => {
                     unimplemented!("");
                 }

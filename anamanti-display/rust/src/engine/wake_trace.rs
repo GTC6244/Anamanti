@@ -62,6 +62,8 @@ fn event_name(code: i32) -> &'static str {
         10 => "mic_stopped",
         11 => "mic_read_error",
         12 => "mic_silenced",
+        13 => "mute_key",
+        14 => "mic_muted",
         _ => "unknown_event",
     }
 }
@@ -538,6 +540,8 @@ mod tests {
     fn unknown_event_codes_stay_harmless() {
         assert_eq!(event_name(1), "touch");
         assert_eq!(event_name(12), "mic_silenced");
+        assert_eq!(event_name(13), "mute_key");
+        assert_eq!(event_name(14), "mic_muted");
         assert_eq!(event_name(999), "unknown_event");
     }
 }

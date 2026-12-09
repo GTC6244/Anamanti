@@ -24,7 +24,7 @@
 //! throughout a turn (the engine raises the confidence threshold while
 //! `is_active()` — the AEC-interim mitigation).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,6 +39,44 @@ use crate::wyoming::{
     self, AudioFormat, EndpointCache, TurnUpdate, WyomingConnection, DEFAULT_DISCOVERY_TIMEOUT,
     DEFAULT_TURN_TIMEOUT,
 };
+use tokio::io::{AsyncBufRead, AsyncWrite};
+
+/// How an ordinary turn was started (issue #206). Stamped as `wake` on the turn's
+/// `audio-start` ([`WakeSource::wire`]) so the Core's Conversations can tell a
+/// touch-started turn from a wake-word one; otherwise the two turns are identical. A
+/// follow-up turn (the device reopened the mic after a reply) has no source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeSource {
+    /// The wake word fired.
+    Word,
+    /// A long-press, the on-screen mic button, or a touch barge-in during a reply.
+    Touch,
+}
+
+impl WakeSource {
+    /// The `audio-start` `wake` value: `"word"` / `"touch"`.
+    pub fn wire(self) -> &'static str {
+        match self {
+            WakeSource::Word => wyoming::protocol::WAKE_WORD,
+            WakeSource::Touch => wyoming::protocol::WAKE_TOUCH,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            WakeSource::Word => 0,
+            WakeSource::Touch => 1,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        if v == 1 {
+            WakeSource::Touch
+        } else {
+            WakeSource::Word
+        }
+    }
+}
 
 /// Depth of the capture→turn PCM channel (in blocks). A handful of ~256 ms worth
 /// of blocks absorbs network jitter; on overflow the newest block is dropped
@@ -67,9 +105,12 @@ struct Shared {
     pcm_tx: Mutex<Option<mpsc::Sender<Vec<i16>>>>,
     /// Barge-in signal to the current turn, present only while active.
     interrupt_tx: Mutex<Option<mpsc::Sender<()>>>,
-    /// Set when a wake word barges in mid-turn; the finishing turn starts a fresh
-    /// one when it sees this.
+    /// Set when a wake word (or a touch) barges in mid-turn; the finishing turn starts
+    /// a fresh one when it sees this.
     pending_restart: AtomicBool,
+    /// The [`WakeSource`] of the barge-in that set [`Self::pending_restart`], so the
+    /// restarted turn is stamped with how the user actually started it.
+    pending_wake: AtomicU8,
     /// Speaker playback sink for returned TTS frames (absent if no output device).
     playback: Option<Arc<PlaybackSink>>,
     discovery_timeout: Duration,
@@ -151,6 +192,7 @@ impl Network {
                 pcm_tx: Mutex::new(None),
                 interrupt_tx: Mutex::new(None),
                 pending_restart: AtomicBool::new(false),
+                pending_wake: AtomicU8::new(WakeSource::Word.to_u8()),
                 playback,
                 discovery_timeout,
                 turn_timeout,
@@ -166,7 +208,9 @@ impl Network {
         self.shared.active.load(Ordering::SeqCst)
     }
 
-    /// Called by the capture thread when the wake word fires.
+    /// Called by the capture thread when the wake word fires, or when the user starts
+    /// a turn by touch (`source` = [`WakeSource::Touch`], issue #206) — the two take
+    /// exactly the same path; only the `wake` stamp on the `audio-start` differs.
     ///
     /// **Always flush playback first.** The orchestrator relays a whole reply faster
     /// than real-time, so a turn reaches `Idle` (its TTS `audio-stop` arrives) within
@@ -179,7 +223,7 @@ impl Network {
     /// If a turn *is* still active (STT/relay window), also interrupt it (sending the
     /// `anamanti-interrupt` frame so the orchestrator aborts generation/TTS) and
     /// request a restart so the finishing turn spawns a fresh one.
-    pub fn on_wake_word(&self) {
+    pub fn on_wake_word(&self, source: WakeSource) {
         // Silence any in-flight or still-draining reply immediately.
         if let Some(pb) = &self.shared.playback {
             pb.clear();
@@ -192,8 +236,17 @@ impl Network {
             .is_ok()
         {
             // A wake word always starts an ordinary turn (depth 0), never a follow-up.
-            Shared::spawn_turn(self.shared.clone(), self.runtime.handle().clone(), 0, 0);
+            Shared::spawn_turn(
+                self.shared.clone(),
+                self.runtime.handle().clone(),
+                Some(source),
+                0,
+                0,
+            );
         } else {
+            self.shared
+                .pending_wake
+                .store(source.to_u8(), Ordering::SeqCst);
             self.shared.pending_restart.store(true, Ordering::SeqCst);
             if let Some(tx) = self.shared.interrupt_tx.lock().unwrap().as_ref() {
                 let _ = tx.try_send(());
@@ -233,8 +286,15 @@ impl Shared {
     /// completion it clears the per-turn state and, if a barge-in requested a
     /// restart, immediately spawns the next turn. `followup_depth` is 0 for an
     /// ordinary turn and >0 for a follow-up turn the device auto-opened after a reply
-    /// (stamped, with `followup_wait_secs`, on the turn's `audio-start`).
-    fn spawn_turn(shared: Arc<Self>, handle: Handle, followup_depth: u32, followup_wait_secs: u32) {
+    /// (stamped, with `followup_wait_secs`, on the turn's `audio-start`). `wake` is how
+    /// an ordinary turn was started (`None` for a follow-up).
+    fn spawn_turn(
+        shared: Arc<Self>,
+        handle: Handle,
+        wake: Option<WakeSource>,
+        followup_depth: u32,
+        followup_wait_secs: u32,
+    ) {
         let (pcm_tx, pcm_rx) = mpsc::channel::<Vec<i16>>(PCM_CHANNEL_DEPTH);
         let (int_tx, int_rx) = mpsc::channel::<()>(1);
         *shared.pcm_tx.lock().unwrap() = Some(pcm_tx);
@@ -246,6 +306,7 @@ impl Shared {
                 &shared_task,
                 pcm_rx,
                 int_rx,
+                wake,
                 followup_depth,
                 followup_wait_secs,
             )
@@ -262,7 +323,8 @@ impl Shared {
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
             {
-                Shared::spawn_turn(shared_task.clone(), Handle::current(), 0, 0);
+                let source = WakeSource::from_u8(shared_task.pending_wake.load(Ordering::SeqCst));
+                Shared::spawn_turn(shared_task.clone(), Handle::current(), Some(source), 0, 0);
             }
         });
     }
@@ -276,6 +338,7 @@ async fn run_turn_task(
     shared: &Arc<Shared>,
     pcm_rx: mpsc::Receiver<Vec<i16>>,
     interrupt: mpsc::Receiver<()>,
+    wake: Option<WakeSource>,
     followup_depth: u32,
     followup_wait_secs: u32,
 ) {
@@ -320,22 +383,7 @@ async fn run_turn_task(
             return;
         }
     };
-    // On a follow-up turn, stamp the chain depth + echo the listen window so the
-    // orchestrator seeds the prompt with recent history, bounds the chain, and sizes
-    // its no-speech window (no-op when depth is 0).
-    conn.set_followup(followup_depth, followup_wait_secs);
-    // Stamp the current display context (e.g. recipe tab/scroll state) on this turn's
-    // `audio-start`, so the orchestrator's LLM knows what the display is showing and can
-    // drive it (switch tabs / scroll / close). `None` on an idle screen.
-    conn.set_display_context(crate::engine::display_context());
-    // Stamp the orthogonal font-scaling state (`scalable` + current global scale) as
-    // `screen.font`, set by the UI via `api::engine::set_font_context`, so the Core can
-    // resolve "increase/decrease font" only when there's something to resize. `None`
-    // (no `font` block) until the UI first reports it.
-    conn.set_font_context(crate::engine::font_context());
-    // Stamp this display's id so the Core knows which display is speaking (a play request
-    // shows full screen here; other displays keep the small bar).
-    conn.set_device_id(crate::engine::device_id());
+    stamp_turn(&mut conn, wake, followup_depth, followup_wait_secs);
 
     // Idle watchdog for this turn: a follow-up turn keeps the mic open for the listen
     // window; give the device a small margin past it so the orchestrator's no-speech
@@ -542,10 +590,107 @@ async fn run_turn_task(
                 Shared::spawn_turn(
                     watch_shared.clone(),
                     Handle::current(),
+                    None,
                     followup,
                     followup_wait,
                 );
             }
         });
+    }
+}
+
+/// Stamp everything a starting turn's `audio-start` carries: how it was started
+/// (`wake`), the follow-up chain depth + listen window, the display context, the font
+/// context and this display's id. One function for every turn — wake word, touch and
+/// follow-up — so a touch-started turn's `audio-start` can only differ from a
+/// wake-word one by its `wake` value.
+fn stamp_turn<R, W>(
+    conn: &mut WyomingConnection<R, W>,
+    wake: Option<WakeSource>,
+    followup_depth: u32,
+    followup_wait_secs: u32,
+) where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    // How the user started this turn (`None` on a follow-up, which has its own marker).
+    conn.set_wake(wake.map(WakeSource::wire));
+    // On a follow-up turn, stamp the chain depth + echo the listen window so the
+    // orchestrator seeds the prompt with recent history, bounds the chain, and sizes
+    // its no-speech window (no-op when depth is 0).
+    conn.set_followup(followup_depth, followup_wait_secs);
+    // Stamp the current display context (e.g. recipe tab/scroll state) on this turn's
+    // `audio-start`, so the orchestrator's LLM knows what the display is showing and can
+    // drive it (switch tabs / scroll / close). `None` on an idle screen.
+    conn.set_display_context(crate::engine::display_context());
+    // Stamp the orthogonal font-scaling state (`scalable` + current global scale) as
+    // `screen.font`, set by the UI via `api::engine::set_font_context`, so the Core can
+    // resolve "increase/decrease font" only when there's something to resize. `None`
+    // (no `font` block) until the UI first reports it.
+    conn.set_font_context(crate::engine::font_context());
+    // Stamp this display's id so the Core knows which display is speaking (a play request
+    // shows full screen here; other displays keep the small bar).
+    conn.set_device_id(crate::engine::device_id());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wyoming::protocol::{read_event, types, WyomingEvent};
+    use tokio::io::BufReader;
+
+    /// The `audio-start` a turn started by `wake` sends, with the display's live state
+    /// (device id, display context, font context) set the same way for both.
+    async fn turn_audio_start(wake: Option<WakeSource>, depth: u32, wait: u32) -> WyomingEvent {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (cr, cw) = tokio::io::split(client_io);
+        let mut conn =
+            WyomingConnection::from_halves(BufReader::new(cr), cw, AudioFormat::default());
+        stamp_turn(&mut conn, wake, depth, wait);
+        conn.send_audio_start().await.unwrap();
+        drop(conn);
+        let (sr, _sw) = tokio::io::split(server_io);
+        let start = read_event(&mut BufReader::new(sr)).await.unwrap().unwrap();
+        assert_eq!(start.event_type, types::AUDIO_START);
+        start
+    }
+
+    #[tokio::test]
+    async fn a_touch_start_sends_the_wake_word_audio_start_marked_touch() {
+        // The live display state both turns stamp (globals, set once for the test).
+        crate::engine::set_device_id("anamanti-touchtest01");
+        crate::engine::set_font_context(Some(serde_json::json!({"scalable": true, "scale": 1.0})));
+
+        let word = turn_audio_start(Some(WakeSource::Word), 0, 0).await;
+        let touch = turn_audio_start(Some(WakeSource::Touch), 0, 0).await;
+
+        assert_eq!(word.data["wake"], serde_json::json!("word"));
+        assert_eq!(touch.data["wake"], serde_json::json!("touch"));
+        assert_eq!(
+            touch.data["device_id"],
+            serde_json::json!("anamanti-touchtest01")
+        );
+        // Apart from `wake`, the two frames are identical.
+        let strip = |mut ev: WyomingEvent| {
+            ev.data.as_object_mut().unwrap().remove("wake");
+            ev
+        };
+        assert_eq!(strip(touch), strip(word));
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_turn_carries_no_wake_source() {
+        let follow = turn_audio_start(None, 1, 10).await;
+        assert!(follow.data.get("wake").is_none());
+        assert_eq!(follow.data["followup_depth"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn a_barge_in_restart_keeps_how_it_was_started() {
+        for source in [WakeSource::Word, WakeSource::Touch] {
+            assert_eq!(WakeSource::from_u8(source.to_u8()), source);
+        }
+        assert_eq!(WakeSource::Touch.wire(), "touch");
+        assert_eq!(WakeSource::Word.wire(), "word");
     }
 }

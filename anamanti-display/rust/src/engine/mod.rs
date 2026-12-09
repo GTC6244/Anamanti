@@ -33,12 +33,14 @@ use crate::audio::TARGET_SAMPLE_RATE;
 use crate::wakeword::{WakeWordDetector, WakeWordModelPaths};
 
 mod gate;
+pub(crate) mod mic_state;
 mod net;
 pub mod sample_recorder;
 pub(crate) mod timer;
 pub mod wake_trace;
 use gate::DetectionGate;
-use net::Network;
+use mic_state::MicWatch;
+use net::{Network, WakeSource};
 use wake_trace::TraceWindow;
 
 /// Ring capacity in samples (~2 s at 48 kHz; ≈192 KB of `i16`). Absorbs
@@ -248,6 +250,32 @@ pub fn set_wake_test_mode(on: bool) {
     WAKE_TEST.store(on, Ordering::Relaxed);
 }
 
+/// Whether the wake word is listening (issue #206). The display switches it off per its
+/// "Wake word" setting (off / during meetings / during sleep hours) or when the mic is
+/// muted; while off the engine skips wake-word inference entirely (no `tract` passes,
+/// saving CPU on the 1 GB device) but keeps capturing, so a touch-started turn streams
+/// at once. Global, so it survives engine restarts; on by default.
+static WAKE_LISTEN: AtomicBool = AtomicBool::new(true);
+
+pub fn set_wake_listening(on: bool) {
+    WAKE_LISTEN.store(on, Ordering::Relaxed);
+}
+
+/// A touch-to-talk request (issue #206) waiting for the engine loop, which starts the
+/// turn exactly as a wake detection does (barging in if a reply is playing).
+static TOUCH_TURN: AtomicBool = AtomicBool::new(false);
+
+/// Ask the running engine to start a turn as if the wake word had fired, stamped
+/// `wake: "touch"`. Returns `false` (and requests nothing) when no engine is running,
+/// so the UI can show the offline state at once instead of waiting.
+pub fn request_touch_turn() -> bool {
+    if !is_running() {
+        return false;
+    }
+    TOUCH_TURN.store(true, Ordering::SeqCst);
+    true
+}
+
 /// True while a wake-word engine thread is active.
 pub fn is_running() -> bool {
     slot()
@@ -260,6 +288,8 @@ pub fn is_running() -> bool {
 /// Stop the running engine (if any) and join its thread. Idempotent.
 pub fn stop() {
     let handle = slot().lock().unwrap().take();
+    // A touch request the stopped engine never served must not start a turn later.
+    TOUCH_TURN.store(false, Ordering::SeqCst);
     if let Some(mut h) = handle {
         h.running.store(false, Ordering::SeqCst);
         if let Some(join) = h.join.take() {
@@ -584,8 +614,43 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
     // (`update_tuning`); the loop re-reads them each block below.
     set_tuning(capture_gain_db, idle_threshold, active_threshold);
     let mut trace = TraceWindow::new(Instant::now());
+    // Mic muted / Mute button (issue #206), reported to the UI as they change.
+    let mut mic_watch = MicWatch::new();
+    // Whether the previous block ran wake-word inference, to reset the detector when
+    // listening resumes after being off.
+    let mut was_listening = true;
 
     while running.load(Ordering::SeqCst) {
+        // Ahead of the empty-ring `continue`: a touch must start its turn (and a mute
+        // must show) even when the mic is momentarily delivering nothing.
+        let mic = mic_watch.poll();
+        if let Some(muted) = mic.muted {
+            wake_trace::note(format!("mic_muted_state {}", u8::from(muted)));
+            if sink.add(WakeWordEvent::mic_muted(muted)).is_err() {
+                break;
+            }
+        }
+        for _ in 0..mic.key_presses {
+            let _ = sink.add(WakeWordEvent::mute_button());
+        }
+        if TOUCH_TURN.swap(false, Ordering::SeqCst) {
+            log::info!("TOUCH TURN (touch to talk)");
+            wake_trace::note("touch_turn");
+            if sink.add(WakeWordEvent::touch_turn()).is_err() {
+                break;
+            }
+            match network.as_ref() {
+                // Same path as a wake detection, including barge-in over a reply.
+                Some(net) => net.on_wake_word(WakeSource::Touch),
+                // No networking: report the usual offline state rather than hang.
+                None => {
+                    let _ = sink.add(WakeWordEvent::disconnected(
+                        "Wyoming networking unavailable".to_string(),
+                    ));
+                }
+            }
+        }
+
         // Ahead of the empty-ring `continue`, so a mic that stops delivering still
         // writes a line (`n=0`) instead of a gap.
         if let Some(line) = trace.take_line(
@@ -651,7 +716,25 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
             }
         }
 
-        match detector.as_mut() {
+        // Someone is saying the wake word over and over to record it or test a new one:
+        // that needs the detector even when the wake word is switched off.
+        let practising = sample_recorder::is_recording() || WAKE_TEST.load(Ordering::Relaxed);
+        // Wake word off (setting, meeting, sleep hours or muted mic): skip inference
+        // entirely and keep only the level stream; capture and turns carry on.
+        let listening = WAKE_LISTEN.load(Ordering::Relaxed) || practising;
+        if listening != was_listening {
+            wake_trace::note(format!("wake_listen {}", u8::from(listening)));
+            if listening {
+                // Don't score a window that straddles the gap.
+                if let Some(d) = detector.as_mut() {
+                    d.reset();
+                }
+                gate.reset();
+            }
+            was_listening = listening;
+        }
+
+        match detector.as_mut().filter(|_| listening) {
             Some(d) => match timed_push(d, &resampled, &mut trace) {
                 Ok(Some(score)) => {
                     // While a turn is active keep the raised active-threshold floor, but
@@ -709,8 +792,6 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
                         );
                     }
 
-                    let practising =
-                        sample_recorder::is_recording() || WAKE_TEST.load(Ordering::Relaxed);
                     if let Some(avg) = fired.filter(|_| practising) {
                         // Someone is saying the wake word over and over, to record it
                         // or to test a new one: log the hit but start no turn. (The
@@ -741,7 +822,7 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
                         // the running turn, and restarts a fresh one (Plan.MD §3,
                         // Phase 5).
                         if let Some(net) = network.as_ref() {
-                            net.on_wake_word();
+                            net.on_wake_word(WakeSource::Word);
                         }
                     }
                 }
