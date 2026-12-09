@@ -326,11 +326,13 @@ async fn timers_channel_pushes_alarms_and_takes_alarm_actions() {
     // A one-off alarm for this minute, set two minutes ago: ringing now.
     let local = chrono::Local::now();
     use chrono::Timelike;
-    let alarm = timers.add_alarm(
-        SharedAlarm::new(0, local.hour() as u8, local.minute() as u8, 0, 0),
-        "dev-b",
-        now - 120_000,
-    );
+    let alarm = timers
+        .add_alarm(
+            SharedAlarm::new(0, local.hour() as u8, local.minute() as u8, 0, 0),
+            "dev-b",
+            now - 120_000,
+        )
+        .unwrap();
 
     let stream = TcpStream::connect(addr).await.unwrap();
     let (r, mut w) = stream.into_split();

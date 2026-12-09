@@ -2897,11 +2897,13 @@ async fn companion_timers_json_carries_the_alarms() {
     let services = companion_services();
     let timers = services.settings().timers();
     timers.display_seen("dev-b", "Bedroom");
-    timers.add_alarm(
-        crate::wyoming::protocol::SharedAlarm::new(0, 7, 0, 0, 0),
-        "dev-b",
-        crate::timer::now_ms() as i64,
-    );
+    timers
+        .add_alarm(
+            crate::wyoming::protocol::SharedAlarm::new(0, 7, 0, 0, 0),
+            "dev-b",
+            crate::timer::now_ms() as i64,
+        )
+        .unwrap();
     let resp = companion_request(
         services,
         "GET /timers.json HTTP/1.1\r\nHost: 192.168.1.20:8740\r\n\r\n",

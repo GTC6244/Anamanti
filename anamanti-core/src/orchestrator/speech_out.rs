@@ -779,7 +779,9 @@ mod tests {
             now.timestamp_millis() - 120_000,
         );
         let timers = settings.timers();
-        let a = timers.add_alarm(alarm, "dev-b", now.timestamp_millis() - 120_000);
+        let a = timers
+            .add_alarm(alarm, "dev-b", now.timestamp_millis() - 120_000)
+            .unwrap();
         let mut wire: Vec<u8> = Vec::new();
         apply_device_action(
             &DeviceAction::SnoozeAlarm { minutes: 5 },

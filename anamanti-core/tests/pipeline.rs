@@ -2679,6 +2679,7 @@ fn seed_ringing_alarm(pipeline: &Pipeline, device_id: &str) -> u32 {
     timers.display_seen(device_id, device_id);
     timers
         .add_alarm(a, device_id, now.timestamp_millis() - 120_000)
+        .unwrap()
         .id
 }
 

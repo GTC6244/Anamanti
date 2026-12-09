@@ -175,8 +175,14 @@ impl TimerService {
     /// Add an alarm from `template` (its rule and options; id/state are filled in)
     /// ringing on `device_id`, counting from `now_ms`. Setting an alarm that already
     /// exists on that display (same time and repeat days) switches that one back on
-    /// instead of adding a duplicate. Returns the saved alarm.
-    pub fn add_alarm(&self, template: SharedAlarm, device_id: &str, now_ms: i64) -> SharedAlarm {
+    /// instead of adding a duplicate. Returns the saved alarm, or a speakable error when
+    /// the house already has [`MAX_ALARMS`] alarms and none is switched off to make room.
+    pub fn add_alarm(
+        &self,
+        template: SharedAlarm,
+        device_id: &str,
+        now_ms: i64,
+    ) -> Result<SharedAlarm, String> {
         let mut a = template;
         a.normalize();
         a.device_id = device_id.to_string();
@@ -204,9 +210,17 @@ impl TimerService {
             }
             None => {
                 if state.alarms.len() >= MAX_ALARMS {
-                    // Make room by forgetting the oldest switched-off alarm.
-                    if let Some(i) = state.alarms.iter().position(|x| !x.enabled) {
-                        state.alarms.remove(i);
+                    // Make room by forgetting the oldest switched-off alarm; with every
+                    // one on, refuse (the edit frame is open to the LAN).
+                    match state.alarms.iter().position(|x| !x.enabled) {
+                        Some(i) => {
+                            state.alarms.remove(i);
+                        }
+                        None => {
+                            return Err(format!(
+                                "There are already {MAX_ALARMS} alarms. Delete one first."
+                            ))
+                        }
                     }
                 }
                 a.id = state.next_alarm_id.max(1);
@@ -218,7 +232,7 @@ impl TimerService {
         self.save(&state);
         drop(state);
         self.changed();
-        saved
+        Ok(saved)
     }
 
     /// Save an alarm edited on a display or the admin page: id `0` adds it (ringing on
@@ -245,7 +259,7 @@ impl TimerService {
                 return Err("Pick a display for the alarm to ring on.".into());
             }
             let enabled = edited.enabled;
-            let mut saved = self.add_alarm(edited, &owner, now_ms);
+            let mut saved = self.add_alarm(edited, &owner, now_ms)?;
             if !enabled {
                 saved = self.update_alarm(saved.id, |a| a.enabled = false)?;
             }
@@ -851,11 +865,11 @@ mod tests {
         let now = ny(2026, 12, 8, 21, 0);
         let mut t = SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0);
         t.label = "work".into();
-        let a = s.add_alarm(t.clone(), "dev-b", now);
+        let a = s.add_alarm(t.clone(), "dev-b", now).unwrap();
         assert_eq!((a.id, a.display.as_str()), (1, "Bedroom"));
         s.update_alarm(a.id, |x| x.enabled = false).unwrap();
         t.label.clear();
-        let again = s.add_alarm(t, "dev-b", now + MIN);
+        let again = s.add_alarm(t, "dev-b", now + MIN).unwrap();
         assert_eq!(again.id, a.id);
         assert!(again.enabled);
         assert_eq!(again.label, "work", "an unnamed re-set keeps the name");
@@ -865,11 +879,13 @@ mod tests {
     #[test]
     fn display_actions_snooze_and_stop_and_resends_are_harmless() {
         let s = svc();
-        let a = s.add_alarm(
-            SharedAlarm::new(0, 7, 0, days::DAILY, 0),
-            "dev-b",
-            ny(2026, 12, 8, 0, 0),
-        );
+        let a = s
+            .add_alarm(
+                SharedAlarm::new(0, 7, 0, days::DAILY, 0),
+                "dev-b",
+                ny(2026, 12, 8, 0, 0),
+            )
+            .unwrap();
         let at = ny(2026, 12, 8, 7, 0);
         let snooze = AlarmActionReport {
             id: a.id,
@@ -899,7 +915,9 @@ mod tests {
     fn voice_snooze_prefers_this_display_then_any_ringing() {
         let s = svc();
         let start = ny(2026, 12, 8, 0, 0);
-        let b = s.add_alarm(SharedAlarm::new(0, 7, 0, days::DAILY, 0), "dev-b", start);
+        let b = s
+            .add_alarm(SharedAlarm::new(0, 7, 0, days::DAILY, 0), "dev-b", start)
+            .unwrap();
         let at = ny(2026, 12, 8, 7, 0);
         // From the kitchen: nothing rings there, so the bedroom alarm is meant.
         let got = s.voice_alarm_action_in(AlarmAction::Snooze, 5, Some("dev-k"), at, &New_York);
@@ -915,10 +933,32 @@ mod tests {
     }
 
     #[test]
+    fn the_alarm_list_is_capped() {
+        let s = svc();
+        let now = ny(2026, 12, 8, 21, 0);
+        let fill = |i: usize| SharedAlarm::new(0, (i / 60) as u8, (i % 60) as u8, 0, 0);
+        for i in 0..MAX_ALARMS {
+            s.add_alarm(fill(i), "dev-b", now).unwrap();
+        }
+        // Every alarm on: the next one is refused, by the edit frame too.
+        let extra = SharedAlarm::new(0, 23, 59, 0, 0);
+        assert!(s.add_alarm(extra.clone(), "dev-b", now).is_err());
+        assert!(s.save_alarm(extra.clone(), "dev-b", now).is_err());
+        assert_eq!(s.alarms_in(now, &New_York).len(), MAX_ALARMS);
+        // Re-setting an existing alarm still works (it isn't a new one).
+        assert!(s.add_alarm(fill(3), "dev-b", now).is_ok());
+        // One switched off makes room.
+        s.update_alarm(1, |a| a.enabled = false).unwrap();
+        assert!(s.add_alarm(extra, "dev-b", now).is_ok());
+        assert_eq!(s.alarms_in(now, &New_York).len(), MAX_ALARMS);
+    }
+
+    #[test]
     fn ringing_on_is_per_display() {
         let s = svc();
         let start = ny(2026, 12, 8, 0, 0);
-        s.add_alarm(SharedAlarm::new(0, 7, 0, days::DAILY, 0), "dev-b", start);
+        s.add_alarm(SharedAlarm::new(0, 7, 0, days::DAILY, 0), "dev-b", start)
+            .unwrap();
         let at = ny(2026, 12, 8, 7, 0);
         assert!(s.alarm_ringing_on_in(Some("dev-b"), at, &New_York));
         assert!(!s.alarm_ringing_on_in(Some("dev-k"), at, &New_York));
@@ -930,8 +970,12 @@ mod tests {
     fn skip_and_pause_move_the_next_ring() {
         let s = svc();
         let now = ny(2026, 12, 8, 22, 0); // Tuesday evening
-        let a = s.add_alarm(SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0), "dev-b", now);
-        let once = s.add_alarm(SharedAlarm::new(0, 9, 0, 0, 0), "dev-b", now);
+        let a = s
+            .add_alarm(SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0), "dev-b", now)
+            .unwrap();
+        let once = s
+            .add_alarm(SharedAlarm::new(0, 9, 0, 0, 0), "dev-b", now)
+            .unwrap();
         let skipped = s.skip_next_alarms_in(&[a.id], now, &New_York);
         assert_eq!(skipped[0].1, ny(2026, 12, 9, 6, 45));
         // Pause everything until Monday: the weekday alarm waits, the one-off goes off.
@@ -958,7 +1002,7 @@ mod tests {
             .ends_with("No alarms are set."));
         let mut t = SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0);
         t.label = "work".into();
-        s.add_alarm(t, "dev-b", now);
+        s.add_alarm(t, "dev-b", now).unwrap();
         let block = s.alarm_prompt_block_in(Some("dev-k"), now, &New_York);
         assert!(
             block.contains(
@@ -975,11 +1019,13 @@ mod tests {
     fn frame_marks_own_alarms_and_edits_restart_the_schedule() {
         let s = svc();
         let now = now_ms() as i64;
-        let a = s.add_alarm(
-            SharedAlarm::new(0, 6, 0, days::DAILY, 0),
-            "dev-b",
-            now - 1000,
-        );
+        let a = s
+            .add_alarm(
+                SharedAlarm::new(0, 6, 0, days::DAILY, 0),
+                "dev-b",
+                now - 1000,
+            )
+            .unwrap();
         let frame = s.alarms_frame_for("dev-b", now);
         let list = frame.shared_alarms().unwrap();
         assert!(list[0].own);
@@ -1017,7 +1063,9 @@ mod tests {
         s.display_seen("dev-b", "Bedroom");
         s.display_room_seen("dev-b", "bedroom");
         let now = now_ms() as i64;
-        let a = s.add_alarm(SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0), "dev-b", now);
+        let a = s
+            .add_alarm(SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0), "dev-b", now)
+            .unwrap();
         s.apply_alarm_reports(&[]);
         let again = TimerService::new();
         again.open(&path).unwrap();
@@ -1027,7 +1075,9 @@ mod tests {
         assert_eq!(list[0].days, days::WEEKDAYS);
         assert_eq!(again.displays_in_room("bedroom")[0].0, "dev-b");
         // Ids keep counting up after a reload.
-        let b = again.add_alarm(SharedAlarm::new(0, 9, 0, 0, 0), "dev-b", now);
+        let b = again
+            .add_alarm(SharedAlarm::new(0, 9, 0, 0, 0), "dev-b", now)
+            .unwrap();
         assert!(b.id > a.id);
         let _ = std::fs::remove_file(&path);
     }

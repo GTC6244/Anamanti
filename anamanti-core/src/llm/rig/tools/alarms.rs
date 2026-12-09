@@ -202,7 +202,10 @@ impl VoiceTool for SetAlarm {
         {
             anyhow::bail!("that date and time have already passed");
         }
-        let alarm = self.timers.add_alarm(template, &place.device_id, now);
+        let alarm = self
+            .timers
+            .add_alarm(template, &place.device_id, now)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut reply = format!("Set the {}", describe_alarm(&alarm));
         let display = if place.name.is_empty() {
             "another display".to_string()

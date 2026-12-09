@@ -216,12 +216,14 @@ mod tests {
         timers.start("dev-k", Some("eggs"), 300, now_ms as u64);
         let mut gym = SharedAlarm::new(0, 17, 30, 0, 0);
         gym.label = "gym".into();
-        timers.add_alarm(gym, "dev-b", now_ms);
-        timers.add_alarm(
-            SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0),
-            "dev-b",
-            now_ms,
-        );
+        timers.add_alarm(gym, "dev-b", now_ms).unwrap();
+        timers
+            .add_alarm(
+                SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0),
+                "dev-b",
+                now_ms,
+            )
+            .unwrap();
         let weather = WeatherReport {
             location_label: "Austin".into(),
             units: "imperial".into(),
@@ -261,7 +263,8 @@ mod tests {
             SharedAlarm::new(0, 6, 45, days::WEEKDAYS, 0),
             "dev-b",
             now_ms,
-        );
+        )
+        .unwrap();
         let text = compose(&now, None, &[], &t2, "dev-b", &New_York);
         assert!(
             text.ends_with("Your next alarm is tomorrow at 6:45 AM."),
