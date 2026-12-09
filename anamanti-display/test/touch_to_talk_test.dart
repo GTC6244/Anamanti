@@ -481,16 +481,20 @@ void main() {
       expect(back.wakeWordMode, WakeWordMode.offDuringSleepHours);
       expect(back, off);
       expect(back.hashCode, off.hashCode);
-      // A missing or unknown value falls back to the default.
+      // A missing or unknown value falls back to the saved room's default.
       expect(
         AppSettings.fromJson({'wakeWordMode': 'nonsense'}).wakeWordMode,
         WakeWordMode.alwaysOn,
       );
-      // Rooms pick a sensible default.
       expect(
-        d.withRoomMode(RoomMode.bedroom).wakeWordMode,
+        AppSettings.fromJson({
+          'roomMode': 'bedroom',
+          'wakeWordMode': 'nonsense',
+        }).wakeWordMode,
         WakeWordMode.off,
       );
+      // Rooms pick a sensible default.
+      expect(d.withRoomMode(RoomMode.bedroom).wakeWordMode, WakeWordMode.off);
       expect(
         d.withRoomMode(RoomMode.office).wakeWordMode,
         WakeWordMode.offDuringMeetings,

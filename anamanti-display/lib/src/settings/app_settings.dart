@@ -668,9 +668,17 @@ class AppSettings {
                   orElse: () => defaults.roomMode,
                 )
                 .defaultSleepDarkOff,
+      // Missing (saved before this setting existed) or unknown (written by a newer
+      // build): the saved room's default, so a Bedroom display stays touch only rather
+      // than falling back to Always on.
       wakeWordMode: WakeWordMode.values.firstWhere(
         (m) => m.name == json['wakeWordMode'],
-        orElse: () => defaults.wakeWordMode,
+        orElse: () => RoomMode.values
+            .firstWhere(
+              (m) => m.name == json['roomMode'],
+              orElse: () => defaults.roomMode,
+            )
+            .defaultWakeWordMode,
       ),
       // Settings saved before this switch existed take the room's default (on in the
       // office).
