@@ -315,6 +315,67 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().agenda_next(), Some(None));
     }
 
+    /// A calendar that returns a fixed list, or fails when `events` is `None`.
+    struct FakeCalendar(Option<Vec<CalEvent>>);
+
+    #[async_trait::async_trait]
+    impl CalendarSource for FakeCalendar {
+        async fn events(&self, _window: TimeWindow) -> anyhow::Result<Vec<CalEvent>> {
+            self.0
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("feed unreachable"))
+        }
+
+        fn calendar_names(&self) -> Vec<String> {
+            vec!["Family".into()]
+        }
+    }
+
+    #[tokio::test]
+    async fn push_agenda_once_broadcasts_and_caches_the_next_event() {
+        use chrono::{Duration as D, Local};
+        let svc = WeatherService::new();
+        let (_id, mut rx) = svc.register();
+        let start = Local::now() + D::minutes(30);
+        let cal = FakeCalendar(Some(vec![
+            event("Holiday", Local::now() + D::minutes(1), true),
+            event("Dentist", start, false),
+        ]));
+        assert_eq!(push_agenda_once(&svc, &cal).await, Some(1));
+        let want = Some(Some(("Dentist".to_string(), start.timestamp_millis())));
+        assert_eq!(rx.try_recv().unwrap().agenda_next(), want);
+        // A display that connects later gets it straight away.
+        let (_id2, mut late) = svc.register();
+        assert_eq!(late.try_recv().unwrap().agenda_next(), want);
+
+        // Nothing coming up: an explicit "nothing" push clears the slot.
+        assert_eq!(
+            push_agenda_once(&svc, &FakeCalendar(Some(Vec::new()))).await,
+            Some(2)
+        );
+        assert_eq!(rx.try_recv().unwrap().agenda_next(), Some(None));
+    }
+
+    #[tokio::test]
+    async fn push_agenda_once_keeps_the_last_agenda_when_the_calendar_fails() {
+        use chrono::{Duration as D, Local};
+        let svc = WeatherService::new();
+        let start = Local::now() + D::minutes(30);
+        let ok = FakeCalendar(Some(vec![event("Dentist", start, false)]));
+        push_agenda_once(&svc, &ok).await;
+        let (_id, mut rx) = svc.register();
+        assert!(rx.try_recv().is_ok(), "cached agenda replayed");
+
+        assert_eq!(push_agenda_once(&svc, &FakeCalendar(None)).await, None);
+        assert!(rx.try_recv().is_err(), "a failed fetch pushes nothing");
+        let (_id2, mut late) = svc.register();
+        assert_eq!(
+            late.try_recv().unwrap().agenda_next(),
+            Some(Some(("Dentist".to_string(), start.timestamp_millis()))),
+            "the last good agenda is still what new displays get"
+        );
+    }
+
     /// Records the `imperial` flag of every fetch.
     struct UnitsProbe(std::sync::Mutex<Vec<bool>>);
 
