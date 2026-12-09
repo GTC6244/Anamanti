@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anamanti_display/src/engine/night_schedule.dart';
 import 'package:anamanti_display/src/engine/room_mode.dart';
+import 'package:anamanti_display/src/engine/wake_word_mode.dart';
 import 'package:anamanti_display/src/engine/sleep_hours.dart';
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
 import 'package:anamanti_display/src/rust/api/engine.dart';
@@ -341,6 +342,8 @@ void main() {
     await h.pump(tester);
 
     await open(tester, 'device', 'connection');
+    await tester.ensureVisible(find.byKey(const Key('settings-orchestrator')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settings-orchestrator')));
     await tester.pumpAndSettle();
     expect(find.text('Auto (first available)').last, findsOneWidget);
@@ -506,28 +509,34 @@ void main() {
     );
   });
 
-  testWidgets('room: Bedroom turns on the clock face and sleep hours', (
-    tester,
-  ) async {
-    final h = _Harness();
-    await h.pump(tester);
+  testWidgets(
+    'room: Bedroom turns on the clock face, sleep hours, touch only',
+    (tester) async {
+      final h = _Harness();
+      await h.pump(tester);
 
-    await open(tester, 'device', 'connection');
-    expect(
-      tester
-          .widget<ChoiceChip>(find.byKey(const Key('settings-room-kitchen')))
-          .selected,
-      isTrue,
-    );
-    await tester.ensureVisible(find.byKey(const Key('settings-room-bedroom')));
-    await tester.tap(find.byKey(const Key('settings-room-bedroom')));
-    await settle(tester);
-    expect(h.last!.roomMode, RoomMode.bedroom);
-    expect(h.last!.idleScreen, IdleScreen.clock);
-    expect(h.last!.sleepHoursEnabled, isTrue);
-    expect(h.last!.sleepDarkOff, isTrue);
-    expect(h.store.value.roomMode, RoomMode.bedroom);
-  });
+      await open(tester, 'device', 'connection');
+      // The caption says Bedroom is touch only.
+      expect(find.textContaining('is touch only'), findsOneWidget);
+      expect(
+        tester
+            .widget<ChoiceChip>(find.byKey(const Key('settings-room-kitchen')))
+            .selected,
+        isTrue,
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('settings-room-bedroom')),
+      );
+      await tester.tap(find.byKey(const Key('settings-room-bedroom')));
+      await settle(tester);
+      expect(h.last!.roomMode, RoomMode.bedroom);
+      expect(h.last!.idleScreen, IdleScreen.clock);
+      expect(h.last!.sleepHoursEnabled, isTrue);
+      expect(h.last!.sleepDarkOff, isTrue);
+      expect(h.last!.wakeWordMode, WakeWordMode.off);
+      expect(h.store.value.roomMode, RoomMode.bedroom);
+    },
+  );
 
   testWidgets('sleep hours: switch, style and the shared night hours', (
     tester,

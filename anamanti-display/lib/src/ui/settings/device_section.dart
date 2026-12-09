@@ -69,8 +69,10 @@ class DeviceConnectionTab extends StatelessWidget {
         const SettingsHeader(
           'Room',
           caption:
-              'Where this display is. Bedroom shows a clock instead of photos and '
-              'turns on sleep hours (both can be changed under Display).',
+              'Where this display is. Bedroom shows a clock instead of photos, '
+              'turns on sleep hours and is touch only: the wake word is off at all '
+              'hours, so press and hold the screen to talk (change these under '
+              'Display and Listening).',
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),

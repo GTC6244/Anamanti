@@ -426,6 +426,9 @@ class _AmbientHomeState extends State<AmbientHome> {
       // (which then skips wake-word inference entirely).
       startTouchTurn: startTouchTurn,
       setWakeWordListening: (on) => setWakeWordListening(enabled: on),
+      // The saved setting from the first push: a touch-only (Bedroom) display must
+      // never tell a restarting engine to listen, even for a moment.
+      wakeWordMode: _settings.wakeWordMode,
       // Mic off in the dark (sleep hours, Blackout, a dark room): the engine closes the
       // microphone and reopens it on a touch.
       setMicPaused: (paused) => setMicPaused(paused: paused),

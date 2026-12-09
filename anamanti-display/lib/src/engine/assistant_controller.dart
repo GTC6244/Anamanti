@@ -596,7 +596,10 @@ class AssistantState {
   /// says so (always, during a meeting, during sleep hours), when the hardware Mute key
   /// turned it off, or when the mic is muted. Touch to talk works whenever the mic does.
   /// A ringing alarm counts as awake (issue #212), so "snooze" / "stop" can be said to
-  /// a display whose wake word is off for sleep hours.
+  /// a display whose wake word is off for sleep hours. Nothing turns on a wake word set
+  /// to [WakeWordMode.off] (touch only, the Bedroom default): not a ringing alarm (a
+  /// tap snoozes, a hold stops), an `alert`, the end of the dark, an engine restart or
+  /// the Mute key; it listens only once the setting changes.
   bool get wakeWordListening =>
       !micMuted &&
       !muteButtonOff &&
@@ -1038,10 +1041,15 @@ class AssistantController extends ChangeNotifier {
     double fontScale = 1.0,
     TouchTurnStarter? startTouchTurn,
     WakeListeningSink? setWakeWordListening,
+    WakeWordMode wakeWordMode = WakeWordMode.defaultMode,
     MicPauseSink? setMicPaused,
     DndSink? setDoNotDisturb,
     DndPersist? persistDnd,
   }) : _config = config,
+       // The saved wake-word setting from the start, so [start] never tells a new
+       // engine to listen (the default) on a touch-only display before the settings
+       // are applied.
+       _state = AssistantState(wakeWordMode: wakeWordMode),
        _setDoNotDisturb = setDoNotDisturb,
        _persistDnd = persistDnd,
        _startTouchTurn = startTouchTurn,
@@ -1282,7 +1290,7 @@ class AssistantController extends ChangeNotifier {
   /// while the Mac transcribes doesn't flicker the listening ring back on.
   static const Duration _endpointResumeMin = Duration(milliseconds: 150);
 
-  AssistantState _state = const AssistantState();
+  AssistantState _state;
   AssistantState get state => _state;
 
   StreamSubscription<WakeWordEvent>? _sub;
@@ -1297,12 +1305,13 @@ class AssistantController extends ChangeNotifier {
     _reconnectTimer?.cancel();
     _sub?.cancel();
     _backoff = _minBackoff;
-    _listen();
     // Tell the engine whether the wake word listens (it keeps the last value across
-    // restarts, so always re-send on start).
+    // restarts, so always re-send on start), before the engine starts, so a touch-only
+    // display never runs wake-word inference while it boots.
     _pushedWakeListening = null;
     _pushedMicPaused = null;
     _syncWakeListening();
+    _listen();
     // Do not disturb (issue #213): the engine keeps the last state across restarts too.
     _pushedDnd = null;
     _syncDnd();

@@ -104,8 +104,9 @@ the device fetches the RTSP URL via `anamanti-get-camera-stream` and plays it th
 **vendored, patched** `anamanti-display/third_party/video_player_android` in platform-view
 mode — see its `ANAMANTI_PATCHES.md` before upgrading `video_player`), and
 [`DisplayModes.md`](./plans/DisplayModes.md) (how the per-display modes fit together: the
-Room setting and its defaults, sleep hours, wake word / touch to talk, alarms and do not
-disturb, with a "what wins when" table), and
+Room setting and its defaults — Bedroom is touch only, its wake word off at all hours —
+sleep hours, wake word / touch to talk, alarms and do not disturb, with a "what wins
+when" table), and
 [`TouchToTalkPlan.md`](./plans/TouchToTalkPlan.md) (touch to talk: a long-press / the mic
 button / a tap during a reply starts a turn through the same engine path as a wake
 detection, `wake: "touch"` on `audio-start`; the per-display wake-word switch that skips
@@ -989,7 +990,15 @@ Android toolchain again.
   wake word goes through `Network::on_wake_word(WakeSource::…)` and `net::stamp_turn` —
   never a second turn path — so its `audio-start` differs only by `wake`. Whether the wake
   word listens is resolved once, in `AssistantState.wakeWordListening` (mode, meeting,
-  sleep hours unless an alarm rings, muted mic, the Mute key), and pushed to the engine by the controller; a feature that
+  sleep hours unless an alarm rings, muted mic, the Mute key), and pushed to the engine by the controller.
+  **Bedroom is touch only by default** (`WakeWordMode.off` at all hours, since a Bedroom
+  display false-woke on afternoon room talk): *Off (touch only)* is absolute, not lifted
+  by a ringing alarm, an `alert`, the end of the dark or an engine restart (the
+  controller is built with the saved mode and pushes it before the engine starts). Keep
+  it that way (`test/bedroom_touch_only_test.dart`). A change to a room default that must
+  reach existing displays is a numbered step in `migrateSettingsJson` behind
+  `kSettingsVersion` (`settings.json` `settingsVersion`, written by `SettingsStore`),
+  because the settings don't record which values the user chose. A feature that
   needs the wake word quiet changes an input to that getter (e.g. the meeting signal,
   `AssistantState.inMeeting`, #213), never the engine flag directly. The same goes
   for closing the mic altogether: `AssistantState.micPaused` (= `lightsOut`: the "In

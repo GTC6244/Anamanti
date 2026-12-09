@@ -477,6 +477,10 @@ clock, motion ignored, 10 s touch peek, held banners, muted ring, reply gain 0.3
       so `0.0` is the lowest *on* step (expected 1), the activity keeps running and the mic
       keeps capturing. Still needs the by-eye check at night.
 - [ ] Check the reply gain (0.35) and the 3-minute sunrise feel right in a bedroom.
+- [ ] Bedroom is touch only (wake word off at all hours) after 1.0.36: after the update,
+      check the "Office" display (Bedroom room) shows *Off (touch only)* under Listening →
+      Wake word without anyone touching Settings, and its `wake_trace.log` shows
+      `wake_listen 0` and no detections through an afternoon of room talk.
 - [x] Alarm clock (#212) fills the clock face's next-alarm slot (`setAlarms` →
       `nextAlarm`) and fades up through the sleep-hours sunrise (`alarmSunrise`, with the
       ramp's length passed to `ScreenBrightnessController.apply`); the Core finds the

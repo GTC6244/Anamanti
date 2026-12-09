@@ -16,7 +16,7 @@ import 'package:anamanti_display/src/settings/app_settings.dart';
 /// tests can point at a temp file with no `path_provider` platform channel.
 class SettingsStore {
   SettingsStore({Future<File> Function()? fileResolver})
-      : _fileResolver = fileResolver ?? _defaultFile;
+    : _fileResolver = fileResolver ?? _defaultFile;
 
   final Future<File> Function() _fileResolver;
 
@@ -26,7 +26,9 @@ class SettingsStore {
   }
 
   /// Load persisted settings, or defaults if none are stored yet or the file is
-  /// unreadable/corrupt (a bad file never blocks startup).
+  /// unreadable/corrupt (a bad file never blocks startup). A file from an older version
+  /// is upgraded ([migrateSettingsJson]) and saved back at once, so each upgrade step
+  /// runs once; if that save fails the same step simply runs again next time.
   Future<AppSettings> load() async {
     try {
       final file = await _fileResolver();
@@ -35,16 +37,32 @@ class SettingsStore {
       if (raw.trim().isEmpty) return const AppSettings();
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return const AppSettings();
-      return AppSettings.fromJson(decoded);
+      final migrated = migrateSettingsJson(decoded);
+      final settings = AppSettings.fromJson(migrated.json);
+      if (migrated.changed) {
+        try {
+          await save(settings);
+        } catch (_) {
+          // Still use the upgraded settings; the file is upgraded on a later load.
+        }
+      }
+      return settings;
     } catch (_) {
       return const AppSettings();
     }
   }
 
-  /// Persist [settings], creating the file (and parent directory) if needed.
+  /// Persist [settings], creating the file (and parent directory) if needed. Stamps
+  /// the file with [kSettingsVersion].
   Future<void> save(AppSettings settings) async {
     final file = await _fileResolver();
     await file.parent.create(recursive: true);
-    await file.writeAsString(jsonEncode(settings.toJson()), flush: true);
+    await file.writeAsString(
+      jsonEncode(<String, dynamic>{
+        ...settings.toJson(),
+        'settingsVersion': kSettingsVersion,
+      }),
+      flush: true,
+    );
   }
 }

@@ -489,7 +489,7 @@ void main() {
       // Rooms pick a sensible default.
       expect(
         d.withRoomMode(RoomMode.bedroom).wakeWordMode,
-        WakeWordMode.offDuringSleepHours,
+        WakeWordMode.off,
       );
       expect(
         d.withRoomMode(RoomMode.office).wakeWordMode,

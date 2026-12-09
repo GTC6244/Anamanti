@@ -62,6 +62,43 @@ const double kDefaultNightDarkLux = 8.0;
 const double kNightDarkLuxMin = 1.0;
 const double kNightDarkLuxMax = 50.0;
 
+/// The version of the saved settings file, stored as `settingsVersion` in
+/// `settings.json` by [SettingsStore]. The settings don't record whether a value was
+/// picked by the user or set by a room default, so a change to a default that must
+/// reach existing displays is done once, as a numbered step in [migrateSettingsJson].
+///
+///  * 1 (no `settingsVersion`): display 1.0.36 and earlier.
+///  * 2: the Bedroom wake word is touch only at all hours. A Bedroom display still on
+///    the old Bedroom default, *Off during sleep hours*, moves to *Off (touch only)*.
+const int kSettingsVersion = 2;
+
+/// Upgrade a saved settings map to [kSettingsVersion]. Returns the upgraded map (with
+/// `settingsVersion` set) and whether it changed, so the caller saves it back and the
+/// upgrade runs once. A file already at (or past) the current version is left alone.
+///
+/// Step 1 → 2: a version-1 file cannot tell the old Bedroom default *Off during sleep
+/// hours* from a user who chose it, but the room picker wrote it and a user had no
+/// reason to pick the value the room already set, so Bedroom + *Off during sleep hours*
+/// is treated as the default and becomes *Off (touch only)*. Any other wake-word
+/// setting in a Bedroom (Always on, Off during meetings, Off) was chosen and is kept,
+/// as is every other room. After this step the file is version 2, so choosing *Off
+/// during sleep hours* again is never overridden.
+({Map<String, dynamic> json, bool changed}) migrateSettingsJson(
+  Map<String, dynamic> json,
+) {
+  final saved = json['settingsVersion'];
+  final version = saved is int ? saved : 1;
+  if (version >= kSettingsVersion) return (json: json, changed: false);
+  final out = Map<String, dynamic>.of(json);
+  if (version < 2 &&
+      out['roomMode'] == RoomMode.bedroom.name &&
+      out['wakeWordMode'] == WakeWordMode.offDuringSleepHours.name) {
+    out['wakeWordMode'] = WakeWordMode.off.name;
+  }
+  out['settingsVersion'] = kSettingsVersion;
+  return (json: out, changed: true);
+}
+
 @immutable
 class AppSettings {
   const AppSettings({
@@ -190,8 +227,8 @@ class AppSettings {
   /// These settings moved to [mode], with that room's defaults applied: its idle screen
   /// (the bedroom gets the clock face, so photos are off), whether sleep hours are on,
   /// whether the mic switches off in the dark ([sleepDarkOff], on in the bedroom), and
-  /// when the wake word listens (off during sleep hours in the bedroom, off during
-  /// meetings in the office). Each can still be changed afterwards.
+  /// when the wake word listens (never in the bedroom: touch only; off during meetings
+  /// in the office). Each can still be changed afterwards.
   AppSettings withRoomMode(RoomMode mode) => copyWith(
     roomMode: mode,
     idleScreen: mode.defaultIdleScreen,

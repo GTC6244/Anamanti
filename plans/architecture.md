@@ -579,7 +579,9 @@ predictable memory use and no GC pauses under the 1 GB limit.
   (Conversations chip), and ignores any other value. `set_wake_word_listening(false)` makes the engine skip wake-word
   inference entirely while capture keeps running; the display resolves it in
   `AssistantState.wakeWordListening` (per-display mode: always / off / during meetings /
-  during sleep hours — lifted while an alarm rings — plus a muted mic or the Mute key). `set_mic_paused(true)` goes further and closes
+  during sleep hours — lifted while an alarm rings — plus a muted mic or the Mute key).
+  The Bedroom room defaults to *off* (touch only) at all hours, and *off* is never lifted,
+  not even by a ringing alarm (`DisplayModes.md` §2, §4). `set_mic_paused(true)` goes further and closes
   capture (the `AudioRecord` is released, or the cpal stream paused) while the engine is
   idle. The display sends it for "In the dark: turn screen and mic off"
   (`AssistantState.lightsOut`: sleep hours, Blackout, a dark room). A touch reopens it

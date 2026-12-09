@@ -376,7 +376,8 @@ whole list (each alarm with `status` and `next_ms`) as the `alarms` engine event
   on the Core).
 - **Wake behaviour** — a ringing alarm counts in `alarmRinging`: it lights the screen,
   lifts the sleep face and lights-out (so the mic reopens), skips night dimming, and lets
-  a wake word that is off for sleep hours listen. An alarm with **Sunrise** sets
+  a wake word that is off for sleep hours listen. A wake word set to *Off (touch only)*
+  (the Bedroom default) stays off while it rings: tap to snooze, hold to stop. An alarm with **Sunrise** sets
   `alarmSunrise` from `kAlarmSunriseLead` (10 min) before it: the screen leaves sleep
   hours and fades up over those 10 minutes (the fade runs only when it lifts the sleep
   backlight; outside sleep hours the screen simply wakes 10 min early).
@@ -766,7 +767,7 @@ and `settings_controller.dart`). Layout and rationale:
     Smoothing window (`settings-smoothing`), Fire on peak (`settings-fire-on-peak`); a
     "Test it live in Audio Diagnostics" button. Right column top: **Listen for the wake
     word** chips (`settings-wake-mode-<alwaysOn|off|offDuringMeetings|offDuringSleepHours>`,
-    issue #206).
+    issue #206; *Off (touch only)* is the Bedroom default, at all hours).
   - **Microphone** (*Adv* tab) — AudioRecord capture (far-field)
     (`settings-use-audiorecord`), Playback buffer (`settings-playback-buffer`); platform
     Noise suppression / Automatic gain control / Echo cancellation
@@ -832,9 +833,11 @@ and `settings_controller.dart`). Layout and rationale:
     display's stable MAC-derived `deviceId`, e.g. `anamanti-140ac5942aca`; the name is
     sent to the Core in `anamanti-hello` and appears in the Core config page's
     "Connected devices" list), **Room** chips Kitchen / Office / Bedroom
-    (`settings-room-mode`, each `settings-room-<kitchen|office|bedroom>`; picking one
+    (`settings-room-mode`, each `settings-room-<kitchen|office|bedroom>`; the caption says
+    Bedroom shows a clock, turns on sleep hours and is touch only; picking one
     overwrites five settings with its defaults — idle screen, sleep hours, "In the dark",
-    wake-word mode, calendar meetings; see `DisplayModes.md` — and the room is sent to the
+    wake-word mode (Bedroom: *Off (touch only)* at all hours), calendar meetings; see
+    `DisplayModes.md` — and the room is sent to the
     Core as the optional `room_mode` of the notify `anamanti-hello`; changing it restarts
     the engine, which reopens the channels), the **Anamanti Core** picker (`settings-orchestrator`:
     Auto or a discovered Core — a strict pin), and a connection status line with Retry.
