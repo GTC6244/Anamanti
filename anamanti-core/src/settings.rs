@@ -1550,6 +1550,7 @@ impl LlmFactory {
             camera: self.camera.clone(),
             music_display: Some(self.music_display.clone()),
             timers: Some(self.timers.clone()),
+            dnd: Some(self.dnd.clone()),
         }
     }
 

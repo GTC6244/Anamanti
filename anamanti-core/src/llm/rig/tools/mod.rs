@@ -96,6 +96,9 @@ pub struct ToolDeps {
     /// Every timer in the house, so the timer tools can check what is really running
     /// (and find a display by name) before acting.
     pub timers: Option<Arc<crate::timer::TimerService>>,
+    /// The household quiet time (issue #213), so `do_not_disturb` doesn't claim a
+    /// display's DND is off while quiet time keeps every display in it.
+    pub dnd: Option<Arc<crate::dnd::DndService>>,
 }
 
 /// Per-call context handed to [`VoiceTool::invoke`].
@@ -316,7 +319,9 @@ impl Tools {
     pub fn build(deps: ToolDeps) -> Self {
         let mut tools = device::tools(deps.timers.clone());
         // Do not disturb (issue #213): always on, like the other device tools.
-        tools.push(std::sync::Arc::new(dnd::DoNotDisturb));
+        tools.push(std::sync::Arc::new(dnd::DoNotDisturb {
+            dnd: deps.dnd.clone(),
+        }));
         // Alarm clock tools ride the same household list as the timers (issue #212).
         if let Some(timers) = deps.timers.clone() {
             tools.extend(alarms::tools(timers));

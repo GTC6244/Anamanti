@@ -306,6 +306,7 @@ pub(crate) fn fully_configured_deps() -> ToolDeps {
         camera: Some(crate::camera::tests::hub()),
         music_display: Some(Arc::new(crate::music::MusicDisplayRouter::new())),
         timers: None,
+        dnd: None,
     }
 }
 

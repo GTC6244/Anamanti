@@ -28,7 +28,10 @@ struct Args {
 }
 
 /// See the module docs.
-pub(super) struct DoNotDisturb;
+pub(super) struct DoNotDisturb {
+    /// The household quiet time (`None` in tests that don't need it).
+    pub(super) dnd: Option<std::sync::Arc<crate::dnd::DndService>>,
+}
 
 #[async_trait]
 impl VoiceTool for DoNotDisturb {
@@ -88,13 +91,30 @@ impl VoiceTool for DoNotDisturb {
                 };
                 (DndVoice::Display { on: true, minutes }, reply)
             }
-            "off" => (
-                DndVoice::Display {
-                    on: false,
-                    minutes: None,
-                },
-                "Do not disturb is off.".to_string(),
-            ),
+            "off" => {
+                // The household quiet time overrides a display's own "off" (#213).
+                let now = crate::clock::now_millis() as i64;
+                let quiet = self.dnd.as_ref().and_then(|d| d.quiet_until(now));
+                let reply = match quiet {
+                    Some(until) => {
+                        let left = u32::try_from((until - now + 59_999) / 60_000)
+                            .unwrap_or(MAX_QUIET_MINUTES);
+                        format!(
+                            "Do not disturb is off here, but the household quiet time keeps \
+                             every display quiet for {} more. Say \"end quiet time\" to end it.",
+                            spoken(left)
+                        )
+                    }
+                    None => "Do not disturb is off.".to_string(),
+                };
+                (
+                    DndVoice::Display {
+                        on: false,
+                        minutes: None,
+                    },
+                    reply,
+                )
+            }
             "meeting_start" => {
                 let m = minutes.unwrap_or(DEFAULT_MEETING_MINUTES).min(MAX_MINUTES);
                 (
@@ -153,7 +173,9 @@ mod tests {
 
     async fn call(args: Value) -> (Result<String>, Option<DeviceAction>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let out = DoNotDisturb.invoke(&args, &ToolCtx::new(Some(&tx))).await;
+        let out = DoNotDisturb { dnd: None }
+            .invoke(&args, &ToolCtx::new(Some(&tx)))
+            .await;
         (out, rx.try_recv().ok())
     }
 
@@ -214,9 +236,30 @@ mod tests {
 
     #[tokio::test]
     async fn needs_a_device() {
-        let out = DoNotDisturb
+        let out = DoNotDisturb { dnd: None }
             .invoke(&json!({ "action": "on" }), &ToolCtx::new(None))
             .await;
         assert!(out.is_err());
+    }
+
+    #[tokio::test]
+    async fn turning_it_off_during_quiet_time_says_quiet_time_still_applies() {
+        let dnd = std::sync::Arc::new(crate::dnd::DndService::new());
+        let tool = DoNotDisturb {
+            dnd: Some(dnd.clone()),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let off = json!({ "action": "off" });
+        let out = tool.invoke(&off, &ToolCtx::new(Some(&tx))).await.unwrap();
+        assert_eq!(out, "Do not disturb is off.");
+        dnd.set_quiet_time(Some(30), crate::clock::now_millis() as i64);
+        let out = tool.invoke(&off, &ToolCtx::new(Some(&tx))).await.unwrap();
+        assert!(
+            out.starts_with("Do not disturb is off here, but the household quiet time"),
+            "{out}"
+        );
+        assert!(out.contains("30 minutes"), "{out}");
+        // The display's own setting still goes off.
+        assert!(rx.try_recv().is_ok());
     }
 }
