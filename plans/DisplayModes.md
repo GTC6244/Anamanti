@@ -57,9 +57,10 @@ Notes:
   calendar event within 3 h). There is no separate clock-face setting.
 - Re-picking a room resets all five fields, so it discards changes made to them. Picking
   the same room again does nothing.
-- Settings files saved before a field existed: `sleepDarkOff` and `calendarMeetings` take
-  the saved room's default; `wakeWordMode`, `idleScreen` and sleep hours take the global
-  default (Always on, Photos, off).
+- Settings files saved before a field existed: `sleepDarkOff`, `calendarMeetings` and
+  `wakeWordMode` take the saved room's default (so a Bedroom file with no wake setting, or
+  one this build doesn't know, is touch only, never Always on); `idleScreen` and sleep
+  hours take the global default (Photos, off).
 - **Bedroom is touch only** (after display 1.0.36): the wake word is off at all hours, so
   the mic never starts a turn unless someone touches the screen. Until then the Bedroom
   default was *Off during sleep hours*, and a Bedroom display ("Office") caught room talk
@@ -77,7 +78,16 @@ Notes:
   on*, *Off during meetings*, *Off*) was a choice and is kept, as is every other room.
   From version 2 on, choosing *Off during sleep hours* in a Bedroom is never changed. If
   the save-back fails the same step runs again on the next load (same result). A display
-  downgraded to 1.0.36 drops the marker, so upgrading again would re-run the step.
+  downgraded to 1.0.36 drops the marker, so upgrading again would re-run the step. A file
+  from a *newer* version is not migrated, and `SettingsStore` keeps the highest version it
+  loaded when it saves, so a later build's steps never re-run after a downgrade.
+- **A bad settings file fails closed** (issue #231). `SettingsStore.save` writes a temp
+  file and renames it over `settings.json`, so a power cut mid-save leaves the previous
+  settings, not a truncated file. A file that is there but can't be read (corrupt, empty,
+  not an object) loads as `SettingsStore.unreadable`: the defaults with the wake word
+  **off** (touch only), because the room isn't known and it may have been a Bedroom. The
+  bad file is kept as `settings.json.corrupt`. No file at all is a first boot: Kitchen
+  defaults, and picking Bedroom applies its touch-only default.
 - Every `AppSettings` field takes part in `==`/`hashCode`: Settings skips a commit that
   compares equal to the last one (`SettingsController._commitLocal`), so a field left out
   is never saved or applied (this once hit *Calendar events are meetings*).

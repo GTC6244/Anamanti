@@ -220,10 +220,104 @@ void main() {
       expect(empty.changed, isTrue);
       expect(empty.json, {'settingsVersion': kSettingsVersion});
     });
+
+    test(
+      'a Bedroom file with no or an unknown wake setting is touch only',
+      () async {
+        for (final wake in [null, 'someFutureMode']) {
+          final json = _v1036()..remove('wakeWordMode');
+          if (wake != null) json['wakeWordMode'] = wake;
+          await file.writeAsString(jsonEncode(json));
+          final loaded = await store.load();
+          expect(loaded.wakeWordMode, WakeWordMode.off, reason: '$wake');
+        }
+        // Other rooms take their own default.
+        await file.writeAsString(
+          jsonEncode(_v1036(room: 'kitchen')..remove('wakeWordMode')),
+        );
+        expect((await store.load()).wakeWordMode, WakeWordMode.alwaysOn);
+      },
+    );
+
+    test(
+      'a corrupt, truncated or empty file fails closed (wake word off)',
+      () async {
+        final full = jsonEncode(_v1036());
+        for (final bad in [
+          '',
+          '   ',
+          full.substring(0, full.length ~/ 2),
+          '[1, 2]',
+          'null',
+        ]) {
+          await file.writeAsString(bad);
+          final loaded = await store.load();
+          expect(loaded.wakeWordMode, WakeWordMode.off, reason: bad);
+          expect(loaded, SettingsStore.unreadable, reason: bad);
+          // Kept aside, so the first save (the device id) doesn't destroy it.
+          expect(await File('${file.path}.corrupt').readAsString(), bad);
+        }
+        // The next save writes a good file that loads as saved.
+        await store.save(
+          SettingsStore.unreadable.copyWith(deviceId: 'anamanti-1'),
+        );
+        expect((await store.load()).deviceId, 'anamanti-1');
+        expect((await store.load()).wakeWordMode, WakeWordMode.off);
+      },
+    );
+
+    test(
+      'save replaces the file atomically and leaves no temp files',
+      () async {
+        await store.save(const AppSettings().withRoomMode(RoomMode.bedroom));
+        await store.save(
+          const AppSettings()
+              .withRoomMode(RoomMode.bedroom)
+              .copyWith(deviceName: 'B'),
+        );
+        expect(dir.listSync().map((e) => e.uri.pathSegments.last), [
+          'settings.json',
+        ]);
+        final onDisk = await saved();
+        expect(onDisk['deviceName'], 'B');
+        expect(onDisk['wakeWordMode'], 'off');
+      },
+    );
+
+    test('a file from a newer version keeps its version when saved', () async {
+      final newer = {..._v1036(), 'settingsVersion': kSettingsVersion + 1};
+      await file.writeAsString(jsonEncode(newer));
+      final loaded = await store.load();
+      // Not migrated: a newer build's choice is kept.
+      expect(loaded.wakeWordMode, WakeWordMode.offDuringSleepHours);
+      await store.save(loaded.copyWith(deviceName: 'Bedside'));
+      expect((await saved())['settingsVersion'], kSettingsVersion + 1);
+    });
   });
 
   group('the wake word never listens in Bedroom outside sleep hours', () {
     final bedroom = const AppSettings().withRoomMode(RoomMode.bedroom);
+
+    test('the engine is told before it starts', () async {
+      final events = <String>[];
+      final engine = StreamController<WakeWordEvent>.broadcast();
+      final controller = AssistantController(
+        config: _cfg(),
+        startEngine: (_) {
+          events.add('start');
+          return engine.stream;
+        },
+        clock: () => _afternoon,
+        setWakeWordListening: (on) => events.add('listen=$on'),
+        setMicPaused: (_) {},
+        wakeWordMode: bedroom.wakeWordMode,
+      )..start();
+      addTearDown(() async {
+        controller.dispose();
+        await engine.close();
+      });
+      expect(events, ['listen=false', 'start']);
+    });
 
     test('from the first push to the engine, and after a restart', () async {
       final rig = _Rig(bedroom, now: () => _afternoon);

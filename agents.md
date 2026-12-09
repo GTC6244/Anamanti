@@ -998,7 +998,11 @@ Android toolchain again.
   it that way (`test/bedroom_touch_only_test.dart`). A change to a room default that must
   reach existing displays is a numbered step in `migrateSettingsJson` behind
   `kSettingsVersion` (`settings.json` `settingsVersion`, written by `SettingsStore`),
-  because the settings don't record which values the user chose. A feature that
+  because the settings don't record which values the user chose. A missing or unknown
+  `wakeWordMode` takes the saved room's default, and an unreadable `settings.json` loads
+  with the wake word off (`SettingsStore.unreadable`; saves are atomic). With the wake
+  word off the engine reopens the mic for one follow-up after a touch turn, no more
+  (`engine::net::follow_up_allowed`). A feature that
   needs the wake word quiet changes an input to that getter (e.g. the meeting signal,
   `AssistantState.inMeeting`, #213), never the engine flag directly. The same goes
   for closing the mic altogether: `AssistantState.micPaused` (= `lightsOut`: the "In
