@@ -62,6 +62,7 @@ WakeWordEvent _enroll(Map<String, dynamic> data) => WakeWordEvent(
   placeJson: '',
   recipeAction: '',
   enrollJson: jsonEncode(data),
+  alarmsJson: '',
 );
 
 void main() {

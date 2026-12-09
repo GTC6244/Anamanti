@@ -23,6 +23,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'package:anamanti_display/src/engine/agenda_data.dart';
+import 'package:anamanti_display/src/engine/alarm_data.dart';
 import 'package:anamanti_display/src/engine/camera_session.dart';
 import 'package:anamanti_display/src/engine/recipe_data.dart';
 import 'package:anamanti_display/src/engine/place_data.dart';
@@ -126,6 +127,22 @@ typedef WakeListeningSink = void Function(bool listening);
 /// in the dark (issue #206 follow-up). Production wires the native [setMicPaused]; null
 /// (the default, for tests) disables it.
 typedef MicPauseSink = void Function(bool paused);
+
+/// The native alarm clock (issue #212): snooze / stop an alarm in the engine (which
+/// works with the Core offline and reports back), and read its list. Production wires
+/// the FRB `snoozeAlarm` / `stopAlarm` / `alarmsSnapshot`; tests inject fakes.
+class AlarmActions {
+  const AlarmActions({required this.snooze, required this.stop, this.snapshot});
+
+  /// Snooze alarm `id` for `minutes` (0 = its own snooze length).
+  final bool Function(int id, int minutes) snooze;
+
+  /// Stop alarm `id`.
+  final bool Function(int id) stop;
+
+  /// The engine's current list as JSON (read once at start).
+  final String Function()? snapshot;
+}
 
 /// Probes whether the Mac orchestrator is currently reachable. Returns `true` if a
 /// connection/handshake succeeded. Production wires this to a control-protocol
@@ -317,6 +334,8 @@ class AssistantState {
     this.muteButtonOff = false,
     this.nextEvent,
     this.nextAlarm,
+    this.alarms = const [],
+    this.alarmSunrise = false,
     this.followUp = false,
     this.recipe,
     this.weather,
@@ -488,6 +507,22 @@ class AssistantState {
   /// [AssistantController.setNextAlarm].
   final DateTime? nextAlarm;
 
+  /// The household alarms (issue #212), as the engine last reported them — each with
+  /// its status and next ring already worked out (`own` = rung by this display).
+  final List<AlarmModel> alarms;
+
+  /// Whether one of this display's alarms with a sunrise rings within
+  /// [kAlarmSunriseLead]: the screen lifts out of sleep hours and fades up ahead of it.
+  final bool alarmSunrise;
+
+  /// The alarm ringing on this display right now (the ringing screen shows it), or null.
+  AlarmModel? get ringingAlarm {
+    for (final a in alarms) {
+      if (a.own && a.ringing) return a;
+    }
+    return null;
+  }
+
   /// Whether sleep hours are in effect right now: turned on, and inside the night
   /// window. The reusable "is it sleep hours?" answer (do-not-disturb, #213, reads it
   /// through [AssistantController.inSleepHours]).
@@ -521,9 +556,10 @@ class AssistantState {
   /// mic-off state for either; only [micMuted] stops a touch from starting a turn.
   bool get micOff => micMuted || micPaused;
 
-  /// Whether a timer/alarm is ringing on this display (a finished timer). A ringing
-  /// alarm always lights the screen, also during sleep hours.
-  bool get alarmRinging => timers.any((t) => t.finished);
+  /// Whether a timer or an alarm is ringing on this display. A ringing alarm always
+  /// lights the screen and reopens the mic, also during sleep hours and in the dark.
+  bool get alarmRinging =>
+      timers.any((t) => t.finished) || ringingAlarm != null;
 
   /// Whether the idle screen is the clock face right now ([idleScreen] resolved against
   /// the night window).
@@ -749,6 +785,7 @@ class AssistantState {
   bool get screenAwake =>
       effectivePresent ||
       alarmRinging ||
+      alarmSunrise ||
       displayActive ||
       recipeActive ||
       weatherActive ||
@@ -796,6 +833,8 @@ class AssistantState {
     bool clearNextEvent = false,
     DateTime? nextAlarm,
     bool clearNextAlarm = false,
+    List<AlarmModel>? alarms,
+    bool? alarmSunrise,
     bool? followUp,
     RecipeData? recipe,
     bool clearRecipe = false,
@@ -857,6 +896,8 @@ class AssistantState {
       muteButtonOff: muteButtonOff ?? this.muteButtonOff,
       nextEvent: clearNextEvent ? null : (nextEvent ?? this.nextEvent),
       nextAlarm: clearNextAlarm ? null : (nextAlarm ?? this.nextAlarm),
+      alarms: alarms ?? this.alarms,
+      alarmSunrise: alarmSunrise ?? this.alarmSunrise,
       followUp: followUp ?? this.followUp,
       recipe: clearRecipe ? null : (recipe ?? this.recipe),
       weather: clearWeather ? null : (weather ?? this.weather),
@@ -905,6 +946,7 @@ class AssistantController extends ChangeNotifier {
     MusicContextSink? setMusicContext,
     FontContextSink? setFontContext,
     void Function(int id)? dismissNativeTimer,
+    AlarmActions? alarmActions,
     void Function(String direction)? onFontAdjust,
     double fontScale = 1.0,
     TouchTurnStarter? startTouchTurn,
@@ -928,6 +970,7 @@ class AssistantController extends ChangeNotifier {
        _setMusicContext = setMusicContext,
        _setFontContext = setFontContext,
        _dismissNativeTimer = dismissNativeTimer,
+       _alarmActions = alarmActions,
        _onFontAdjust = onFontAdjust,
        _fontScale = fontScale,
        // `startWakeWordEngine` takes a named `config:`; adapt it to the positional
@@ -1074,6 +1117,13 @@ class AssistantController extends ChangeNotifier {
   /// Production wires the native `dismissTimer`; null (tests) only clears the UI.
   final void Function(int id)? _dismissNativeTimer;
 
+  /// Snoozes/stops alarms in the native engine and reads its list (see
+  /// [AlarmActions]); null (tests) only changes the UI state.
+  final AlarmActions? _alarmActions;
+
+  /// Fires when an alarm's sunrise should start (or the next check is due).
+  Timer? _sunriseTimer;
+
   /// Called when a voice "increase font" / "decrease font" command arrives, with the
   /// direction `'increase'` / `'decrease'`. The app shell applies + persists the new
   /// global [AppSettings.fontScale] and calls [updateFontScale] back. Null disables it.
@@ -1151,6 +1201,15 @@ class AssistantController extends ChangeNotifier {
     _pushFontContext();
     // Start probing immediately if we're offline (don't wait for the first event).
     _syncOfflinePoll();
+    // The alarm list saved on the device, before the engine's first event (#212).
+    final snapshot = _alarmActions?.snapshot;
+    if (snapshot != null) {
+      try {
+        setAlarms(AlarmModel.parseList(snapshot()));
+      } catch (_) {
+        // No native library (host tests): the engine's events fill it in.
+      }
+    }
   }
 
   void _listen() {
@@ -1386,6 +1445,8 @@ class AssistantController extends ChangeNotifier {
             timers: _state.timers.where((t) => t.id != e.timerId).toList(),
           ),
         );
+      case WakeWordEventKind.alarms:
+        setAlarms(AlarmModel.parseList(e.alarmsJson));
       case WakeWordEventKind.presence:
         // Camera proximity transition (brighten on approach / dim when quiet). The
         // brightness actuation lives in the UI layer, which reads `userPresent`.
@@ -2202,8 +2263,54 @@ class AssistantController extends ChangeNotifier {
     );
   }
 
+  /// Take the engine's alarm list (issue #212): the alarms, the clock face's next
+  /// alarm, and the pre-alarm sunrise.
+  void setAlarms(List<AlarmModel> alarms) {
+    final next = nextOwnAlarm(alarms);
+    _emit(
+      next == null
+          ? _state.copyWith(alarms: alarms, clearNextAlarm: true)
+          : _state.copyWith(alarms: alarms, nextAlarm: next),
+    );
+    _syncSunrise();
+  }
+
+  /// Snooze the ringing alarm `id` (the ringing screen's big button, or a sleepy slap).
+  void snoozeAlarm(int id, {int minutes = 0}) {
+    noteUserActivity();
+    _alarmActions?.snooze(id, minutes);
+  }
+
+  /// Stop alarm `id` (the ringing screen's hold / swipe). A repeating alarm keeps its
+  /// next occurrence.
+  void stopAlarm(int id) {
+    noteUserActivity();
+    _alarmActions?.stop(id);
+  }
+
+  /// Lift the screen ahead of an alarm with a sunrise: [AssistantState.alarmSunrise]
+  /// is on from [kAlarmSunriseLead] before it until it rings.
+  void _syncSunrise() {
+    _sunriseTimer?.cancel();
+    final at = nextSunrise(_state.alarms);
+    final now = _clock();
+    final on =
+        at != null &&
+        !now.isBefore(at.subtract(kAlarmSunriseLead)) &&
+        now.isBefore(at);
+    if (on != _state.alarmSunrise) _emit(_state.copyWith(alarmSunrise: on));
+    if (at == null || _disposed) return;
+    final wake = on ? at : at.subtract(kAlarmSunriseLead);
+    final wait = wake.difference(now);
+    // Re-check at the edge (the alarm's own ringing event usually arrives first).
+    _sunriseTimer = Timer(
+      wait.isNegative ? Duration.zero : wait + const Duration(milliseconds: 50),
+      _syncSunrise,
+    );
+  }
+
   /// Set (or clear, with `null`) when this display's next alarm rings, for the clock
-  /// face's alarm slot. The hook the alarm clock (#212) fills in.
+  /// face's alarm slot. [setAlarms] keeps it current from the engine's list.
   void setNextAlarm(DateTime? at) {
     if (at == _state.nextAlarm) return;
     _emit(
@@ -2516,6 +2623,7 @@ class AssistantController extends ChangeNotifier {
   @override
   void dispose() {
     _nightTick?.cancel();
+    _sunriseTimer?.cancel();
     _sleepPeekTimer?.cancel();
     _disposed = true;
     _reconnectTimer?.cancel();

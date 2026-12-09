@@ -69,6 +69,7 @@ WakeWordEvent _ev(
   placeJson: '',
   recipeAction: recipeAction,
   enrollJson: '',
+  alarmsJson: '',
 );
 
 void main() {

@@ -73,7 +73,7 @@ WakeWordEvent _ev(
   weatherJson: weatherJson,
   placeJson: placeJson,
   recipeAction: '',
-  enrollJson: '',);
+  enrollJson: '', alarmsJson: '',);
 
 void main() {
   group('PlaceData.tryParse', () {
