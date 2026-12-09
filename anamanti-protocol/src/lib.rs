@@ -254,6 +254,37 @@ pub mod types {
     /// dismissal made while the Mac was unreachable still lands.
     pub const TIMER_DISMISS: &str = "anamanti-timer-dismiss";
 
+    // ---- Alarms (Core-owned, rung by a display; issue #212, src/alarm.rs) ----
+
+    /// orchestrator → device, on the persistent `role=timers` channel: the household's
+    /// **full** alarm list (data: `alarms` = array of [`SharedAlarm`]
+    /// (crate::SharedAlarm)). Sent with the timer list when the channel opens and on
+    /// every change. A display schedules and rings the alarms marked `own` itself, from
+    /// the shared rule in [`crate::alarm`], so they ring with the Core offline.
+    pub const ALARMS: &str = "anamanti-alarms";
+
+    /// device → orchestrator, on the persistent `role=timers` channel: snoozes and stops
+    /// taken on the display (data: `actions` = array of [`AlarmActionReport`]
+    /// (crate::AlarmActionReport)). Resent on every reconnect until the Core's list
+    /// reflects them; applying one twice changes nothing.
+    pub const ALARM_ACTIONS: &str = "anamanti-alarm-actions";
+
+    /// device → orchestrator control request (one round trip): add, change or delete an
+    /// alarm from the display's Alarms screen (data: `op` = `"save"` | `"delete"`,
+    /// `alarm` = a [`SharedAlarm`](crate::SharedAlarm) (id 0 = new), `device_id` = the
+    /// display asking). Answered with [`ALARM_RESULT`].
+    pub const ALARM_EDIT: &str = "anamanti-alarm-edit";
+
+    /// orchestrator → device: the outcome of an [`ALARM_EDIT`] (data: `ok`, a speakable
+    /// `message`, and on success the alarm's `id`).
+    pub const ALARM_RESULT: &str = "anamanti-alarm-result";
+
+    /// device → orchestrator: speak the morning briefing after an alarm is stopped
+    /// (data: `device_id`). The Core builds a short templated briefing (weather, the
+    /// first calendar items, today's timers and alarms) and streams it back as audio on
+    /// the same socket, like [`SPEAK`].
+    pub const BRIEFING: &str = "anamanti-briefing";
+
     /// device → orchestrator: synthesize `text` with Piper and stream the audio
     /// back on the same socket (data: `text`). Lets a fired on-device timer speak its
     /// "Time's up …" announcement in the real assistant voice when the Mac is
@@ -536,6 +567,9 @@ pub struct SharedTimer {
     #[serde(default)]
     pub own: bool,
 }
+
+pub mod alarm;
+pub use alarm::{AlarmAction, AlarmActionReport, AlarmStatus, SharedAlarm};
 
 // ---------------------------------------------------------------------------
 // The event
@@ -822,6 +856,74 @@ impl WyomingEvent {
                 })
                 .unwrap_or_default(),
         )
+    }
+
+    // ---- alarms (timers channel + control) ----
+
+    /// An `anamanti-alarms` frame carrying the household's full alarm list.
+    pub fn alarms(alarms: &[SharedAlarm]) -> Self {
+        Self::with_data(types::ALARMS, json!({ "alarms": alarms }))
+    }
+
+    /// The alarm list from an `anamanti-alarms` frame, or `None` for any other frame.
+    /// Malformed entries are skipped.
+    pub fn shared_alarms(&self) -> Option<Vec<SharedAlarm>> {
+        if self.event_type != types::ALARMS {
+            return None;
+        }
+        Some(array_of(&self.data, "alarms"))
+    }
+
+    /// An `anamanti-alarm-actions` frame (device → orchestrator).
+    pub fn alarm_actions(actions: &[AlarmActionReport]) -> Self {
+        Self::with_data(types::ALARM_ACTIONS, json!({ "actions": actions }))
+    }
+
+    /// The actions from an `anamanti-alarm-actions` frame, or `None` for any other.
+    pub fn alarm_action_reports(&self) -> Option<Vec<AlarmActionReport>> {
+        if self.event_type != types::ALARM_ACTIONS {
+            return None;
+        }
+        Some(array_of(&self.data, "actions"))
+    }
+
+    /// An `anamanti-alarm-edit` control request: `op` is `"save"` or `"delete"`.
+    pub fn alarm_edit(op: &str, alarm: &SharedAlarm, device_id: &str) -> Self {
+        Self::with_data(
+            types::ALARM_EDIT,
+            json!({ "op": op, "alarm": alarm, "device_id": device_id }),
+        )
+    }
+
+    /// `(op, alarm, device_id)` from an `anamanti-alarm-edit` frame, or `None` for any
+    /// other frame or one without a readable alarm.
+    pub fn alarm_edit_request(&self) -> Option<(String, SharedAlarm, String)> {
+        if self.event_type != types::ALARM_EDIT {
+            return None;
+        }
+        let op = self.data.get("op").and_then(Value::as_str)?.to_string();
+        let alarm = serde_json::from_value(self.data.get("alarm")?.clone()).ok()?;
+        let device = self
+            .data
+            .get("device_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Some((op, alarm, device))
+    }
+
+    /// An `anamanti-alarm-result` control response.
+    pub fn alarm_result(ok: bool, message: impl Into<String>, id: Option<u32>) -> Self {
+        let mut data = json!({ "ok": ok, "message": message.into() });
+        if let Some(id) = id {
+            data["id"] = json!(id);
+        }
+        Self::with_data(types::ALARM_RESULT, data)
+    }
+
+    /// An `anamanti-briefing` request for the display `device_id`.
+    pub fn briefing(device_id: &str) -> Self {
+        Self::with_data(types::BRIEFING, json!({ "device_id": device_id }))
     }
 
     // ---- persistent channels (notify / weather) ----
@@ -1607,6 +1709,20 @@ pub fn followup_wait_secs(data: &Value) -> u32 {
         .and_then(|o| o.get("wait_secs"))
         .and_then(Value::as_u64)
         .unwrap_or(0) as u32
+}
+
+/// The entries of the array `data[key]` that deserialize as `T` (others skipped); an
+/// absent or non-array value reads as empty.
+fn array_of<T: serde::de::DeserializeOwned>(data: &Value, key: &str) -> Vec<T> {
+    data.get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
