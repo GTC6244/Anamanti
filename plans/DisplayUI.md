@@ -120,7 +120,8 @@ events; nothing here touches audio buffers or sockets directly.
 11a. **Clock face** (`_AmbientClock`, large, alpha 0.92, key `clock-face`) — the clock
     idle screen while someone is here (`state.clockIdle`): time, date, and a status row
     (key `clock-status`) with the next alarm (`clock-status-alarm`, from
-    `state.nextAlarm`, filled by the alarm clock #212), the current temperature
+    `state.nextAlarm` — this display's next scheduled or snoozed alarm, #212; tapping
+    it opens the alarm list via `onOpenAlarms`), the current temperature
     (`clock-status-weather`, the ambient weather push) and the next calendar event if it
     starts within 3 h (`clock-status-event`, the Core's `anamanti-agenda` push). Empty
     slots are hidden. Yields to a turn, a mode and the big timers; replaces the small
@@ -136,7 +137,11 @@ events; nothing here touches audio buffers or sockets directly.
     screen-filling presentation is hidden — i.e. while a turn is active **or** any
     full-screen mode (recipe/weather/place/music) is up — so the timer stays glanceable
     instead of hiding behind those views; suppressed in away mode.
-17. **Sleep overlay** (key `sleep-overlay`, 800 ms fade) — the top-most layer while
+16a. **Snoozed-alarm reminder** (`SnoozedAlarmChip`, key `alarm-snoozed-chip`,
+    `Positioned(top: 72)` centered) — while one of this display's alarms is snoozed and
+    none rings (not during the sleep face): "Snoozed until 6:54 AM · hold to turn off";
+    a 1-second hold stops the alarm. See §4c.
+17. **Sleep overlay** (key `sleep-overlay`, 800 ms fade) — the top layer while
     `state.sleepFace != SleepFace.none` (sleep hours, nothing the user started on
     screen, no alarm ringing). Opaque black and touch-absorbing; inside it the warm red
     `_AmbientClock` (key `sleep-clock`, `kSleepClockColor`, time only) shows for the
@@ -144,6 +149,9 @@ events; nothing here touches audio buffers or sockets directly.
     fading back to black after. The peek also shows a dim red settings button
     (key `sleep-open-settings`, top-left → `onOpenSettings`), so Settings stay
     reachable all night (e.g. to fix wrong night hours). See §5.
+18. **Ringing alarm** (`AlarmRingingView`, `Positioned.fill`) — the very top while
+    `state.ringingAlarm != null`. A ringing alarm already ends the sleep face, so nothing
+    covers it. See §4c.
 
 ---
 
@@ -331,6 +339,40 @@ Full-screen views are exempt (they hide the clock anyway).
 - **Add/remove time:** the Core adjusts the timer in its list and pushes the new list;
   the device re-arms that countdown and re-emits `timerStarted` for the same id, which
   re-anchors the countdown + ring to the new deadline.
+
+---
+
+## 4c. Alarm clock (issue #212)
+
+Wake-up alarms, scheduled and rung by the Rust engine (`rust/src/engine/alarm.rs`) from
+the household list the Core pushes — see `plans/TimersPlan.md` § Alarms. Flutter gets the
+whole list (each alarm with `status` and `next_ms`) as the `alarms` engine event →
+`AssistantState.alarms`; `ringingAlarm` is this display's ringing one.
+
+- **Ringing screen** — `lib/src/ui/alarm_ringing_view.dart`, `AlarmRingingView`, full
+  screen above everything. Almost all of it is one big **Snooze** button (key
+  `alarm-snooze`: the current time, "Work · 6:45 AM", "Snooze", the snooze length); a
+  tap anywhere snoozes — a sleepy slap never stops it. **Stop** is the strip along the
+  bottom (key `alarm-stop`, ~20 % of the height): a **1-second hold** or **swiping its red
+  knob** at least 60 % across stops; a quick tap on it snoozes too and flashes "Hold or
+  swipe to stop". Both call `AssistantController.snoozeAlarm` / `stopAlarm` → the native
+  `snooze_alarm` / `stop_alarm`, which apply at once (Core or not). Voice works too
+  ("snooze", "five more minutes", "stop", "I'm up").
+- **Wake behaviour** — a ringing alarm counts in `alarmRinging`: it lights the screen,
+  lifts the sleep face and lights-out (so the mic reopens), skips night dimming, and lets
+  a wake word that is off for sleep hours listen. An alarm with **Sunrise** sets
+  `alarmSunrise` from `kAlarmSunriseLead` (10 min) before it: the screen leaves sleep
+  hours and fades up over those 10 minutes.
+- **Snoozed reminder** — `SnoozedAlarmChip` (z-order item 16a).
+- **Alarm list** — `lib/src/ui/alarms_screen.dart`, `AlarmsScreen`: Settings → Household →
+  **Alarms** (key `settings-menu-alarms`) or a tap on the clock face's next alarm. Every
+  alarm in the house (this display's first): time, repeat · name · where, an on/off switch
+  (key `alarm-switch-<id>`), tap to edit; **Add alarm** (key `alarms-add`) adds one that
+  rings on this display. `AlarmEditPage`: the time (opens the time picker), day chips
+  (`alarm-day-0`…`6`), name, sound (Bell / Chime / Beeps / Play my music), snooze length,
+  Gentle wake, Sunrise, Morning briefing, Delete. Saved on the Core (`AlarmEditor` →
+  `save_alarm` / `delete_alarm`, the `anamanti-alarm-edit` round trip); the list updates
+  from the Core's push. Empty state (key `alarms-empty`): "No alarms yet."
 
 ---
 

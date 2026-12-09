@@ -477,7 +477,9 @@ predictable memory use and no GC pauses under the 1 GB limit.
   No auth (read-only, owner decision 2026-10-22). Its port is advertised in the mDNS TXT
   record as `companion_port`. `/timers.json` is the Core's own household timer list
   (`timer::TimerService`, grouped by display; `remaining_secs` recomputed per request —
-  see `plans/TimersPlan.md`). The phone
+  see `plans/TimersPlan.md`), plus an `alarms` array (each alarm with its `status` and
+  `next_ms`). The admin console's Music & Devices page lists and edits alarms
+  (`/alarms.json`, `/alarms/save`, `/alarms/delete`). The phone
   lists/deletes memories over the Wyoming memory frames, exactly as the Display does.
 - **Household / home context** (`settings::Household`, editable at `GET /household`
   on the config page): a persisted record of the home **location + units** and a
@@ -653,6 +655,23 @@ predictable memory use and no GC pauses under the 1 GB limit.
   "Cancel timer" button (FRB `dismiss_timer(id)`, sent up as `anamanti-timer-dismiss`)
   or a voice cancel from any display (an unlabeled cancel while one rings silences only
   the ringing timers). A repeat is skipped while a voice turn is in flight. See §8.
+- **Alarms** (issue #212, `plans/TimersPlan.md` § Alarms): wake-up alarms (a time of day +
+  repeat days) share the timers' list, saved file and `role=timers` channel. The Core
+  sends **`anamanti-alarms`** after `anamanti-timers` on connect and on every change
+  (`own` marks the display that rings each); the display saves the list on disk and
+  computes the next occurrence itself with the shared rule in
+  `anamanti-protocol/src/alarm.rs` (`chrono`, the device's own time zone; DST-correct: a
+  skipped local time rings at the next valid instant, a repeated one rings once), so an
+  alarm rings with the Core off and after a reboot. Snoozes/stops taken on the display go
+  up as **`anamanti-alarm-actions`** (`{id, action, at_ms, minutes}`), resent until the
+  pushed list reflects them (applying one twice changes nothing). Control round trips:
+  **`anamanti-alarm-edit`** → `anamanti-alarm-result` (the display's Alarms screen) and the
+  music control's `alarm_start` / `alarm_stop` ("Play my music": Spotify resume or the
+  radio on the household speakers, the tone after 10 s without it). After a stop an alarm
+  with a briefing sends **`anamanti-briefing`** and plays the templated reply audio, like
+  `anamanti-speak`. Voice: the `set_alarm` / `list_alarms` / `cancel_alarm` /
+  `skip_next_alarm` / `pause_alarms_until` tools, and the zero-model alarm fast path
+  (`orchestrator/alarm.rs`) for "snooze" / "stop" while one rings.
 - **`anamanti-speak`** (device → Anamanti Core): a project-local frame (`data.text`)
   asking the Anamanti Core to synthesize the text with Piper and stream the audio
   (`audio-start`/`audio-chunk`…/`audio-stop`) straight back on the same socket. A

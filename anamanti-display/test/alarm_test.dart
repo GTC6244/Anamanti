@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:anamanti_display/src/engine/alarm_data.dart';
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
 import 'package:anamanti_display/src/engine/screen_brightness.dart';
+import 'package:anamanti_display/src/engine/wake_word_mode.dart';
 import 'package:anamanti_display/src/rust/api/engine.dart';
 import 'package:anamanti_display/src/slideshow/photo_source.dart';
 import 'package:anamanti_display/src/ui/alarm_ringing_view.dart';
@@ -172,33 +173,36 @@ void main() {
       await rig.close();
     });
 
-    test(
-      'a ringing alarm lights the screen and reopens the mic in the dark',
-      () {
-        const dark = AssistantState(
-          sleepHoursEnabled: true,
-          scheduledNight: true,
-          userPresent: false,
-          roomDark: true,
-          sleepDarkOff: true,
-        );
-        expect(dark.micPaused, isTrue);
-        final ringing = dark.copyWith(
-          alarms: AlarmModel.parseList(_list([_alarm(status: 'ringing')])),
-        );
-        expect(ringing.sleepFace, SleepFace.none);
-        expect(ringing.lightsOut, isFalse);
-        expect(ringing.micPaused, isFalse);
-        expect(sleepBacklightFor(ringing), SleepBacklight.none);
-        // Another display's ringing alarm doesn't wake this one.
-        final elsewhere = dark.copyWith(
-          alarms: AlarmModel.parseList(
-            _list([_alarm(status: 'ringing', own: false)]),
-          ),
-        );
-        expect(elsewhere.micPaused, isTrue);
-      },
-    );
+    test('a ringing alarm lights the screen and reopens the mic in the dark', () {
+      const dark = AssistantState(
+        sleepHoursEnabled: true,
+        scheduledNight: true,
+        userPresent: false,
+        roomDark: true,
+        sleepDarkOff: true,
+      );
+      expect(dark.micPaused, isTrue);
+      final ringing = dark.copyWith(
+        alarms: AlarmModel.parseList(_list([_alarm(status: 'ringing')])),
+      );
+      expect(ringing.sleepFace, SleepFace.none);
+      expect(ringing.lightsOut, isFalse);
+      expect(ringing.micPaused, isFalse);
+      expect(sleepBacklightFor(ringing), SleepBacklight.none);
+      // A wake word that is off for sleep hours listens while it rings ("snooze").
+      final quiet = dark.copyWith(
+        wakeWordMode: WakeWordMode.offDuringSleepHours,
+      );
+      expect(quiet.wakeWordListening, isFalse);
+      expect(quiet.copyWith(alarms: ringing.alarms).wakeWordListening, isTrue);
+      // Another display's ringing alarm doesn't wake this one.
+      final elsewhere = dark.copyWith(
+        alarms: AlarmModel.parseList(
+          _list([_alarm(status: 'ringing', own: false)]),
+        ),
+      );
+      expect(elsewhere.micPaused, isTrue);
+    });
 
     test('a sunrise alarm lifts the screen ahead of time', () async {
       var now = DateTime(2026, 12, 9, 6, 0);

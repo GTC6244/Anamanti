@@ -533,10 +533,15 @@ class AssistantState {
   /// [WakeListeningSink]) and the status chip's mic-off glyph. Off when [wakeWordMode]
   /// says so (always, during a meeting, during sleep hours), when the hardware Mute key
   /// turned it off, or when the mic is muted. Touch to talk works whenever the mic does.
+  /// A ringing alarm counts as awake (issue #212), so "snooze" / "stop" can be said to
+  /// a display whose wake word is off for sleep hours.
   bool get wakeWordListening =>
       !micMuted &&
       !muteButtonOff &&
-      wakeWordMode.listens(inMeeting: inMeeting, sleepHours: sleepActive);
+      wakeWordMode.listens(
+        inMeeting: inMeeting,
+        sleepHours: sleepActive && !alarmRinging,
+      );
 
   /// Whether the display is fully dark for the night right now — screen off as far as
   /// this panel allows (lowest backlight, nothing drawn) **and the microphone closed**

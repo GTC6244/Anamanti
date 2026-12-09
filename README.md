@@ -79,8 +79,8 @@ Every screenshot here comes from a running house with three displays.
   browse, rename and delete.
 
 **Fast where it counts**
-- **Zero-model fast paths** for lights, the camera and memory commands: plain code,
-  one direct call.
+- **Zero-model fast paths** for lights, the camera, memory commands and snoozing or
+  stopping an alarm: plain code, one direct call.
 - **A System-1 classifier** answers timers, weather, time and "I'm done" without the
   big model, and defers to it below 0.85 confidence.
 - **Streaming throughout.** Text appears as it's written and Piper speaks each sentence
@@ -93,6 +93,10 @@ Every screenshot here comes from a running house with three displays.
   rooms show a compact bar.
 - 🏠 **Home Assistant** — "turn off the lights" means *this* room. Matched against a
   cached device list, no model in the loop; if it isn't sure, it asks the model.
+- ⏰ **Alarm clock** — "wake me up at 6:45 on weekdays" rings on the bedroom display,
+  even with the Mac off overnight. A big Snooze for a sleepy slap (hold or swipe to
+  stop), a gentle ramp, an optional sunrise on the screen and wake-up music, and a short
+  morning briefing after you stop it.
 - 📹 **Front-door camera** — "who's at the door?" opens the Reolink NVR's live view on
   the display that asked. The video never leaves the house.
 - 🍳 **Recipes, weather, places, directions, calendars, a shared shopping list and

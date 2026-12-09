@@ -373,7 +373,8 @@ New JSON block in `anamanti.json` (all optional, defaults shown; add to `anamant
      defers. **Scoped out to M5.3 (needs a live model to calibrate):** the 3B "classifier sees the
      device state" enhancement (§17.4) — the ladder already owns the referent deterministically, so
      the classifier stays state-blind for now; folding the device summary into the request `state`
-     lands with calibration. Ladder rungs 1 (alarm ringing) & 3 (media) remain parked (§19.7).
+     lands with calibration. Ladder rung 3 (media) remains parked (§19.7); rung 1 (alarm ringing) went
+     live with the alarm clock (issue #212, 2026-12-09).
    - **M5.3 ◑ IN PROGRESS 2026-09-27** — **3B state-fold ✅ landed**: `build_request` folds a compact
      device summary (`screen` label + `timers_running`/`timer_remaining_secs`) into the request
      `state`, but **only when present**, so ordinary turns stay byte-identical (`state = {message}`).
@@ -665,7 +666,7 @@ both `present` and `future` resolve.
 > **Status: ✅ ladder + veto IMPLEMENTED 2026-09-27 (M5.2).** `handle_stop_dismiss` runs the §17.3
 > priority ladder over the P0 device context and returns `None` (→ defer) when no rung matches (the
 > ground-truth veto). Rungs 2 (running timer), 4 (open screen), 5 (end an active follow-up) are live;
-> rungs 1 (alarm ringing) & 3 (media) are parked (§19.7). **§17.4's "classifier sees the state" half
+> rung 1 (alarm ringing) is live since 2026-12-09 (issue #212, §19.7); rung 3 (media) is parked. **§17.4's "classifier sees the state" half
 > ✅ landed (M5.3):** `build_request` folds a compact device summary into the request `state` (only
 > when present), so the classifier is now context-aware; the ladder still owns the referent. The
 > remaining M5.3 work is empirical — running the calibration harness to tune the threshold(s).
@@ -703,7 +704,8 @@ Add to the `audio-start` `screen` block (device → Core), surfaced on `Decision
   **`stop_dismiss`** label; the orchestrator resolves the referent via the ladder below.
 
 ### 17.3 The priority ladder (deterministic; orchestrator owns the referent)
-1. alarm **ringing** → cancel that timer *(loudest thing wins)*
+1. alarm **ringing** → turn the ringing timer off, else stop the ringing wake-up alarm
+   (`DeviceAction::StopAlarm`; a repeating alarm keeps its next occurrence) *(loudest thing wins)*
 2. else timer **running** → `timer_cancel`
 3. else media **playing** → pause
 4. else recipe/weather **screen up** → dismiss it
@@ -734,7 +736,8 @@ knee where the ✗ set is ~100% deferred. These double as `mock`/golden-decision
 
 **`timer_start`**
 - ✓ set a timer for ten minutes · 90 second timer · set a timer for 1 hour 30 minutes
-- ✗ defer: set a timer *(no duration)* · wake me up at 7am *(clock alarm)*
+- ✗ defer: set a timer *(no duration)* · wake me up at 7am *(clock alarm → System-2's `set_alarm`
+  tool, issue #212)*
 
 **`timer_cancel`**
 - ✓ cancel my timer · stop the timer · turn off the alarm · cancel all timers
@@ -869,8 +872,15 @@ byte-identical for frames; this is *data*, but keep the tests green).
   reach the engine (extend the `mock` decider fixtures).
 
 ### 19.7 Parked (explicit follow-ups, not P0)
-- **`ringing` / ladder rung 1** — needs a latched or looping alarm that persists until dismissed;
-  today's finite bell + self-removal (`timer.rs:138`) has nothing to silence. Revisit with any
-  "alarm keeps sounding until you say stop" UX.
+- ~~**`ringing` / ladder rung 1**~~ — **un-parked 2026-12-09 (issue #212).** Timers have rung until
+  dismissed since 2026-10-21, and wake-up alarms (`plans/TimersPlan.md` § Alarms) ring until
+  snoozed or stopped. `TimerContext` now carries `ringing` (timers) and `alarms_ringing` (alarms,
+  computed from the Core's alarm list), folded into the classifier `state` as `alarm_ringing`.
+  Rung 1 turns a ringing timer off first, else stops the ringing alarm; `timer_cancel`'s bare
+  "turn off the alarm" does the same. **Snooze and stop by voice don't need System-1 at all:** the
+  zero-model alarm fast path (`orchestrator/alarm.rs`, en/pt/fr) runs before Home Assistant and
+  System-1 — even with the `none` engine — and acts only while an alarm is ringing (a stop also
+  while snoozed on the speaking display), so the ladder rung is the backstop for classifier-routed
+  phrasings.
 - **`media` state** — lands with music transport; same orthogonal-field pattern.
 - **Labeled timer query/cancel** — needs the free-form label slot → stays on System-2.
