@@ -468,6 +468,36 @@ async fn followup_audio_start_marks_depth_and_is_read_back() {
 }
 
 #[tokio::test]
+async fn wake_source_is_stamped_and_read_back() {
+    let base = WyomingEvent::audio_start(AudioFormat::PCM_16K_MONO, 0);
+    // Absent → None (a follow-up turn, or an older display).
+    assert_eq!(wake_source(&base.data), None);
+    // Blank leaves the frame unchanged.
+    assert_eq!(base.clone().with_wake("  "), base);
+
+    let touch = base.clone().with_wake(WAKE_TOUCH);
+    let back = roundtrip(&touch).await;
+    assert_eq!(back, touch);
+    assert_eq!(wake_source(&back.data), Some("touch"));
+    assert_eq!(
+        wake_source(&base.clone().with_wake(WAKE_WORD).data),
+        Some("word")
+    );
+    // Only the `wake` key differs from a plain audio-start.
+    let mut stripped = touch.clone();
+    stripped.data.as_object_mut().unwrap().remove("wake");
+    assert_eq!(stripped, base);
+}
+
+#[test]
+fn golden_touch_audio_start() {
+    let ev = WyomingEvent::audio_start(AudioFormat::PCM_16K_MONO, 0).with_wake(WAKE_TOUCH);
+    let want = "{\"type\":\"audio-start\",\"data_length\":66}\n\
+{\"channels\":1,\"rate\":16000,\"timestamp\":0,\"wake\":\"touch\",\"width\":2}";
+    assert_eq!(String::from_utf8(ev.to_bytes()).unwrap(), want);
+}
+
+#[tokio::test]
 async fn speak_frame_roundtrips_and_extracts_text() {
     let ev = WyomingEvent::speak("Time's up for pasta");
     let back = roundtrip(&ev).await;

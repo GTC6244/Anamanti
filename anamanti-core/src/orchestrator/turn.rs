@@ -34,6 +34,9 @@ pub struct TurnStart {
     pub followup_wait_secs: u32,
     /// What the display is showing plus background state (timers, font scale).
     pub device_ctx: DeviceContext,
+    /// How the user started the turn (`"word"` / `"touch"`, issue #206), recorded on the
+    /// turn's chat-log timing; `None` on a follow-up turn or from an older display.
+    pub wake: Option<String>,
 }
 
 impl TurnStart {
@@ -47,6 +50,7 @@ impl TurnStart {
             followup_depth: protocol::followup_depth(&ev.data),
             followup_wait_secs: protocol::followup_wait_secs(&ev.data),
             device_ctx: protocol::device_context(&ev.data),
+            wake: protocol::wake_source(&ev.data).map(str::to_string),
         })
     }
 
@@ -113,5 +117,28 @@ mod tests {
         let follow = TurnStart::from_event(&ev).unwrap();
         assert_eq!(follow.followup_depth, 2);
         assert_eq!(follow.no_speech_window(), Duration::from_secs(10));
+        assert_eq!(follow.wake, None);
+    }
+
+    #[test]
+    fn from_event_reads_how_the_turn_was_started() {
+        let start = |wake: &str| {
+            TurnStart::from_event(
+                &WyomingEvent::audio_start(AudioFormat::PCM_16K_MONO, 0).with_wake(wake),
+            )
+            .unwrap()
+        };
+        let touch = start(protocol::WAKE_TOUCH);
+        let word = start(protocol::WAKE_WORD);
+        assert_eq!(touch.wake.as_deref(), Some("touch"));
+        assert_eq!(word.wake.as_deref(), Some("word"));
+        // Otherwise a touch turn is parsed exactly like a wake-word turn.
+        assert_eq!(
+            TurnStart {
+                wake: None,
+                ..touch
+            },
+            TurnStart { wake: None, ..word }
+        );
     }
 }

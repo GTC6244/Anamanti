@@ -1301,6 +1301,22 @@ impl WyomingEvent {
         self
     }
 
+    /// Stamp **how a turn was started** as a top-level `data.wake` on its `audio-start`:
+    /// [`WAKE_WORD`] (`"word"`, the wake word fired) or [`WAKE_TOUCH`] (`"touch"`, a
+    /// long-press / mic button / touch barge-in on the display — issue #206). The two
+    /// frames are otherwise identical; the Core records it on the turn so Conversations
+    /// can tell them apart. A blank value (a follow-up turn, which has its own marker),
+    /// or a frame whose data isn't an object, is left unchanged.
+    pub fn with_wake(mut self, wake: &str) -> Self {
+        let wake = wake.trim();
+        if !wake.is_empty() {
+            if let Value::Object(map) = &mut self.data {
+                map.insert("wake".into(), Value::String(wake.to_string()));
+            }
+        }
+        self
+    }
+
     /// The sending display's `device_id` from an `anamanti-music-control` frame (see
     /// [`with_device_id`](Self::with_device_id)); `None` for another frame type, or from
     /// an older display that doesn't send one.
@@ -1561,6 +1577,23 @@ pub fn followup_depth(data: &Value) -> u32 {
     obj.get("followup_depth")
         .and_then(Value::as_u64)
         .unwrap_or(0) as u32
+}
+
+/// `audio-start` `wake` value for a turn the wake word started.
+pub const WAKE_WORD: &str = "word";
+
+/// `audio-start` `wake` value for a turn started by touch (long-press, the on-screen
+/// mic button, or a touch barge-in during a reply) — issue #206.
+pub const WAKE_TOUCH: &str = "touch";
+
+/// How an `audio-start` says its turn was started (`"word"` / `"touch"`), or `None`
+/// when absent: a follow-up turn, or an older display that doesn't stamp it.
+pub fn wake_source(data: &Value) -> Option<&str> {
+    data.as_object()
+        .and_then(|o| o.get("wake"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 /// Pull the follow-up listen window (seconds) the device echoed on an `audio-start`
