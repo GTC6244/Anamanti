@@ -4,6 +4,9 @@ Built 2026-12-09. Office and bedroom displays need to be usable without their wa
 the desk display must not wake during calls, and the bedside display must not wake from
 the TV or from talking in your sleep.
 
+See also [`DisplayModes.md`](./DisplayModes.md): how this fits with the Room setting,
+sleep hours, alarms and do not disturb.
+
 ## What a user sees
 
 - **Press and hold anywhere** on the ambient screen to talk. It works over the photos, the
@@ -47,7 +50,7 @@ the TV or from talking in your sleep.
   Rust test `a_touch_start_sends_the_wake_word_audio_start_marked_touch`). The Core reads
   it into `TurnStart.wake` → `TurnTiming.wake` in the chat log, and Conversations shows a
   "Touch" / "Wake word" chip. Optional on the wire: old displays and Cores interoperate.
-  `wake_source` reads only `"word"` / `"touch"`; any other value counts as absent, so a
+  `wake_source` reads only `"word"` / `"touch"` (trimmed); any other value counts as absent, so a
   display can't write an arbitrary string into the Core's log or chat log.
 - **Wake word off = no inference.** `set_wake_word_listening(bool)` (FRB, sync, global,
   survives engine restarts). While off the loop skips `detector.push_audio` entirely (no
@@ -56,7 +59,8 @@ the TV or from talking in your sleep.
   inference. When listening resumes the detector and the gate are reset so no score
   straddles the gap. The trace logs `wake_listen 0/1`.
 - **One resolver.** `AssistantState.wakeWordListening` = mode allows it (meeting / sleep
-  hours) && !micMuted && !muteButtonOff. The controller pushes it to the engine on every
+  hours; sleep hours don't count while an alarm rings, so "snooze" is heard) && !micMuted
+  && !muteButtonOff. The controller pushes it to the engine on every
   change (`_syncWakeListening` in `_emit`) and once on start. The wake trace's state line
   gains ` wake=off` / ` mic=muted`.
 - **Meetings hook (#213, filled).** `AssistantState.inMeeting` is now a getter: the manual

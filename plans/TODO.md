@@ -470,7 +470,7 @@ clock, motion ignored, 10 s touch peek, held banners, muted ring, reply gain 0.3
       dies if the screen sleeps), so blackout is window brightness `0.0`
       (`BRIGHTNESS_OVERRIDE_OFF`) + an all-black frame. In a pitch-dark room, check with
       a phone camera at night exposure whether the LCD backlight still glows, and read
-      `/sys/class/backlight/*/brightness` during blackout. If it still glows, the next
+      `/sys/class/leds/lcd-backlight/brightness` during blackout. If it still glows, the next
       step is a mic foreground service so the screen can really switch off.
       *Checked over adb 2026-12-09 (`TouchToTalkPlan.md`):* the backlight is
       `/sys/class/leds/lcd-backlight` (0–255); a window override keeps `mScreenState=ON`,

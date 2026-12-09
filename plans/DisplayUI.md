@@ -36,7 +36,7 @@ events; nothing here touches audio buffers or sockets directly.
 | **Banners** | `NotificationBanner` (proactive push from Core), `UpdateBanner` (in-app updater, selfUpdate flavor) |
 | **Conversation UI** | `ConversationView` (user + assistant bubbles) |
 | **Full-screen views** (pushed by Core) | `RecipeView`, `WeatherView`, `SevenDayView`, `PlaceView`, `CameraView`, `NowPlayingView`, `NextUpView` |
-| **Settings (route)** | `SettingsScreen`: a side rail of six sections — Assistant (Brain · Capabilities) / Listening (Wake word · Microphone · End of speech) / Audio Diagnostics / Display (Screen · Night · Photos) / Household / Device (Connection · Updates · Maintenance) — plus `AudioDiagnosticsView` |
+| **Settings (route)** | `SettingsScreen`: a side rail of six sections — Assistant (Brain · Capabilities) / Listening (Wake word · Microphone · End of speech) / Audio Diagnostics / Display (Screen · Night · Do not disturb · Photos) / Household / Device (Connection · Updates · Maintenance) — plus `AudioDiagnosticsView` |
 | **People / enrollment** (pushed from Settings → Household → People) | `PeopleScreen`, `SpeakerEnrollScreen` |
 | **Memory** (pushed from Settings → Household → Memory) | `MemoryScreen` (tabs: Facts / Conversations / Keywords) |
 | **Link a phone** (pushed from Settings → Household → Link a phone) | `PairPhoneScreen` (name + 4-char AppSaid pairing code) |
@@ -221,8 +221,8 @@ Core-owned path).
   disconnected indicator); `listening` → "Listening"; `processing` →
   "Processing"; `connecting` → "Connecting"; `thinking` → "Thinking";
   `speaking` → "Speaking"; `idle` → the green dot. Hidden only in away mode.
-- Issue #206: while the wake word is off (`!state.wakeWordListening`) a small mic-off
-  glyph (key `status-wake-off`) sits left of the chip; while Android has cut the mic
+- Issue #206: while the wake word is off (`!state.wakeWordListening`) and the mic is not
+  off (`!state.micOff`) a small mic-off glyph (key `status-wake-off`) sits left of the chip; while Android has cut the mic
   (`state.micMuted`), or the display has closed it for the dark (`state.micPaused`), an
   idle display shows a "Mic off" pill instead of the dot (`state.micOff`).
 - Issue #213: while this display is in do-not-disturb (`state.dnd.active`) a small
@@ -235,7 +235,7 @@ Core-owned path).
   the sleep overlay and full-screen modes; while the reply is audible
   (`audioPlaying`/`speaking`) a **tap** also calls it (barge-in). Otherwise taps and
   swipes keep their meaning (the slideshow's horizontal drag wins a moving finger).
-- A **mic button** (key `touch-talk-button`, `Icons.mic`, `mic_off` while muted) right of
+- A **mic button** (key `touch-talk-button`, `Icons.mic`, `mic_off` while `state.micOff`: muted or paused for the dark) right of
   the gear, revealed and hidden exactly like the gear. Absent when `onTalk` is null.
 
 **Do-not-disturb button** (issue #213) — `lib/src/ui/dnd_controls.dart` `DndQuickButton`
@@ -371,13 +371,15 @@ whole list (each alarm with `status` and `next_ms`) as the `alarms` engine event
   bottom (key `alarm-stop`, ~20 % of the height): a **1-second hold** or **swiping its red
   knob** at least 60 % across stops; a quick tap on it snoozes too and flashes "Hold or
   swipe to stop". Both call `AssistantController.snoozeAlarm` / `stopAlarm` → the native
-  `snooze_alarm` / `stop_alarm`, which apply at once (Core or not). Voice works too
-  ("snooze", "five more minutes", "stop", "I'm up").
+  `snooze_alarm` / `stop_alarm`, which apply at once (Core or not). Voice works too when
+  the Core is reachable ("snooze", "five more minutes", "stop", "I'm up"; the fast path runs
+  on the Core).
 - **Wake behaviour** — a ringing alarm counts in `alarmRinging`: it lights the screen,
   lifts the sleep face and lights-out (so the mic reopens), skips night dimming, and lets
   a wake word that is off for sleep hours listen. An alarm with **Sunrise** sets
   `alarmSunrise` from `kAlarmSunriseLead` (10 min) before it: the screen leaves sleep
-  hours and fades up over those 10 minutes.
+  hours and fades up over those 10 minutes (the fade runs only when it lifts the sleep
+  backlight; outside sleep hours the screen simply wakes 10 min early).
 - **Snoozed reminder** — `SnoozedAlarmChip` (z-order item 16a).
 - **Alarm list** — `lib/src/ui/alarms_screen.dart`, `AlarmsScreen`: Settings → Household →
   **Alarms** (key `settings-menu-alarms`) or a tap on the clock face's next alarm. Every
@@ -504,7 +506,8 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   voice turn wakes it at 0.15). Resolved by `effectivePresent` / `effectiveRoomDark`,
   which feed `screenAwake` and the backlight.
 
-- **Sleep hours** (issue #211; Settings → Display → Night → Sleep hours, per display,
+- **Sleep hours** (issue #211; how it combines with the room, wake word, alarms and DND:
+  `DisplayModes.md`; Settings → Display → Night → Sleep hours, per display,
   over the same Night hours window, whether or not the camera is covered):
   `AssistantState.sleepActive` → `effectivePresent` is false (camera motion never wakes
   the screen) and `sleepFace` picks the top-most sleep overlay — **Blackout** (default:
@@ -512,8 +515,9 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   clock** (same backlight, warm red time). A touch shows the **peek** clock for 10 s at
   `kSleepPeekBrightness` (0.02), with a dim settings button (the normal one is hidden
   while the screen sleeps); a voice turn / mode shows normally at that same dim
-  backlight with the listening ring muted; a ringing timer/alarm (`alarmRinging`) lifts
-  the override. Sleep hours put the display in do-not-disturb (issue #213), so the Core
+  backlight with the listening ring muted; a ringing timer/alarm (`alarmRinging`), an alarm's sunrise or an `alert` banner lifts
+  the override at once and the backlight fades up from step 1 (the 3-min sunrise, or the
+  alarm's 10-min one). Sleep hours put the display in do-not-disturb (issue #213), so the Core
   holds its banners and sends one "While you were busy" summary afterwards (alerts still
   show), and the reply voice plays at `kSleepReplyGain` (0.35; bells/alarms are not
   lowered). Leaving sleep hours — or `ScreenBrightnessController.startSunrise()`, the
@@ -820,18 +824,19 @@ and `settings_controller.dart`). Layout and rationale:
     every** (chips 5s…10m, `settings-slide-interval`, each
     `settings-slide-interval-<secs>`; an off-preset stored value shows the nearest) —
     the per-device background-photo rotation time, applied live.
-- **Household** — three large buttons that push the existing full screens: **People**
-  (`settings-menu-people`), **Link a phone** (`settings-menu-pair-phone`), **Memory**
-  (`settings-menu-memory`). See §10.
+- **Household** — four large buttons that push the existing full screens: **People**
+  (`settings-menu-people`), **Link a phone** (`settings-menu-pair-phone`), **Alarms**
+  (`settings-menu-alarms`, §4c), **Memory** (`settings-menu-memory`). See §10.
 - **Device**
   - **Connection** — Device name (`settings-device-name`; the helper shows this
     display's stable MAC-derived `deviceId`, e.g. `anamanti-140ac5942aca`; the name is
     sent to the Core in `anamanti-hello` and appears in the Core config page's
     "Connected devices" list), **Room** chips Kitchen / Office / Bedroom
     (`settings-room-mode`, each `settings-room-<kitchen|office|bedroom>`; picking one
-    applies its defaults — Bedroom = the Clock idle screen + sleep hours on — and the
-    room is sent to the Core as the optional `room_mode` of the notify `anamanti-hello`,
-    which reopens the channels), the **Anamanti Core** picker (`settings-orchestrator`:
+    overwrites five settings with its defaults — idle screen, sleep hours, "In the dark",
+    wake-word mode, calendar meetings; see `DisplayModes.md` — and the room is sent to the
+    Core as the optional `room_mode` of the notify `anamanti-hello`; changing it restarts
+    the engine, which reopens the channels), the **Anamanti Core** picker (`settings-orchestrator`:
     Auto or a discovered Core — a strict pin), and a connection status line with Retry.
     Both controls are device-local and usable offline.
   - **Updates** (only on the `selfUpdate` flavor, i.e. when `SettingsScreen.updates`
@@ -948,7 +953,7 @@ and `settings_controller.dart`). Layout and rationale:
 
 `PeopleScreen` + `SpeakerEnrollScreen`, `MemoryScreen` and `PairPhoneScreen` are all
 **reachable** from the large buttons on **Settings → Household** (→ People, → Link a
-phone, → Memory).
+phone, → Memory; → Alarms opens `AlarmsScreen`, §4c).
 
 **`MemoryScreen`** — `lib/src/ui/memory_screen.dart`
 - Reached from **Settings → Household → Memory** (`settings-menu-memory`, pushed as its own route

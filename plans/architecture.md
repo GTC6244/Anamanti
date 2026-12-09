@@ -87,7 +87,8 @@ predictable memory use and no GC pauses under the 1 GB limit.
   frames. Symmetric with capture; keeps all audio in one layer. Spoken replies are queued
   with a **reply gain** (`audio::playback::reply_gain`, set from Dart by the FRB
   `set_reply_gain`); the display lowers it to 0.35 during sleep hours (issue #211). Timer
-  bells and alarm announcements use the plain `submit_pcm` and are never lowered.
+  bells and the alarm briefing use the plain `submit_pcm`, and alarm tones
+  `submit_pcm_scaled` with their own gentle-wake gain; none of them take the reply gain.
 - **Camera proximity sensor** (Android) — the front camera doubles as a proximity
   sensor. A thin Kotlin `CameraBridge` shim (twin of the `AudioRecord` `MicBridge`)
   opens the camera via Camera2 at 176×144 / ~5 fps and pushes packed luma frames over
@@ -562,7 +563,8 @@ predictable memory use and no GC pauses under the 1 GB limit.
   (`PlaybackSink::pending()`) and emits a UI-only `speakingDone` once it empties, so
   the on-screen reply text stays up for the whole utterance and is removed only when
   the audio actually stops (a barge-in flush zeroes the ring and triggers it too).
-- **Barge-in:** wake-word scoring keeps running during THINKING and SPEAKING. A wake
+- **Barge-in:** wake-word scoring keeps running during THINKING and SPEAKING (while the
+  display's wake word is listening; with it off, issue #206, only a tap barges in). A wake
   word mid-reply **always flushes the playback ring immediately** (silencing the reply
   even after the turn has technically ended — the Anamanti Core relays audio faster than
   real-time, so the turn reaches IDLE while audio is still draining from the buffer),
@@ -576,7 +578,7 @@ predictable memory use and no GC pauses under the 1 GB limit.
   (Conversations chip), and ignores any other value. `set_wake_word_listening(false)` makes the engine skip wake-word
   inference entirely while capture keeps running; the display resolves it in
   `AssistantState.wakeWordListening` (per-display mode: always / off / during meetings /
-  during sleep hours, plus a muted mic). `set_mic_paused(true)` goes further and closes
+  during sleep hours — lifted while an alarm rings — plus a muted mic or the Mute key). `set_mic_paused(true)` goes further and closes
   capture (the `AudioRecord` is released, or the cpal stream paused) while the engine is
   idle. The display sends it for "In the dark: turn screen and mic off"
   (`AssistantState.lightsOut`: sleep hours, Blackout, a dark room). A touch reopens it
@@ -856,9 +858,11 @@ mDNS + `instance_id` pin the voice path uses):
   displays (id + name) on the config page's **Notify** tab (`GET /notifications/status.json`
   → `devices[]`). (Older devices that predate the field simply send no `name`.)
   Newer displays add an optional **`data.room_mode`** (`kitchen`|`office`|`bedroom`, the
-  display's Settings → Device → Room; issue #211). It is omitted when empty, so an older
+  display's Settings → Device → Connection → Room; issue #211; how the modes fit together:
+  [`DisplayModes.md`](./DisplayModes.md)). It is omitted when empty, so an older
   Core sees the same frame; the Core records it on `ConnectedDevice.room_mode` (empty for
-  older displays) and `NotificationService::devices_in_room` finds e.g. the bedroom display.
+  older displays); the alarm clock finds the bedroom display through
+  `TimerService::display_room_seen` / `displays_in_room`, which remember each room in the timers file.
   Newer displays also add an optional **`data.dnd`** = `{active, reason?, until_ms?}` (the
   display's do-not-disturb, issue #213; see *Do not disturb* below), stamped fresh on every
   (re)connect so the Core never routes a banner before it knows. Absent = not in DND.
@@ -876,8 +880,8 @@ mDNS + `instance_id` pin the voice path uses):
   setting (touch — the moon button / Settings → Display → Do not disturb — or voice),
   its sleep hours, a meeting (the "I'm in a meeting" toggle, or a household calendar event
   happening now where calendar events count — on by default in the Office room), and the
-  household **quiet time** set on the Core. Rule: quiet time → DND (a display can't switch
-  it off); else the manual setting overrides the schedule (manual ON until its end or
+  household **quiet time** set on the Core. Rule (first match wins, `resolveDnd`): manual ON → DND (reason `manual`); quiet time →
+  DND (a display's manual off can't end it); else the manual setting overrides the schedule (manual ON until its end or
   until turned off; manual OFF until the schedule next changes, e.g. the end of sleep
   hours); else DND during sleep hours or a meeting. The display hands the result to the
   engine (`set_do_not_disturb`, process-wide `engine/dnd.rs`), which stamps it on the
@@ -888,7 +892,8 @@ mDNS + `instance_id` pin the voice path uses):
   notification for a display in DND; the hold queue (≤ 50 per display, oldest dropped and
   counted) and the quiet time are saved to `dnd_path` (default `anamanti_dnd.json`), so a
   Core restart loses neither. When the display leaves DND (an update, a reconnect out of
-  DND, or its `until_ms` passing before the next push) it gets **one** summary: an
+  DND, or — with no Core-side timer for a display's own `until_ms` — the next push after it
+  has passed) it gets **one** summary: an
   ordinary `anamanti-notify` titled "While you were busy: N notifications" whose optional
   `data.items[]` (`{id, priority, title, body, at_ms}`) the banner expands into a list (an
   older display shows the title + the newest titles as the body). If no channel takes the
@@ -1458,6 +1463,7 @@ STT (Transcript{text, lang?}) ─► lang::resolve ─► TurnCtx.lang ─┬─
 
 - Delivery phases & open questions → [`Plan.MD`](./Plan.MD)
 - Contributor / AI-agent build guidance → [`agents.md`](../agents.md)
+- Per-display modes (room, sleep hours, wake word, alarms, do not disturb) → [`DisplayModes.md`](./DisplayModes.md)
 - Product overview & setup → [`README.md`](../README.md)
 - **Music (planned, pre-implementation):** house-wide music is a **Mac-hosted,
   Snapcast-routed** capability that is deliberately **separate from the Wyoming/TTS
