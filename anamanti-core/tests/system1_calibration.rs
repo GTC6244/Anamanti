@@ -168,6 +168,7 @@ async fn calibrate_against_corpus() {
                 ringing: 0,
                 next_remaining_secs: (c.timers_running > 0).then_some(300),
                 labels: Vec::new(),
+                alarms_ringing: 0,
             },
             speaker: Default::default(),
         };
@@ -439,6 +440,7 @@ async fn calibrate_portuguese() {
                 ringing: 0,
                 next_remaining_secs: (c.timers_running > 0).then_some(300),
                 labels: Vec::new(),
+                alarms_ringing: 0,
             },
             speaker: Default::default(),
         };

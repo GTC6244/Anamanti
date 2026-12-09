@@ -222,6 +222,9 @@ pub struct TimerContext {
     pub next_remaining_secs: Option<u64>,
     /// Names of the timers (only the named ones). May be empty even when `running > 0`.
     pub labels: Vec<String>,
+    /// How many **alarms** are ringing right now, on any display (issue #212). The
+    /// stop ladder's rung 1: a bare "stop" turns a ringing alarm off first.
+    pub alarms_ringing: u32,
 }
 
 impl TimerContext {

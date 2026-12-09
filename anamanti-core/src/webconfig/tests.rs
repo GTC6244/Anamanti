@@ -1645,6 +1645,9 @@ const ROUTE_INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
     ("GET", "/overview.json?probe=0", "", "200 OK", JSON),
     ("GET", "/keys.json", "", "200 OK", JSON),
     ("GET", "/timers.json", "", "200 OK", JSON),
+    ("GET", "/alarms.json", "", "200 OK", JSON),
+    ("POST", "/alarms/save", "{}", "200 OK", JSON),
+    ("POST", "/alarms/delete", "{}", "200 OK", JSON),
     ("GET", "/system.json", "", "200 OK", JSON),
     ("GET", "/extraction/status.json", "", "200 OK", JSON),
     ("GET", "/about.json", "", "200 OK", JSON),
@@ -2841,4 +2844,71 @@ fn companion_guard_rules() {
             .0,
         "404 Not Found"
     );
+}
+
+#[test]
+fn alarms_card_adds_toggles_lists_and_deletes() {
+    let s = settings();
+    s.timers().display_seen("dev-b", "Bedroom");
+    s.timers().display_room_seen("dev-b", "bedroom");
+    let added: Value = serde_json::from_str(&post(
+        &s,
+        "/alarms/save",
+        br#"{"time":"06:45","repeat":"weekdays","device_id":"dev-b","label":"work","briefing":true}"#,
+    ))
+    .unwrap();
+    assert_eq!(added["ok"], true, "{added}");
+    let id = added["id"].as_u64().unwrap();
+    let (status, _, body) = route("GET", "/alarms.json", b"", &s);
+    assert_eq!(status, "200 OK");
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["alarms"][0]["time"], "6:45 AM");
+    assert_eq!(v["alarms"][0]["repeat"], "weekdays");
+    assert_eq!(v["alarms"][0]["briefing"], true);
+    assert_eq!(v["displays"][0]["room"], "bedroom");
+    // Switch it off, then delete it.
+    let off: Value = serde_json::from_str(&post(
+        &s,
+        "/alarms/save",
+        format!(r#"{{"id":{id},"enabled":false}}"#).as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(off["ok"], true);
+    assert!(!s.timers().alarms(crate::timer::now_ms() as i64)[0].enabled);
+    let bad: Value = serde_json::from_str(&post(
+        &s,
+        "/alarms/save",
+        br#"{"time":"noon-ish","device_id":"dev-b"}"#,
+    ))
+    .unwrap();
+    assert_eq!(bad["ok"], false);
+    let del: Value = serde_json::from_str(&post(
+        &s,
+        "/alarms/delete",
+        format!(r#"{{"id":{id}}}"#).as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(del["ok"], true);
+    assert!(s.timers().alarms(crate::timer::now_ms() as i64).is_empty());
+}
+
+#[tokio::test]
+async fn companion_timers_json_carries_the_alarms() {
+    let services = companion_services();
+    let timers = services.settings().timers();
+    timers.display_seen("dev-b", "Bedroom");
+    timers.add_alarm(
+        crate::wyoming::protocol::SharedAlarm::new(0, 7, 0, 0, 0),
+        "dev-b",
+        crate::timer::now_ms() as i64,
+    );
+    let resp = companion_request(
+        services,
+        "GET /timers.json HTTP/1.1\r\nHost: 192.168.1.20:8740\r\n\r\n",
+    )
+    .await;
+    let body = resp.split("\r\n\r\n").nth(1).unwrap();
+    let v: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(v["alarms"][0]["display"], "Bedroom");
+    assert_eq!(v["alarms"][0]["status"], "scheduled");
 }

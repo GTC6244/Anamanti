@@ -206,6 +206,23 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     pipeline.announce(&mut device, connector, &text).await?;
                 }
             }
+            // device → orchestrator: an alarm was stopped and wants its morning briefing
+            // (issue #212): build the templated briefing and stream it back the same way.
+            Some(ev) if ev.event_type == types::BRIEFING => {
+                let device_id = ev
+                    .data
+                    .get("device_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let text =
+                    crate::timer::briefing::build(services.settings().as_ref(), &device_id).await;
+                log::info!(
+                    "[{}] briefing for {device_id:?}: {text:?}",
+                    peer_str(peer.as_ref())
+                );
+                pipeline.announce(&mut device, connector, &text).await?;
+            }
             // device → orchestrator: open the persistent proactive-notification
             // channel (Approach A). We register it and then hold the socket open,
             // pushing `ambient-notify` frames down it as they are enqueued. This is a
@@ -228,6 +245,15 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     channel.label(),
                 );
                 let (conn_id, mut rx) = channel.register(&device_id, &device_name, &room_mode);
+                // The room a display announces on its notify channel is remembered with
+                // the household timers, so a wake-up alarm set elsewhere can default to the
+                // bedroom display even while it is offline (issue #212).
+                if matches!(channel, PushChannel::Notify(_)) {
+                    services
+                        .settings()
+                        .timers()
+                        .display_room_seen(&device_id, &room_mode);
+                }
                 let (reader, writer) = device.split_mut();
                 // The timers channel carries the household timer list down to the
                 // display (sent now, then on every change) and the display's "Cancel
@@ -240,12 +266,13 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     rx.borrow_and_update();
                     rx
                 });
-                if is_timers {
-                    let frame = timers.frame_for(&device_id, crate::timer::now_ms());
-                    if protocol::write_event(&mut *writer, &frame).await.is_err() {
-                        channel.deregister(conn_id);
-                        return Ok(());
-                    }
+                if is_timers
+                    && write_timer_lists(&mut *writer, &timers, &device_id)
+                        .await
+                        .is_err()
+                {
+                    channel.deregister(conn_id);
+                    return Ok(());
                 }
                 // Pump enqueued pushes out to the device while reading what the device
                 // sends up the channel: today only the timers channel's
@@ -273,6 +300,17 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                                         peer_str(peer.as_ref()),
                                     );
                                 }
+                                // Snoozes and stops taken on the display (resent until
+                                // the list reflects them; a repeat changes nothing).
+                                if let Some(actions) = ev.alarm_action_reports() {
+                                    let n = timers.apply_alarm_reports(&actions);
+                                    if n > 0 {
+                                        log::info!(
+                                            "[{}] {device_id:?} alarm action(s) {actions:?} ({n} applied)",
+                                            peer_str(peer.as_ref()),
+                                        );
+                                    }
+                                }
                             }
                         }
                         changed = timers_changed(&mut timer_changes) => {
@@ -280,8 +318,7 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                                 timer_changes = None; // service gone: stop watching
                                 continue;
                             }
-                            let frame = timers.frame_for(&device_id, crate::timer::now_ms());
-                            if protocol::write_event(&mut *writer, &frame).await.is_err() {
+                            if write_timer_lists(&mut *writer, &timers, &device_id).await.is_err() {
                                 break;
                             }
                         }
@@ -308,6 +345,21 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
             Some(_) => continue, // ignore stray pre-turn frames
         }
     }
+}
+
+/// Send a timers channel its two lists, as `device_id` sees them: the household timers
+/// (`anamanti-timers`) and the household alarms (`anamanti-alarms`).
+async fn write_timer_lists<W>(
+    writer: &mut W,
+    timers: &crate::timer::TimerService,
+    device_id: &str,
+) -> std::io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let now = crate::timer::now_ms();
+    protocol::write_event(writer, &timers.frame_for(device_id, now)).await?;
+    protocol::write_event(writer, &timers.alarms_frame_for(device_id, now as i64)).await
 }
 
 /// Wait for the timer list to change (`true`), or `false` once its service is gone.

@@ -7,6 +7,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use super::alarms::{alarms_delete_json, alarms_save_json, alarms_status_json};
 use super::debug::{
     chatlog_json, helix_json, helix_rename_json, limit_param, prompts_json, query_param,
     sqlite_json,
@@ -192,13 +193,26 @@ pub(super) static ROUTES: &[Route] = &[
     get(
         "/timers.json",
         Sync(|s, _| {
-            Reply::json(
-                s.settings()
-                    .timers()
-                    .to_json(crate::timer::now_ms())
-                    .to_string(),
-            )
+            let timers = s.settings().timers();
+            let now = crate::timer::now_ms();
+            let mut v = timers.to_json(now);
+            // The household alarms ride along (issue #212), additive for older apps.
+            v["alarms"] = timers.alarms_json(now as i64);
+            Reply::json(v.to_string())
         }),
+    ),
+    // The admin page's Alarms & timers card (issue #212).
+    get(
+        "/alarms.json",
+        Sync(|s, _| Reply::json(alarms_status_json(s.settings()))),
+    ),
+    post(
+        "/alarms/save",
+        Sync(|s, r| with_json(r, |d| alarms_save_json(s.settings(), d))),
+    ),
+    post(
+        "/alarms/delete",
+        Sync(|s, r| with_json(r, |d| alarms_delete_json(s.settings(), d))),
     ),
     get(
         "/system.json",

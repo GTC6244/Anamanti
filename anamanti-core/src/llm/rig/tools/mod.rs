@@ -14,10 +14,11 @@
 //! phone, recipe, weather, places).
 //!
 //! Layout: `search` (web search providers + `internet_search`), `device` (timers,
-//! personality, font), `display` (recipe / weather / places screens and their
+//! personality, font), `alarms` (the alarm clock), `display` (recipe / weather / places screens and their
 //! `close_*` tools, and the music player's `music_screen`), `services` (calendar, directions, Spotify, radio, shopping list, phone), and `home`
 //! (`home_control`, the Home Assistant fallback).
 
+mod alarms;
 mod device;
 mod display;
 mod home;
@@ -175,6 +176,8 @@ pub(crate) fn emit(actions: Option<&ActionSink>, action: DeviceAction, what: &st
         DeviceAction::StartTimer { .. }
         | DeviceAction::CancelTimer { .. }
         | DeviceAction::AdjustTimer { .. }
+        | DeviceAction::SnoozeAlarm { .. }
+        | DeviceAction::StopAlarm
         | DeviceAction::SetPersonality { .. } => "device",
         _ => "display",
     };
@@ -249,6 +252,10 @@ pub(crate) fn tool_kind(name: &str, args: &Value) -> ToolKind {
         | device::ADJUST_TIMER
         | device::SET_PERSONALITY
         | device::ADJUST_FONT
+        | alarms::SET_ALARM
+        | alarms::CANCEL_ALARM
+        | alarms::SKIP_NEXT_ALARM
+        | alarms::PAUSE_ALARMS_UNTIL
         | services::SPOTIFY_CONTROL
         | services::SHOPPING_LIST_ADD
         | services::CALENDAR_ADD
@@ -273,6 +280,7 @@ pub(crate) fn tool_kind(name: &str, args: &Value) -> ToolKind {
 const GUIDANCE_ORDER: &[&str] = &[
     search::INTERNET_SEARCH,
     device::SET_TIMER,
+    alarms::SET_ALARM,
     device::SET_PERSONALITY,
     device::ADJUST_FONT,
     services::CALENDAR_LOOKUP,
@@ -304,6 +312,10 @@ impl Tools {
     /// each integration is added only when its provider is configured.
     pub fn build(deps: ToolDeps) -> Self {
         let mut tools = device::tools(deps.timers.clone());
+        // Alarm clock tools ride the same household list as the timers (issue #212).
+        if let Some(timers) = deps.timers.clone() {
+            tools.extend(alarms::tools(timers));
+        }
         let search_key = crate::util::non_empty(deps.search_api_key.as_deref());
         if deps.web_search {
             tools.push(search::internet_search(search::build_search_provider(

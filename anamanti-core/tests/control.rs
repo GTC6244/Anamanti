@@ -257,6 +257,24 @@ async fn next_frame(reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) -> W
         .expect("socket open")
 }
 
+/// Read one timers-channel update: the timer list, then the alarm list.
+async fn next_lists(
+    reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+) -> (
+    Vec<anamanti_core::wyoming::protocol::SharedTimer>,
+    Vec<anamanti_core::wyoming::protocol::SharedAlarm>,
+) {
+    let timers = next_frame(reader)
+        .await
+        .shared_timers()
+        .expect("timer list");
+    let alarms = next_frame(reader)
+        .await
+        .shared_alarms()
+        .expect("alarm list");
+    (timers, alarms)
+}
+
 /// The timers channel (`role=timers`, plans/TimersPlan.md): the list arrives on
 /// connect with `own` set for this display, again on every change, and a dismissal from
 /// the display removes the timer.
@@ -275,14 +293,15 @@ async fn timers_channel_pushes_the_list_and_takes_dismissals() {
         .unwrap();
 
     // On connect: the house list, none of it ours yet; the display's name is learned.
-    let list = next_frame(&mut reader).await.shared_timers().unwrap();
+    let (list, alarms) = next_lists(&mut reader).await;
     assert_eq!(list.len(), 1);
+    assert!(alarms.is_empty());
     assert!(!list[0].own && list[0].label == "tea");
     assert_eq!(timers.display_name("dev-k"), "Kitchen");
 
     // A new timer for this display is pushed with `own` set.
     let pasta = timers.start("dev-k", Some("pasta"), 300, now);
-    let list = next_frame(&mut reader).await.shared_timers().unwrap();
+    let (list, _) = next_lists(&mut reader).await;
     let mine: Vec<_> = list.iter().filter(|t| t.own).collect();
     assert_eq!(mine.len(), 1);
     assert_eq!(mine[0].id, pasta.id);
@@ -291,9 +310,56 @@ async fn timers_channel_pushes_the_list_and_takes_dismissals() {
     write_event(&mut w, &WyomingEvent::timer_dismiss(&[pasta.id]))
         .await
         .unwrap();
-    let list = next_frame(&mut reader).await.shared_timers().unwrap();
+    let (list, _) = next_lists(&mut reader).await;
     assert!(list.iter().all(|t| t.id != pasta.id));
     assert_eq!(timers.list().len(), 1);
+}
+
+/// Alarms ride the timers channel too (issue #212): the list arrives with `own` set,
+/// and a snooze reported by the display is applied (once — a resend changes nothing).
+#[tokio::test]
+async fn timers_channel_pushes_alarms_and_takes_alarm_actions() {
+    use anamanti_core::wyoming::protocol::{AlarmAction, AlarmActionReport, SharedAlarm};
+    let (addr, _mem, settings) = start_server().await;
+    let timers = settings.timers().clone();
+    let now = anamanti_core::timer::now_ms() as i64;
+    // A one-off alarm for this minute, set two minutes ago: ringing now.
+    let local = chrono::Local::now();
+    use chrono::Timelike;
+    let alarm = timers.add_alarm(
+        SharedAlarm::new(0, local.hour() as u8, local.minute() as u8, 0, 0),
+        "dev-b",
+        now - 120_000,
+    );
+
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    write_event(&mut w, &WyomingEvent::hello_timers("dev-b", "", "Bedroom"))
+        .await
+        .unwrap();
+    let (_, alarms) = next_lists(&mut reader).await;
+    assert_eq!(alarms.len(), 1);
+    assert!(alarms[0].own);
+    assert_eq!(alarms[0].id, alarm.id);
+
+    let snooze = AlarmActionReport {
+        id: alarm.id,
+        action: AlarmAction::Snooze,
+        at_ms: now,
+        minutes: 5,
+    };
+    write_event(&mut w, &WyomingEvent::alarm_actions(&[snooze]))
+        .await
+        .unwrap();
+    let (_, alarms) = next_lists(&mut reader).await;
+    assert_eq!(alarms[0].snoozed_until_ms, now + 5 * 60_000);
+    // Resent after a reconnect: nothing changes, so nothing is pushed.
+    write_event(&mut w, &WyomingEvent::alarm_actions(&[snooze]))
+        .await
+        .unwrap();
+    let quiet = tokio::time::timeout(Duration::from_millis(300), read_event(&mut reader)).await;
+    assert!(quiet.is_err(), "a resent action changes nothing: {quiet:?}");
 }
 
 /// The notify channel no longer carries timers: no timer frame arrives on it, and a

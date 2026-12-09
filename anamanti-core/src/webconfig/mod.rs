@@ -43,6 +43,7 @@ use crate::app::AppServices;
 use crate::memory::GraphView;
 use crate::settings::SharedSettings;
 
+mod alarms;
 mod debug;
 mod drive;
 mod general;

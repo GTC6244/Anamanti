@@ -60,6 +60,7 @@ pub fn is_control_request(event_type: &str) -> bool {
             | types::GET_FUNCTIONS
             | types::PAIR_PHONE
             | types::WAKEWORD
+            | types::ALARM_EDIT
     )
 }
 
@@ -156,6 +157,21 @@ pub async fn music_control_response(
     let Some((action, value)) = request.music_control_command() else {
         return WyomingEvent::music_result(false, "music-control request missing `action`");
     };
+    // A "Play my music" alarm (issue #212): start (value 1 = ramp the volume up) or
+    // stop the household music for it.
+    match action.as_str() {
+        "alarm_start" => {
+            return match alarm_music_start(settings, now_playing, value == Some(1)).await {
+                Ok(msg) => WyomingEvent::music_result(true, msg),
+                Err(e) => WyomingEvent::music_result(false, format!("{e:#}")),
+            }
+        }
+        "alarm_stop" => {
+            alarm_music_stop(settings, now_playing).await;
+            return WyomingEvent::music_result(true, "Stopped the alarm music.");
+        }
+        _ => {}
+    }
     // The on-screen widget toggle (`display_compact` / `display_fullscreen`): that
     // display's choice for the current music, not transport — record it for the display
     // that sent it (only that one changes) and re-push so its next push agrees.
@@ -179,6 +195,117 @@ pub async fn music_control_response(
     match now_playing.transport(settings, &action, value).await {
         Ok(msg) => WyomingEvent::music_result(true, msg),
         Err(e) => WyomingEvent::music_result(false, format!("{e:#}")),
+    }
+}
+
+/// Bumped by every alarm-music start/stop, so a running volume ramp sees it is stale.
+static ALARM_RAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The volume a gentle music alarm starts from, and how long it takes to reach the
+/// listener's own volume.
+const ALARM_RAMP_FROM: u8 = 10;
+const ALARM_RAMP_OVER: std::time::Duration = std::time::Duration::from_secs(45);
+const ALARM_RAMP_STEPS: u32 = 9;
+
+/// Start the household music for a "Play my music" alarm: resume Spotify (whatever was
+/// last loaded), else play the current (or first) radio station. With `gentle`, a
+/// Spotify start begins quiet and steps back up to the listener's volume over
+/// [`ALARM_RAMP_OVER`]. `Err` (speakable) when nothing could start — the display then
+/// rings its built-in tone instead.
+async fn alarm_music_start(
+    settings: &SharedSettings,
+    now_playing: &NowPlayingService,
+    gentle: bool,
+) -> Result<String> {
+    use crate::music::SpotifyCommand;
+    let generation = ALARM_RAMP.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let mut why = String::from("no music is set up on the Anamanti Core");
+    if let Some(ctrl) = now_playing.controller(settings) {
+        let target = match ctrl.now_playing().await {
+            Ok(Some(np)) if np.volume_percent > ALARM_RAMP_FROM => np.volume_percent,
+            _ => 50,
+        };
+        if gentle {
+            let _ = ctrl
+                .command(SpotifyCommand::SetVolume {
+                    percent: ALARM_RAMP_FROM,
+                })
+                .await;
+        }
+        match ctrl.command(SpotifyCommand::Resume).await {
+            Ok(_) => {
+                if gentle {
+                    tokio::spawn(async move {
+                        let step = ALARM_RAMP_OVER / ALARM_RAMP_STEPS;
+                        for i in 1..=ALARM_RAMP_STEPS {
+                            tokio::time::sleep(step).await;
+                            if ALARM_RAMP.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                                return; // stopped or restarted
+                            }
+                            let span = u32::from(target - ALARM_RAMP_FROM);
+                            let percent = ALARM_RAMP_FROM + (span * i / ALARM_RAMP_STEPS) as u8;
+                            let _ = ctrl.command(SpotifyCommand::SetVolume { percent }).await;
+                        }
+                    });
+                }
+                return Ok("Playing your music.".into());
+            }
+            Err(e) => {
+                if gentle {
+                    let _ = ctrl
+                        .command(SpotifyCommand::SetVolume { percent: target })
+                        .await;
+                }
+                why = format!("{e:#}");
+            }
+        }
+    }
+    if let Some(radio) = settings.radio_player() {
+        let station = radio
+            .current()
+            .or_else(|| radio.stations().into_iter().next());
+        if let Some(station) = station {
+            return radio.play(station, None).await;
+        }
+    }
+    anyhow::bail!("{why}")
+}
+
+/// Stop the music a "Play my music" alarm started (pauses whatever is playing).
+async fn alarm_music_stop(settings: &SharedSettings, now_playing: &NowPlayingService) {
+    ALARM_RAMP.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Err(e) = now_playing.transport(settings, "pause", None).await {
+        log::info!("alarm music stop: {e:#}");
+    }
+}
+
+/// Answer an `anamanti-alarm-edit` from a display's Alarms screen: save (id 0 = add,
+/// ringing on the requesting display) or delete one alarm. In-band `ok`/`message`.
+fn alarm_edit_response(request: &WyomingEvent, settings: &SharedSettings) -> WyomingEvent {
+    let Some((op, alarm, device_id)) = request.alarm_edit_request() else {
+        return WyomingEvent::alarm_result(false, "That alarm request was incomplete.", None);
+    };
+    let timers = settings.timers();
+    let now = crate::timer::now_ms() as i64;
+    match op.as_str() {
+        "save" => match timers.save_alarm(alarm, &device_id, now) {
+            Ok(a) => WyomingEvent::alarm_result(
+                true,
+                format!("Saved the {}.", crate::timer::alarm::describe_alarm(&a)),
+                Some(a.id),
+            ),
+            Err(msg) => WyomingEvent::alarm_result(false, msg, None),
+        },
+        "delete" => {
+            if timers.delete_alarms(&[alarm.id]).is_empty() {
+                WyomingEvent::alarm_result(false, "That alarm no longer exists.", None)
+            } else {
+                WyomingEvent::alarm_result(true, "Deleted the alarm.", Some(alarm.id))
+            }
+        }
+        other => {
+            WyomingEvent::alarm_result(false, format!("Unknown alarm request `{other}`."), None)
+        }
     }
 }
 
@@ -805,6 +932,7 @@ pub fn respond(
         types::LIST_SPEAKERS => speakers_response(speaker, settings),
         types::NAME_SPEAKER => name_speaker(request, speaker),
         types::GET_DRIVE_TOKEN => drive_token_response(settings),
+        types::ALARM_EDIT => alarm_edit_response(request, settings),
         types::GET_CAMERA_STREAM => camera_stream_response(request, settings.camera().as_deref()),
         types::DESCRIBE_SETTINGS => settings_response(settings, true, "current settings"),
         // The device path never accepts secrets (`allow_secrets = false`): provider keys
@@ -1755,6 +1883,69 @@ mod tests {
         assert_eq!(resp.event_type, types::MUSIC_RESULT);
         assert_eq!(resp.data["ok"], json!(false));
         assert!(resp.data["message"].as_str().unwrap().contains("linked"));
+    }
+
+    #[tokio::test]
+    async fn alarm_music_fails_in_band_when_nothing_can_play() {
+        // No Spotify link and no radio: the display falls back to its built-in tone.
+        let s = settings();
+        let np = NowPlayingService::new();
+        let resp = music_control_response(
+            &WyomingEvent::music_control("alarm_start", Some(1)),
+            &s,
+            &np,
+        )
+        .await;
+        assert_eq!(resp.data["ok"], json!(false));
+        let stop =
+            music_control_response(&WyomingEvent::music_control("alarm_stop", None), &s, &np).await;
+        assert_eq!(stop.data["ok"], json!(true));
+    }
+
+    #[test]
+    fn alarm_edit_saves_and_deletes_in_band() {
+        use crate::wyoming::protocol::SharedAlarm;
+        assert!(is_control_request(types::ALARM_EDIT));
+        let s = settings();
+        let mem = MemoryStore::open_in_memory().unwrap();
+        let mut a = SharedAlarm::new(0, 6, 30, 0, 0);
+        a.label = "flight".into();
+        let resp = respond(
+            &WyomingEvent::alarm_edit("save", &a, "dev-b"),
+            &mem,
+            &s,
+            None,
+        );
+        assert_eq!(resp.event_type, types::ALARM_RESULT);
+        assert_eq!(resp.data["ok"], json!(true), "{resp:?}");
+        let id = resp.data["id"].as_u64().unwrap() as u32;
+        let saved = s.timers().alarms(crate::timer::now_ms() as i64);
+        assert_eq!(
+            saved[0].device_id, "dev-b",
+            "a new alarm rings where it was made"
+        );
+        a.id = id;
+        let resp = respond(
+            &WyomingEvent::alarm_edit("delete", &a, "dev-b"),
+            &mem,
+            &s,
+            None,
+        );
+        assert_eq!(resp.data["ok"], json!(true));
+        let again = respond(
+            &WyomingEvent::alarm_edit("delete", &a, "dev-b"),
+            &mem,
+            &s,
+            None,
+        );
+        assert_eq!(again.data["ok"], json!(false));
+        let bad = respond(
+            &WyomingEvent::alarm_edit("rename", &a, "dev-b"),
+            &mem,
+            &s,
+            None,
+        );
+        assert_eq!(bad.data["ok"], json!(false));
     }
 
     #[tokio::test]

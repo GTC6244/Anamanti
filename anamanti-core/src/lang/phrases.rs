@@ -173,6 +173,27 @@ pub fn timer_adjusted(lang: Lang, added: bool, secs: u64) -> String {
     }
 }
 
+// ---------------------------------------------------------------- alarms (fast path)
+
+/// "Snoozing for 10 minutes." — a voice snooze of a ringing alarm.
+pub fn alarm_snoozed(lang: Lang, minutes: u32) -> String {
+    let d = duration(lang, u64::from(minutes) * 60);
+    match lang {
+        Lang::En => format!("Snoozing for {d}."),
+        Lang::PtBr => format!("Soneca de {d}."),
+        Lang::FrCa => format!("Rappel dans {d}."),
+    }
+}
+
+/// "Alarm off." — a voice stop of a ringing alarm.
+pub fn alarm_stopped(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Alarm off.",
+        Lang::PtBr => "Alarme desligado.",
+        Lang::FrCa => "Alarme arrêtée.",
+    }
+}
+
 // ---------------------------------------------------------------- clock
 
 /// "It's 3:45 PM." / "São 15 horas e 45 minutos."
@@ -250,13 +271,7 @@ const PT_MONTHS: [&str; 12] = [
 ];
 
 const FR_WEEKDAYS: [&str; 7] = [
-    "lundi",
-    "mardi",
-    "mercredi",
-    "jeudi",
-    "vendredi",
-    "samedi",
-    "dimanche",
+    "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche",
 ];
 
 const FR_MONTHS: [&str; 12] = [
@@ -544,7 +559,9 @@ pub fn name_reply(lang: Lang, r: NameReply<'_>) -> String {
         (Lang::FrCa, NameReply::UnknownVoice { display }) => {
             format!("Quel plaisir de vous rencontrer, {display}. Je ne connais pas encore votre voix. {hint}")
         }
-        (Lang::FrCa, NameReply::AlreadyKnown { known }) => format!("Oui, je sais. Bonjour, {known}!"),
+        (Lang::FrCa, NameReply::AlreadyKnown { known }) => {
+            format!("Oui, je sais. Bonjour, {known}!")
+        }
         (Lang::FrCa, NameReply::KnownAsOther { known }) => format!(
             "Je reconnais votre voix comme étant {known}. Si c'est faux, vous pouvez la renommer \
              dans Settings, People sur l'écran."
@@ -558,7 +575,9 @@ pub fn name_reply(lang: Lang, r: NameReply<'_>) -> String {
              change rien pour l'instant. {name}, vous pouvez ajouter d'autres échantillons de \
              voix dans Settings, People sur l'écran."
         ),
-        (Lang::FrCa, NameReply::Named { name }) => format!("Quel plaisir de vous rencontrer, {name}!"),
+        (Lang::FrCa, NameReply::Named { name }) => {
+            format!("Quel plaisir de vous rencontrer, {name}!")
+        }
     }
 }
 
@@ -765,7 +784,10 @@ mod tests {
             timer_set(Lang::FrCa, 600),
             "Minuterie réglée pour 10 minutes."
         );
-        assert_eq!(timer_remaining(Lang::FrCa, Some(60)), "Il reste une minute.");
+        assert_eq!(
+            timer_remaining(Lang::FrCa, Some(60)),
+            "Il reste une minute."
+        );
         assert_eq!(
             timers_cancelled(Lang::FrCa, false),
             "D'accord, j'ai annulé votre minuterie."
@@ -774,7 +796,10 @@ mod tests {
             time_now(Lang::FrCa, &at(2026, 10, 19, 15, 45)),
             "Il est 15 heures 45 minutes."
         );
-        assert_eq!(time_now(Lang::FrCa, &at(2026, 10, 19, 12, 0)), "Il est midi.");
+        assert_eq!(
+            time_now(Lang::FrCa, &at(2026, 10, 19, 12, 0)),
+            "Il est midi."
+        );
         assert_eq!(
             time_now(Lang::FrCa, &at(2026, 10, 19, 1, 0)),
             "Il est une heure."
@@ -788,7 +813,10 @@ mod tests {
             "Aujourd'hui, c'est dimanche le premier mars."
         );
         assert_eq!(remembered(Lang::FrCa), "D'accord, je vais m'en souvenir.");
-        assert_eq!(name_fact(Lang::FrCa, "Sam"), "Le nom de l'utilisateur est Sam");
+        assert_eq!(
+            name_fact(Lang::FrCa, "Sam"),
+            "Le nom de l'utilisateur est Sam"
+        );
         assert_eq!(
             who_am_i(Lang::FrCa, SpeakerResolution::Identified, Some("Sam")),
             "Vous êtes Sam."
@@ -797,7 +825,10 @@ mod tests {
         for code in [
             0, 1, 2, 3, 45, 51, 56, 61, 63, 65, 66, 71, 73, 75, 77, 80, 82, 85, 95, 96,
         ] {
-            assert_ne!(weather_description(Lang::FrCa, code), "conditions inconnues");
+            assert_ne!(
+                weather_description(Lang::FrCa, code),
+                "conditions inconnues"
+            );
         }
     }
 

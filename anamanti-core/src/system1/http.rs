@@ -217,6 +217,9 @@ pub fn device_state_fields(req: &DecisionRequest) -> Map<String, Value> {
     if let Some(screen) = req.screen.as_deref().filter(|s| !s.is_empty()) {
         m.insert("screen".to_string(), json!(screen));
     }
+    if req.timers.alarms_ringing > 0 {
+        m.insert("alarm_ringing".to_string(), json!(true));
+    }
     if req.timers.running > 0 {
         m.insert("timers_running".to_string(), json!(req.timers.running));
         if let Some(secs) = req.timers.next_remaining_secs {
@@ -485,6 +488,7 @@ mod tests {
                 ringing: 0,
                 next_remaining_secs: Some(90),
                 labels: vec![],
+                alarms_ringing: 0,
             },
             speaker: Default::default(),
         };

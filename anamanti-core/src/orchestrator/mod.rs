@@ -18,6 +18,7 @@
 //! so production dials TCP while tests wire in-memory mock servers — the turn
 //! logic is identical either way.
 
+mod alarm;
 mod camera;
 mod closing;
 mod home;
@@ -25,6 +26,7 @@ mod language;
 mod prompt;
 mod speech_out;
 mod system1_handlers;
+pub(crate) use system1_handlers::weather_summary;
 mod turn;
 mod vad_loop;
 
@@ -731,6 +733,16 @@ impl Pipeline {
             });
         }
 
+        // Alarm fast path (issue #212): "snooze" / "stop" while an alarm rings. Pure
+        // string match first, then the in-memory alarm list — nothing ringing, no cost.
+        if let Some((text, delivery)) = self.run_alarm_fast_path(ctx, transcript).await {
+            return Ok(Reply {
+                text,
+                memories_written,
+                delivery,
+            });
+        }
+
         // Home Assistant fast path (plans/HomeAssistantPlan.md): an imperative home
         // command ("turn off the office lights") is matched by string code against the
         // cached device catalog and carried out with one direct REST call — before
@@ -851,6 +863,12 @@ impl Pipeline {
                 .timers()
                 .prompt_block(ctx.device_ctx.device_id.as_deref(), crate::timer::now_ms()),
         );
+        // And every alarm (issue #212), so "what alarms do I have?" is answered from fact.
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&self.settings.timers().alarm_prompt_block(
+            ctx.device_ctx.device_id.as_deref(),
+            crate::timer::now_ms() as i64,
+        ));
         // Bilingual mode: name the reply language (empty in single-language mode, so the
         // prompt is unchanged there).
         system_prompt.push_str(&crate::lang::prompt_block(&ctx.runtime.language, &ctx.lang));
