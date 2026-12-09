@@ -136,8 +136,8 @@ impl WyomingConnection<BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tc
 
     /// [`Self::connect`], tried up to `attempts` times with `pause` between tries. Used
     /// by the voice turn: only the dial is retried (nothing has been sent yet, so the
-    /// Core can't see a turn twice). The error names how many dials failed and carries
-    /// the last one's cause.
+    /// Core can't see a turn twice). The error's outer message (what the UI shows)
+    /// names the host and how many dials failed; the chain carries the last one's cause.
     pub async fn connect_with_retry(
         endpoint: &WyomingEndpoint,
         format: AudioFormat,
@@ -159,7 +159,11 @@ impl WyomingConnection<BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tc
                     tokio::time::sleep(pause).await;
                     attempt += 1;
                 }
-                Err(e) => return Err(e.context(format!("{attempts} dial(s) failed"))),
+                Err(e) => {
+                    return Err(e.context(format!(
+                        "Wyoming host {endpoint}: {attempts} dial(s) failed"
+                    )))
+                }
             }
         }
     }
@@ -1190,8 +1194,11 @@ mod tests {
         else {
             panic!("nobody is listening");
         };
+        // The outer message alone (what the offline status shows) names the host.
+        let outer = err.to_string();
+        assert!(outer.contains(&endpoint.to_string()), "{outer}");
+        assert!(outer.contains("3 dial(s) failed"), "{outer}");
         let msg = format!("{err:#}");
-        assert!(msg.contains("3 dial(s) failed"), "{msg}");
         assert!(msg.contains("dialing Wyoming host"), "{msg}");
         // Two pauses between three refused dials: quick, not a timeout.
         assert!(started.elapsed() >= Duration::from_millis(60));
