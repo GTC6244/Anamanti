@@ -67,7 +67,8 @@ class DndQuickButton extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
         ),
-        if (dnd.active)
+        // The household quiet time is ended on the Core, not here.
+        if (dnd.active && dnd.reason != DndReason.quietTime)
           const PopupMenuItem(
             key: Key('dnd-quick-off'),
             value: _Choice.off,
@@ -226,6 +227,12 @@ class _LiveDnd extends StatelessWidget {
                     describeDnd(dnd),
                     key: const Key('settings-dnd-status'),
                   ),
+                  subtitle: dnd.reason == DndReason.quietTime
+                      ? const Text(
+                          'Set for every display on the Core (admin page, or say '
+                          '“end quiet time”).',
+                        )
+                      : null,
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -233,7 +240,7 @@ class _LiveDnd extends StatelessWidget {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      if (dnd.active)
+                      if (dnd.active && dnd.reason != DndReason.quietTime)
                         FilledButton.tonal(
                           key: const Key('settings-dnd-off'),
                           onPressed: () {
