@@ -519,7 +519,8 @@ fn featurize(
     let val_real = par_map(&val_takes, threads, cancel, |fx, i, clip| {
         hard_validation(fx, clip, &bank, &mut item_rng(seed, "val_real", i))
     })?;
-    let val_real_counts = write_windows(&feat.join("val_real.f16"), val_real.into_iter().flatten())?;
+    let val_real_counts =
+        write_windows(&feat.join("val_real.f16"), val_real.into_iter().flatten())?;
     store::write_json(&feat.join("val_real.json"), &val_real_counts)?;
 
     // Synthetic positives: every tenth held out.
@@ -548,7 +549,10 @@ fn featurize(
     let val_synth_w = par_map(&val_synth, threads, cancel, |fx, i, clip| {
         hard_validation(fx, clip, &bank, &mut item_rng(seed, "val_synth", i))
     })?;
-    let val_synth_counts = write_windows(&feat.join("val_synth.f16"), val_synth_w.into_iter().flatten())?;
+    let val_synth_counts = write_windows(
+        &feat.join("val_synth.f16"),
+        val_synth_w.into_iter().flatten(),
+    )?;
     store::write_json(&feat.join("val_synth.json"), &val_synth_counts)?;
 
     // Partial takes: each real and synthetic take cut at its word gap; each half

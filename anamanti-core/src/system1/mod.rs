@@ -1651,8 +1651,14 @@ mod tests {
         assert_eq!(parse_duration_secs_fr("soixante-dix secondes"), Some(70));
         assert_eq!(parse_duration_secs_fr("soixante-quinze secondes"), Some(75));
         assert_eq!(parse_duration_secs_fr("quatre-vingts minutes"), Some(4800));
-        assert_eq!(parse_duration_secs_fr("quatre-vingt-dix secondes"), Some(90));
-        assert_eq!(parse_duration_secs_fr("quatre-vingt-cinq secondes"), Some(85));
+        assert_eq!(
+            parse_duration_secs_fr("quatre-vingt-dix secondes"),
+            Some(90)
+        );
+        assert_eq!(
+            parse_duration_secs_fr("quatre-vingt-cinq secondes"),
+            Some(85)
+        );
         assert_eq!(parse_duration_secs_fr("cent vingt secondes"), Some(120));
         assert_eq!(parse_duration_secs_fr("cent cinquante secondes"), Some(150));
         assert_eq!(parse_duration_secs_fr("deux cents secondes"), Some(200));
@@ -1682,13 +1688,19 @@ mod tests {
             Some(-60)
         );
         assert_eq!(parse_timer_adjust_fr("diminue de 30 secondes"), Some(-30));
-        assert_eq!(parse_timer_adjust_fr("mets la minuterie à dix minutes"), None);
+        assert_eq!(
+            parse_timer_adjust_fr("mets la minuterie à dix minutes"),
+            None
+        );
         // "plus de"/"moins de" (more/less *than*) is a comparative, not an adjust — it
         // must not be read as "add"/"remove".
         assert_eq!(
             parse_timer_adjust_fr("mets une minuterie de plus de dix minutes"),
             None
         );
-        assert_eq!(parse_timer_adjust_fr("une minuterie de moins de deux minutes"), None);
+        assert_eq!(
+            parse_timer_adjust_fr("une minuterie de moins de deux minutes"),
+            None
+        );
     }
 }

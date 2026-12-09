@@ -626,8 +626,8 @@ pub fn parse_command_fr(text: &str) -> Option<MemoryCommand> {
     // French article/stopword is rejected (the turn then falls through, not stored).
     const NON_NAMES: &[&str] = &[
         "un", "une", "le", "la", "les", "des", "du", "de", "mon", "ma", "mes", "quand", "si",
-        "dès", "des", "plus", "tard", "que", "quoi", "comment", "où", "ou", "moi", "nous",
-        "vous", "ça", "ca",
+        "dès", "des", "plus", "tard", "que", "quoi", "comment", "où", "ou", "moi", "nous", "vous",
+        "ça", "ca",
     ];
     for p in [
         "je m'appelle ",
@@ -705,23 +705,67 @@ pub fn infer_memories_fr(text: &str) -> Vec<(MemoryKind, String)> {
     let lead = normalize_lead(text);
     let mut out = Vec::new();
     let rules: &[(&str, MemoryKind, &str)] = &[
-        ("mon nom est ", MemoryKind::Fact, "Le nom de l'utilisateur est {}"),
-        ("je m'appelle ", MemoryKind::Fact, "Le nom de l'utilisateur est {}"),
+        (
+            "mon nom est ",
+            MemoryKind::Fact,
+            "Le nom de l'utilisateur est {}",
+        ),
+        (
+            "je m'appelle ",
+            MemoryKind::Fact,
+            "Le nom de l'utilisateur est {}",
+        ),
         ("j'habite à ", MemoryKind::Fact, "L'utilisateur habite à {}"),
         ("j'habite ", MemoryKind::Fact, "L'utilisateur habite à {}"),
         ("je vis à ", MemoryKind::Fact, "L'utilisateur habite à {}"),
-        ("je viens de ", MemoryKind::Fact, "L'utilisateur vient de {}"),
+        (
+            "je viens de ",
+            MemoryKind::Fact,
+            "L'utilisateur vient de {}",
+        ),
         ("je suis de ", MemoryKind::Fact, "L'utilisateur vient de {}"),
-        ("mon travail est ", MemoryKind::Fact, "Le travail de l'utilisateur est {}"),
-        ("je travaille comme ", MemoryKind::Fact, "L'utilisateur travaille comme {}"),
-        ("je travaille à ", MemoryKind::Fact, "L'utilisateur travaille à {}"),
-        ("je n'aime pas ", MemoryKind::Preference, "L'utilisateur n'aime pas {}"),
-        ("je déteste ", MemoryKind::Preference, "L'utilisateur déteste {}"),
-        ("je deteste ", MemoryKind::Preference, "L'utilisateur déteste {}"),
+        (
+            "mon travail est ",
+            MemoryKind::Fact,
+            "Le travail de l'utilisateur est {}",
+        ),
+        (
+            "je travaille comme ",
+            MemoryKind::Fact,
+            "L'utilisateur travaille comme {}",
+        ),
+        (
+            "je travaille à ",
+            MemoryKind::Fact,
+            "L'utilisateur travaille à {}",
+        ),
+        (
+            "je n'aime pas ",
+            MemoryKind::Preference,
+            "L'utilisateur n'aime pas {}",
+        ),
+        (
+            "je déteste ",
+            MemoryKind::Preference,
+            "L'utilisateur déteste {}",
+        ),
+        (
+            "je deteste ",
+            MemoryKind::Preference,
+            "L'utilisateur déteste {}",
+        ),
         ("j'adore ", MemoryKind::Preference, "L'utilisateur adore {}"),
         ("j'aime ", MemoryKind::Preference, "L'utilisateur aime {}"),
-        ("je préfère ", MemoryKind::Preference, "L'utilisateur préfère {}"),
-        ("je prefere ", MemoryKind::Preference, "L'utilisateur préfère {}"),
+        (
+            "je préfère ",
+            MemoryKind::Preference,
+            "L'utilisateur préfère {}",
+        ),
+        (
+            "je prefere ",
+            MemoryKind::Preference,
+            "L'utilisateur préfère {}",
+        ),
     ];
     for (prefix, kind, template) in rules {
         if let Some(tail) = tail_after_prefix(text, &lead, prefix) {
@@ -971,7 +1015,9 @@ mod tests {
         );
         assert_eq!(
             parse_command_fr("oublie que le dentiste est mardi"),
-            Some(MemoryCommand::ForgetMatching("le dentiste est mardi".to_string()))
+            Some(MemoryCommand::ForgetMatching(
+                "le dentiste est mardi".to_string()
+            ))
         );
         assert_eq!(
             parse_command_fr("Je m'appelle Paul."),
@@ -992,7 +1038,10 @@ mod tests {
         // "appelle-moi …" + a non-name is not a naming command.
         assert_eq!(parse_command_fr("appelle-moi un taxi"), None);
         assert_eq!(parse_command_fr("appelle-moi quand c'est prêt"), None);
-        assert_eq!(parse_command_fr("Qui suis-je?"), Some(MemoryCommand::WhoAmI));
+        assert_eq!(
+            parse_command_fr("Qui suis-je?"),
+            Some(MemoryCommand::WhoAmI)
+        );
         assert_eq!(
             parse_command_fr("Hé, est-ce que tu sais qui je suis?"),
             Some(MemoryCommand::WhoAmI)
@@ -1017,16 +1066,25 @@ mod tests {
     fn french_inferred_capture_is_stored_as_spoken() {
         assert_eq!(
             infer_memories_fr("J'habite à Montréal."),
-            vec![(MemoryKind::Fact, "L'utilisateur habite à Montréal".to_string())]
+            vec![(
+                MemoryKind::Fact,
+                "L'utilisateur habite à Montréal".to_string()
+            )]
         );
         // Typographic apostrophe folds to ASCII before matching.
         assert_eq!(
             infer_memories_fr("J\u{2019}habite à Québec."),
-            vec![(MemoryKind::Fact, "L'utilisateur habite à Québec".to_string())]
+            vec![(
+                MemoryKind::Fact,
+                "L'utilisateur habite à Québec".to_string()
+            )]
         );
         assert_eq!(
             infer_memories_fr("J'aime la poutine"),
-            vec![(MemoryKind::Preference, "L'utilisateur aime la poutine".to_string())]
+            vec![(
+                MemoryKind::Preference,
+                "L'utilisateur aime la poutine".to_string()
+            )]
         );
         assert_eq!(
             infer_memories_fr("Ma couleur préférée est le bleu."),
