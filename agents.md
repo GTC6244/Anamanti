@@ -89,10 +89,15 @@ current STT engine and the current memory embedder, and English must not regress
 on English non-regression + pt parity). Core-only: the Display is left as is (English chrome;
 streamed text may be pt), and the weather screen + ambient push stay English. System-1 handles pt
 after Phase 2 calibration), and
-[`TimersPlan.md`](./plans/TimersPlan.md) (timers owned by the Core: one saved household
-list, pushed to every display over its notify channel and listed in every System-2 prompt;
-a timer rings on the display it was set from unless another is named, and any display can
-query, adjust or turn off any timer), and
+[`TimersPlan.md`](./plans/TimersPlan.md) (timers and wake-up alarms owned by the Core: one
+saved household list, pushed to every display over its `role=timers` channel and listed in
+every System-2 prompt; a timer rings on the display it was set from unless another is named,
+and any display can query, adjust or turn off any timer. **Alarms** (issue #212) ride the same
+list and channel: a time of day + repeat days, ringing on the Bedroom display by default; the
+display schedules and rings them itself from the shared DST-correct rule in
+`anamanti-protocol/src/alarm.rs` and a list saved on the device, so they ring with the Core off;
+snooze/stop by voice is a zero-model fast path, and an optional templated morning briefing
+follows a stop), and
 [`CameraPlan.md`](./plans/CameraPlan.md) (live NVR camera view: a pre-System-1 camera fast
 path + `show_camera`/`close_camera` → the `anamanti-camera` frame on the speaking display;
 the device fetches the RTSP URL via `anamanti-get-camera-stream` and plays it through the
@@ -372,7 +377,8 @@ anamanti-core/scripts/build-webui-css.sh
 # The COMPANION API (the phone app, anamanti-companion/) is a SEPARATE LAN listener,
 # companion_addr (default 0.0.0.0:8740, "off"/"none" disables), its port advertised in
 # the mDNS TXT record as `companion_port`. It reuses the same route table but answers
-# ONLY webconfig::COMPANION_ROUTES (/overview.json, /music/nowplaying.json, /timers.json),
+# ONLY webconfig::COMPANION_ROUTES (/overview.json, /music/nowplaying.json, /timers.json —
+# which also carries the household `alarms`),
 # GET only (else 405), and refuses any request with an Origin header (403). No auth by
 # owner decision (2026-10-22): it is read-only. Add pairing BEFORE giving it any write.
 # Memory list/delete for the phone go over the existing Wyoming memory frames, as the
@@ -451,8 +457,8 @@ anamanti-core/scripts/build-webui-css.sh
 #   db_path / chatlog_path / promptlog_path / helix_path / settings_path / timers_path /
 #   audio_dump_dir
 #     (settings_path is the runtime OVERLAY file — see below; "off"/"none" disables persistence.
-#     timers_path, default anamanti_timers.json, saves the household timer list —
-#     plans/TimersPlan.md; "off"/"none" keeps it in memory only)
+#     timers_path, default anamanti_timers.json, saves the household timers AND alarms (and
+#     each display's room) — plans/TimersPlan.md; "off"/"none" keeps them in memory only)
 #   system_prompt / home_address / weather_units / turn_timeout_secs / memory_backend
 #     (home_address is a discrete-field object {address1,address2,city,state,postal,country};
 #     directions + nearby-places geocode the full combined address, weather + the prompt's
@@ -935,13 +941,16 @@ Android toolchain again.
   transcript + TTS audio. Frame types/constructors/decoders are defined **once**, in
   the shared `anamanti-protocol` crate — never copied into either side's `protocol.rs`.
 - **Turn order (fast paths first):** `respond_and_speak` tries, in order, the explicit
-  memory command (`parse_command_in`), the **Home Assistant fast path**
-  (`orchestrator/home.rs`), **System-1**, then System-2 (recall + LLM). A new zero-model
+  memory command (`parse_command_in`), the **alarm fast path** (`orchestrator/alarm.rs`:
+  snooze/stop while an alarm rings, issue #212), the **Home Assistant fast path**
+  (`orchestrator/home.rs`), the camera fast path, **System-1**, then System-2 (recall + LLM). A new zero-model
   fast path belongs before System-1 and must reject non-matching turns with pure string
   code (no I/O) so ordinary turns pay nothing.
 - **Both languages must keep working (bilingual, `plans/BilingualPlan.md`):** every spoken
   canned reply goes through `lang::phrases` (the `Lang::En` arm is the exact English
-  text — never a literal in a spoken path); a new fast path gets a Portuguese phrase table
+  text — never a literal in a spoken path), including out-of-band speech with no turn
+  behind it (the alarm's morning briefing), which speaks the household's `language.default`
+  through `Pipeline::announce_in`; a new fast path gets a Portuguese phrase table
   and tries every enabled language (`orchestrator::language::phrase_order`), calling
   `phrase_matched` with the language that matched; a new System-1 intent is English-only
   until it passes `tests/system1_calibration.rs::calibrate_portuguese` and is added to
@@ -960,7 +969,10 @@ Android toolchain again.
   (`AppSettings.nightWindow`, also used by the covered-camera schedule). A feature that
   must stay quiet at night asks `AssistantController.inSleepHours` /
   `AssistantState.sleepActive`; a gentle wake-up calls
-  `ScreenBrightnessController.startSunrise()`. Never re-derive "is it night" or re-light
+  `ScreenBrightnessController.startSunrise()`. The alarm clock (#212) picks the bedroom
+  display from these rooms (`TimerService::display_room_seen`, saved with the timers) and
+  lifts sleep hours through `AssistantState.alarmRinging` / `alarmSunrise` — a feature that
+  must wake the room adds to those getters, never re-lights the screen itself. Never re-derive "is it night" or re-light
   the screen from camera presence during sleep hours — `effectivePresent` and
   `sleepFace` already resolve it. The screen never truly sleeps (`FLAG_KEEP_SCREEN_ON`
   keeps the mic alive), so "dark" means the lowest backlight + a black frame. On the

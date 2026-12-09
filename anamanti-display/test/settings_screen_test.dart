@@ -1018,6 +1018,12 @@ void main() {
     await tester.tap(find.byKey(const Key('settings-menu-pair-phone')));
     await tester.pumpAndSettle();
     expect(find.text('Link a phone'), findsWidgets);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    // Alarms (issue #212): the household alarm list, empty without an engine.
+    await tester.tap(find.byKey(const Key('settings-menu-alarms')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('alarms-empty')), findsOneWidget);
   });
 
   testWidgets(
@@ -1374,4 +1380,5 @@ WakeWordEvent _event(
   placeJson: '',
   recipeAction: '',
   enrollJson: '',
+  alarmsJson: '',
 );

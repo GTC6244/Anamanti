@@ -59,6 +59,13 @@ pub enum DeviceAction {
         ids: Vec<u32>,
         delta_secs: i64,
     },
+    /// Snooze the ringing alarm a voice "snooze" means
+    /// ([`crate::timer::TimerService::voice_alarm_action`]) for `minutes` (0 = the
+    /// alarm's own snooze length). Core-side, like the timer actions.
+    SnoozeAlarm { minutes: u32 },
+    /// Turn off the ringing (or this display's snoozed) alarm a voice "stop" means. A
+    /// repeating alarm keeps its next occurrence.
+    StopAlarm,
     /// Show a parsed recipe on the display's "recipe mode" screen (Overview /
     /// Ingredients / Steps tabs). The device owns the resulting screen state until
     /// dismissed, so this is fire-and-forget like the timer actions.

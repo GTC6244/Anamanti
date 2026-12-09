@@ -59,7 +59,35 @@ pub struct Channel {
 /// and on each change; changes that land while a write is in flight coalesce.
 pub struct Outbound {
     pub changes: watch::Receiver<()>,
-    pub frame: Box<dyn Fn() -> WyomingEvent + Send + Sync>,
+    pub frames: Box<dyn Fn() -> Vec<WyomingEvent> + Send + Sync>,
+}
+
+impl Outbound {
+    /// One report from several: all their frames are sent (in order) whenever any of
+    /// them changes. Spawns a small forwarder per report on the current runtime, so call
+    /// it from inside the channel's runtime.
+    pub fn merge(reports: Vec<Outbound>) -> Outbound {
+        let (tx, rx) = watch::channel(());
+        let tx = Arc::new(tx);
+        let mut builders = Vec::with_capacity(reports.len());
+        for Outbound {
+            mut changes,
+            frames,
+        } in reports
+        {
+            builders.push(frames);
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    tx.send_replace(());
+                }
+            });
+        }
+        Outbound {
+            changes: rx,
+            frames: Box::new(move || builders.iter().flat_map(|b| b()).collect()),
+        }
+    }
 }
 
 /// Run `channel` until `running` is cleared or the consumer goes away. Every frame
@@ -209,17 +237,20 @@ async fn outbound_changed(changes: &mut Option<watch::Receiver<()>>) -> bool {
     }
 }
 
-/// Build and write the outbound report's current frame (bounded by [`WRITE_TIMEOUT`]).
+/// Build and write the outbound report's current frames (each bounded by
+/// [`WRITE_TIMEOUT`]).
 async fn send_outbound(
     writer: &mut tokio::net::tcp::OwnedWriteHalf,
     out: &Outbound,
     label: &str,
 ) -> Result<()> {
-    let frame = (out.frame)();
-    tokio::time::timeout(WRITE_TIMEOUT, protocol::write_event(writer, &frame))
-        .await
-        .with_context(|| format!("sending {} ({label}) timed out", frame.event_type))?
-        .with_context(|| format!("sending {} ({label})", frame.event_type))
+    for frame in (out.frames)() {
+        tokio::time::timeout(WRITE_TIMEOUT, protocol::write_event(writer, &frame))
+            .await
+            .with_context(|| format!("sending {} ({label}) timed out", frame.event_type))?
+            .with_context(|| format!("sending {} ({label})", frame.event_type))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -298,7 +329,7 @@ mod tests {
                 hello: WyomingEvent::hello("dev-1", "", "Kitchen"),
                 outbound: Some(Outbound {
                     changes: rx,
-                    frame: Box::new(move || report_frame(frame_id.load(Ordering::SeqCst))),
+                    frames: Box::new(move || vec![report_frame(frame_id.load(Ordering::SeqCst))]),
                 }),
             },
         );

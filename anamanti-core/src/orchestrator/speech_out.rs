@@ -136,7 +136,9 @@ pub(crate) fn device_action_event(action: &DeviceAction) -> Option<WyomingEvent>
         DeviceAction::SetPersonality { .. }
         | DeviceAction::StartTimer { .. }
         | DeviceAction::CancelTimer { .. }
-        | DeviceAction::AdjustTimer { .. } => return None,
+        | DeviceAction::AdjustTimer { .. }
+        | DeviceAction::SnoozeAlarm { .. }
+        | DeviceAction::StopAlarm => return None,
         DeviceAction::ShowRecipe(recipe) => {
             WyomingEvent::recipe(serde_json::to_value(recipe).unwrap_or(serde_json::Value::Null))
         }
@@ -224,6 +226,26 @@ where
                 "cancelled {} timer(s) (label {label:?}, ids {ids:?})",
                 gone.len()
             );
+            return Ok(());
+        }
+        DeviceAction::SnoozeAlarm { minutes } => {
+            let changed = timers.voice_alarm_action(
+                crate::wyoming::protocol::AlarmAction::Snooze,
+                *minutes,
+                device_id,
+                now as i64,
+            );
+            log::info!("snoozed {} alarm(s) by voice", changed.len());
+            return Ok(());
+        }
+        DeviceAction::StopAlarm => {
+            let changed = timers.voice_alarm_action(
+                crate::wyoming::protocol::AlarmAction::Stop,
+                0,
+                device_id,
+                now as i64,
+            );
+            log::info!("stopped {} alarm(s) by voice", changed.len());
             return Ok(());
         }
         DeviceAction::AdjustTimer {
@@ -737,5 +759,51 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(settings.timers().list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn alarm_actions_snooze_then_stop_the_ringing_alarm() {
+        use chrono::Timelike;
+        let settings = crate::settings::SharedSettings::fixed(
+            std::sync::Arc::new(crate::llm::mock::MockLlm::default()),
+            "mock",
+            None,
+        );
+        // A one-off alarm for this very minute, set two minutes ago: ringing now.
+        let now = chrono::Local::now();
+        let alarm = crate::wyoming::protocol::SharedAlarm::new(
+            0,
+            now.hour() as u8,
+            now.minute() as u8,
+            0,
+            now.timestamp_millis() - 120_000,
+        );
+        let timers = settings.timers();
+        let a = timers
+            .add_alarm(alarm, "dev-b", now.timestamp_millis() - 120_000)
+            .unwrap();
+        let mut wire: Vec<u8> = Vec::new();
+        apply_device_action(
+            &DeviceAction::SnoozeAlarm { minutes: 5 },
+            &mut wire,
+            &settings,
+            Some("dev-k"),
+        )
+        .await
+        .unwrap();
+        let list = timers.alarms(crate::timer::now_ms() as i64);
+        assert!(list[0].snoozed_until_ms > now.timestamp_millis(), "snoozed");
+        apply_device_action(
+            &DeviceAction::StopAlarm,
+            &mut wire,
+            &settings,
+            Some("dev-b"),
+        )
+        .await
+        .unwrap();
+        let list = timers.alarms(crate::timer::now_ms() as i64);
+        assert_eq!(list[0].id, a.id);
+        assert!(!list[0].enabled, "a stopped one-off is off");
+        assert!(wire.is_empty(), "alarms never write to the turn socket");
     }
 }

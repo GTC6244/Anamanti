@@ -1,25 +1,37 @@
 //! Persistent timers channel (`role=timers`, `plans/TimersPlan.md`): the Core owns every
-//! timer and sends the household list (`anamanti-timers`) on connect and on every
-//! change; this display sends its "Cancel timer" dismissals back up
-//! (`anamanti-timer-dismiss`, an [`Outbound`] resent after every reconnect until the
-//! Core confirms them). The connection, registration and reconnect logic is the shared
-//! [`super::push_channel`] driver; this module only picks the list out.
+//! timer and alarm and sends the household lists (`anamanti-timers`, `anamanti-alarms`)
+//! on connect and on every change; this display sends its "Cancel timer" dismissals and
+//! its alarm snoozes/stops back up (`anamanti-timer-dismiss`, `anamanti-alarm-actions`,
+//! [`Outbound`]s resent after every reconnect until the Core confirms them). The
+//! connection, registration and reconnect logic is the shared [`super::push_channel`]
+//! driver; this module only picks the lists out.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::discovery::EndpointCache;
-use super::protocol::{SharedTimer, WyomingEvent};
+use super::protocol::{SharedAlarm, SharedTimer, WyomingEvent};
 use super::push_channel::{self, Channel, Outbound};
 
-/// The household timer list from an `anamanti-timers` frame, or `None` for any other.
-pub fn decode(ev: &WyomingEvent) -> Option<Vec<SharedTimer>> {
+/// One list the Core pushed on the timers channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TimersPush {
+    Timers(Vec<SharedTimer>),
+    Alarms(Vec<SharedAlarm>),
+}
+
+/// The household timer or alarm list from an `anamanti-timers` / `anamanti-alarms`
+/// frame, or `None` for any other.
+pub fn decode(ev: &WyomingEvent) -> Option<TimersPush> {
     ev.shared_timers()
+        .map(TimersPush::Timers)
+        .or_else(|| ev.shared_alarms().map(TimersPush::Alarms))
 }
 
 /// Run the timers channel until `running` is cleared or the consumer goes away. Each
-/// list is handed to `on_list`; `dismissals` is kept current up the same socket.
+/// list is handed to `on_list`; the `reports` (dismissals, alarm actions) are kept
+/// current up the same socket.
 #[allow(clippy::too_many_arguments)]
 pub async fn run<F>(
     cache: &EndpointCache,
@@ -28,15 +40,15 @@ pub async fn run<F>(
     device_id: String,
     device_name: String,
     running: Arc<AtomicBool>,
-    dismissals: Outbound,
+    reports: Vec<Outbound>,
     on_list: F,
 ) where
-    F: FnMut(Vec<SharedTimer>) -> bool,
+    F: FnMut(TimersPush) -> bool,
 {
     let channel = Channel {
         label: "timers",
         hello: WyomingEvent::hello_timers(device_id, "", device_name),
-        outbound: Some(dismissals),
+        outbound: Some(Outbound::merge(reports)),
     };
     push_channel::run(
         cache,
@@ -56,7 +68,14 @@ mod tests {
 
     #[test]
     fn picks_out_the_timer_list() {
-        assert_eq!(decode(&WyomingEvent::timers(&[])), Some(vec![]));
+        assert_eq!(
+            decode(&WyomingEvent::timers(&[])),
+            Some(TimersPush::Timers(vec![]))
+        );
+        assert_eq!(
+            decode(&WyomingEvent::alarms(&[])),
+            Some(TimersPush::Alarms(vec![]))
+        );
         assert_eq!(decode(&WyomingEvent::notify("1", "info", "Hi", "")), None);
     }
 }

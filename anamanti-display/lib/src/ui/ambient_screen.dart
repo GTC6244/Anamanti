@@ -31,6 +31,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'package:anamanti_display/src/engine/agenda_data.dart';
+import 'package:anamanti_display/src/engine/alarm_data.dart';
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
 import 'package:anamanti_display/src/engine/notification_controller.dart';
 import 'package:anamanti_display/src/engine/update_controller.dart';
@@ -47,6 +48,7 @@ import 'package:anamanti_display/src/ui/recipe_view.dart';
 import 'package:anamanti_display/src/ui/update_banner.dart';
 import 'package:anamanti_display/src/ui/slideshow_view.dart';
 import 'package:anamanti_display/src/ui/status_indicator.dart';
+import 'package:anamanti_display/src/ui/alarm_ringing_view.dart';
 import 'package:anamanti_display/src/ui/timers_overlay.dart';
 import 'package:anamanti_display/src/ui/weather_icons.dart';
 import 'package:anamanti_display/src/ui/place_view.dart';
@@ -62,6 +64,7 @@ class AmbientScreen extends StatelessWidget {
     this.updates,
     this.onOpenSettings,
     this.onTalk,
+    this.onOpenAlarms,
     this.listeningRingEnabled = true,
     this.ringReactivity = 1.0,
     this.ringAttack = 0.65,
@@ -108,6 +111,10 @@ class AmbientScreen extends StatelessWidget {
   /// on the mic button, and on a tap while a reply is playing (a barge-in). When null
   /// no touch-to-talk gesture or button exists.
   final VoidCallback? onTalk;
+
+  /// Opens the alarm list (issue #212) — a tap on the clock face's next alarm. When
+  /// null the alarm slot isn't tappable.
+  final VoidCallback? onOpenAlarms;
 
   @override
   Widget build(BuildContext context) {
@@ -212,6 +219,13 @@ class AmbientScreen extends StatelessWidget {
             // gesture arena gives a moving finger to the drag and a short touch to the
             // tap). While the assistant's reply is audible, any tap barges in instead.
             final talk = onTalk;
+            // The alarm clock (issue #212): a ringing alarm takes the whole screen; a
+            // snoozed one leaves a small reminder (held to turn it off).
+            final ringingAlarm = state.ringingAlarm;
+            AlarmModel? snoozedAlarm;
+            for (final a in state.alarms) {
+              if (a.own && a.snoozed) snoozedAlarm ??= a;
+            }
             final replyAudible =
                 state.audioPlaying || state.phase == TurnPhase.speaking;
             return GestureDetector(
@@ -535,8 +549,10 @@ class AmbientScreen extends StatelessWidget {
                   ),
 
                   // Clock face idle screen (issue #211): the big clock with the date and
-                  // the status icons, at full strength while someone is here.
+                  // the status icons, at full strength while someone is here. Its next-alarm
+                  // icon opens the alarm list (#212).
                   IgnorePointer(
+                    ignoring: !clockFaceVisible || onOpenAlarms == null,
                     child: AnimatedOpacity(
                       key: const Key('clock-face'),
                       opacity: clockFaceVisible ? 1 : 0,
@@ -547,6 +563,7 @@ class AmbientScreen extends StatelessWidget {
                                 large: true,
                                 alpha: 0.92,
                                 status: clockStatus,
+                                onAlarmTap: onOpenAlarms,
                               ),
                             )
                           : const SizedBox.shrink(),
@@ -689,6 +706,20 @@ class AmbientScreen extends StatelessWidget {
                     ),
                   ),
 
+                  // A snoozed alarm's reminder, top-center under the timer badge.
+                  if (snoozedAlarm != null && ringingAlarm == null && !sleeping)
+                    Positioned(
+                      top: 72,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: SnoozedAlarmChip(
+                          alarm: snoozedAlarm,
+                          onStop: () => assistant.stopAlarm(snoozedAlarm!.id),
+                        ),
+                      ),
+                    ),
+
                   // Sleep hours (issue #211), above everything: fully black, the warm red
                   // clock, or — after a touch — the very dim clock that fades back. It takes
                   // touches (so a tap in the dark can't press anything underneath); the app
@@ -749,6 +780,19 @@ class AmbientScreen extends StatelessWidget {
                       ),
                     ),
                   ),
+
+                  // A ringing alarm (issue #212), above everything: a big Snooze, and a
+                  // Stop that needs a hold or a swipe. A ringing alarm already ends the
+                  // sleep face (it lights the screen), so nothing hides it.
+                  if (ringingAlarm != null)
+                    Positioned.fill(
+                      child: AlarmRingingView(
+                        key: ValueKey('alarm-ringing-${ringingAlarm.id}'),
+                        alarm: ringingAlarm,
+                        onSnooze: () => assistant.snoozeAlarm(ringingAlarm.id),
+                        onStop: () => assistant.stopAlarm(ringingAlarm.id),
+                      ),
+                    ),
                 ],
               ),
             );
@@ -833,7 +877,11 @@ class _AmbientClock extends StatefulWidget {
     this.color = Colors.white,
     this.alpha = 0.5,
     this.showDate = true,
+    this.onAlarmTap,
   });
+
+  /// A tap on the next-alarm status item (opens the alarm list), or null.
+  final VoidCallback? onAlarmTap;
 
   /// Render the large centered variant.
   final bool large;
@@ -1007,7 +1055,15 @@ class _AmbientClockState extends State<_AmbientClock> {
     final event = status.nextEvent;
     return [
       if (alarm != null && alarm.isAfter(now))
-        item(const Key('clock-status-alarm'), Icons.alarm, _fmt(alarm)),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onAlarmTap,
+          child: item(
+            const Key('clock-status-alarm'),
+            Icons.alarm,
+            _fmt(alarm),
+          ),
+        ),
       if (weather != null)
         item(
           const Key('clock-status-weather'),

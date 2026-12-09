@@ -124,6 +124,8 @@ struct Shared {
 /// Owns the tokio runtime and the shared turn state.
 pub struct Network {
     runtime: Runtime,
+    /// The alarm clock's watch loop on this runtime (stopped with the engine).
+    alarms: tokio::task::AbortHandle,
     shared: Arc<Shared>,
 }
 
@@ -182,9 +184,22 @@ impl Network {
         // Publish it so the Core's timer list (notify channel) and the display's "Cancel
         // timer" button reach it.
         crate::engine::timer::set_manager(Some(timers));
+        // The alarm clock (issue #212): schedules and rings this display's alarms from
+        // the saved list, on this runtime, with the same sink, speaker and Core path.
+        let alarms = crate::engine::alarm::AlarmManager::new(
+            sink.clone(),
+            playback.clone(),
+            runtime.handle().clone(),
+            cache.clone(),
+            discovery_timeout,
+            orchestrator_key.clone(),
+            active.clone(),
+        )
+        .spawn();
 
         Ok(Self {
             runtime,
+            alarms,
             shared: Arc::new(Shared {
                 sink,
                 cache,
@@ -269,6 +284,7 @@ impl Network {
 impl Drop for Network {
     fn drop(&mut self) {
         crate::engine::timer::set_manager(None);
+        self.alarms.abort();
         // Signal any in-flight turn to stop forwarding + restart, then let the
         // runtime drop abort outstanding tasks. `shutdown_background` (implicit on
         // `Runtime` drop) avoids blocking the engine thread on a parked socket read.

@@ -173,6 +173,251 @@ pub fn timer_adjusted(lang: Lang, added: bool, secs: u64) -> String {
     }
 }
 
+// ---------------------------------------------------------------- alarms (fast path)
+
+/// "Snoozing for 10 minutes." — a voice snooze of a ringing alarm.
+pub fn alarm_snoozed(lang: Lang, minutes: u32) -> String {
+    let d = duration(lang, u64::from(minutes) * 60);
+    match lang {
+        Lang::En => format!("Snoozing for {d}."),
+        Lang::PtBr => format!("Soneca de {d}."),
+        Lang::FrCa => format!("Rappel dans {d}."),
+    }
+}
+
+/// "Alarm off." — a voice stop of a ringing alarm.
+pub fn alarm_stopped(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Alarm off.",
+        Lang::PtBr => "Alarme desligado.",
+        Lang::FrCa => "Alarme arrêtée.",
+    }
+}
+
+// ---------------------------------------------------------------- morning briefing
+
+/// A clock time as spoken inside a sentence: "6:45 AM" / "6 horas e 45" / "6 heures 45".
+pub fn clock_time(lang: Lang, hour: u8, minute: u8) -> String {
+    match lang {
+        Lang::En => crate::timer::alarm::spoken_time(hour, minute),
+        Lang::PtBr => {
+            let hours = match hour {
+                0 => "meia-noite".to_string(),
+                1 => "uma hora".to_string(),
+                2 => "duas horas".to_string(),
+                12 => "meio-dia".to_string(),
+                21 => "vinte e uma horas".to_string(),
+                22 => "vinte e duas horas".to_string(),
+                n => format!("{n} horas"),
+            };
+            match minute {
+                0 => hours,
+                m => format!("{hours} e {m}"),
+            }
+        }
+        Lang::FrCa => {
+            let hours = match hour {
+                0 => "minuit".to_string(),
+                12 => "midi".to_string(),
+                1 => "une heure".to_string(),
+                n => format!("{n} heures"),
+            };
+            match minute {
+                0 => hours,
+                m => format!("{hours} {m}"),
+            }
+        }
+    }
+}
+
+/// "at 6:45 AM" / "às 6 horas e 45" (à uma hora, ao meio-dia) / "à 6 heures 45".
+pub fn at_clock_time(lang: Lang, hour: u8, minute: u8) -> String {
+    let t = clock_time(lang, hour, minute);
+    match lang {
+        Lang::En => format!("at {t}"),
+        Lang::PtBr => match hour {
+            12 => format!("ao {t}"),
+            0 | 1 => format!("à {t}"),
+            _ => format!("às {t}"),
+        },
+        Lang::FrCa => format!("à {t}"),
+    }
+}
+
+/// When an alarm next rings, from `days_ahead` (0 = today) and its local date/time:
+/// "tomorrow at 7 AM", "on Friday at 7 AM", "on December 24 at 7 AM" (and pt/fr).
+pub fn alarm_when(
+    lang: Lang,
+    days_ahead: i64,
+    date: chrono::NaiveDate,
+    hour: u8,
+    minute: u8,
+) -> String {
+    let at = at_clock_time(lang, hour, minute);
+    let wd = date.weekday().num_days_from_monday() as usize;
+    let month = date.month0() as usize;
+    match (lang, days_ahead) {
+        (Lang::En, 0) => format!("today {at}"),
+        (Lang::En, 1) => format!("tomorrow {at}"),
+        (Lang::En, 2..=6) => format!("on {} {at}", date.format("%A")),
+        (Lang::En, _) => format!("on {} {at}", date.format("%B %-d")),
+        (Lang::PtBr, 0) => format!("hoje {at}"),
+        (Lang::PtBr, 1) => format!("amanhã {at}"),
+        (Lang::PtBr, 2..=6) => {
+            // Sábado and domingo are masculine: "no sábado", but "na segunda-feira".
+            let article = if wd >= 5 { "no" } else { "na" };
+            format!("{article} {} {at}", PT_WEEKDAYS[wd])
+        }
+        (Lang::PtBr, _) => format!("em {} de {} {at}", date.day(), PT_MONTHS[month]),
+        (Lang::FrCa, 0) => format!("aujourd'hui {at}"),
+        (Lang::FrCa, 1) => format!("demain {at}"),
+        (Lang::FrCa, 2..=6) => format!("{} {at}", FR_WEEKDAYS[wd]),
+        (Lang::FrCa, _) => format!("le {} {} {at}", date.day(), FR_MONTHS[month]),
+    }
+}
+
+/// The briefing's opening: "Good morning. It's 7 AM on Tuesday, December 8."
+pub fn briefing_greeting<Tz: TimeZone>(lang: Lang, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let (h, m) = (now.hour() as u8, now.minute() as u8);
+    let wd = now.weekday().num_days_from_monday() as usize;
+    let month = now.month0() as usize;
+    match lang {
+        Lang::En => {
+            let greeting = match h {
+                0..=11 => "Good morning",
+                12..=17 => "Good afternoon",
+                _ => "Good evening",
+            };
+            format!(
+                "{greeting}. It's {} on {}.",
+                clock_time(lang, h, m),
+                now.format("%A, %B %-d")
+            )
+        }
+        Lang::PtBr => {
+            let greeting = match h {
+                0..=11 => "Bom dia",
+                12..=17 => "Boa tarde",
+                _ => "Boa noite",
+            };
+            let verb = if matches!(h, 0 | 1 | 12) {
+                "É"
+            } else {
+                "São"
+            };
+            let day = match now.day() {
+                1 => "primeiro".to_string(),
+                d => d.to_string(),
+            };
+            format!(
+                "{greeting}. {verb} {}, {}, {day} de {}.",
+                clock_time(lang, h, m),
+                PT_WEEKDAYS[wd],
+                PT_MONTHS[month]
+            )
+        }
+        Lang::FrCa => {
+            let greeting = match h {
+                0..=17 => "Bonjour",
+                _ => "Bonsoir",
+            };
+            let day = match now.day() {
+                1 => "premier".to_string(),
+                d => d.to_string(),
+            };
+            format!(
+                "{greeting}. Il est {}, {} le {day} {}.",
+                clock_time(lang, h, m),
+                FR_WEEKDAYS[wd],
+                FR_MONTHS[month]
+            )
+        }
+    }
+}
+
+/// One calendar item in the briefing: "Dentist at 9:30 AM" (all-day items: the title).
+pub fn briefing_event(lang: Lang, summary: &str, at: Option<(u8, u8)>) -> String {
+    match at {
+        None => summary.to_string(),
+        Some((h, m)) => format!("{summary} {}", at_clock_time(lang, h, m)),
+    }
+}
+
+/// "a, b, and c" / "a, b e c" / "a, b et c".
+fn spoken_list(lang: Lang, items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => match lang {
+            Lang::En => format!("{}, and {last}", init.join(", ")),
+            Lang::PtBr => format!("{} e {last}", init.join(", ")),
+            Lang::FrCa => format!("{} et {last}", init.join(", ")),
+        },
+    }
+}
+
+/// "On the calendar today: Dentist at 9:30 AM, and Swim at 4 PM." (`None` when empty).
+pub fn briefing_calendar(lang: Lang, items: &[String]) -> Option<String> {
+    if items.is_empty() {
+        return None;
+    }
+    let list = spoken_list(lang, items);
+    Some(match lang {
+        Lang::En => format!("On the calendar today: {list}."),
+        Lang::PtBr => format!("Na agenda de hoje: {list}."),
+        Lang::FrCa => format!("À l'agenda aujourd'hui: {list}."),
+    })
+}
+
+/// "You have one timer running." (`None` for none).
+pub fn briefing_timers(lang: Lang, n: usize) -> Option<String> {
+    Some(match (lang, n) {
+        (_, 0) => return None,
+        (Lang::En, 1) => "You have one timer running.".to_string(),
+        (Lang::En, n) => format!("You have {n} timers running."),
+        (Lang::PtBr, 1) => "Você tem um temporizador ativo.".to_string(),
+        (Lang::PtBr, n) => format!("Você tem {n} temporizadores ativos."),
+        (Lang::FrCa, 1) => "Vous avez une minuterie en cours.".to_string(),
+        (Lang::FrCa, n) => format!("Vous avez {n} minuteries en cours."),
+    })
+}
+
+/// One alarm still to come today: "the gym alarm at 5:30 PM" / "an alarm at 5:30 PM".
+pub fn briefing_alarm_today(lang: Lang, label: &str, hour: u8, minute: u8) -> String {
+    let at = at_clock_time(lang, hour, minute);
+    let label = label.trim();
+    match (lang, label.is_empty()) {
+        (Lang::En, true) => format!("an alarm {at}"),
+        (Lang::En, false) => format!("the {label} alarm {at}"),
+        (Lang::PtBr, true) => format!("um alarme {at}"),
+        (Lang::PtBr, false) => format!("o alarme {label} {at}"),
+        (Lang::FrCa, true) => format!("une alarme {at}"),
+        (Lang::FrCa, false) => format!("l'alarme {label} {at}"),
+    }
+}
+
+/// "Later today: the gym alarm at 5:30 PM." (`items` from [`briefing_alarm_today`]).
+pub fn briefing_alarms_later(lang: Lang, items: &[String]) -> String {
+    let list = items.join(", ");
+    match lang {
+        Lang::En => format!("Later today: {list}."),
+        Lang::PtBr => format!("Mais tarde hoje: {list}."),
+        Lang::FrCa => format!("Plus tard aujourd'hui: {list}."),
+    }
+}
+
+/// "Your next alarm is tomorrow at 6:45 AM." (`when` from [`alarm_when`]).
+pub fn briefing_next_alarm(lang: Lang, when: &str) -> String {
+    match lang {
+        Lang::En => format!("Your next alarm is {when}."),
+        Lang::PtBr => format!("Seu próximo alarme é {when}."),
+        Lang::FrCa => format!("Votre prochaine alarme est {when}."),
+    }
+}
+
 // ---------------------------------------------------------------- clock
 
 /// "It's 3:45 PM." / "São 15 horas e 45 minutos."
@@ -250,13 +495,7 @@ const PT_MONTHS: [&str; 12] = [
 ];
 
 const FR_WEEKDAYS: [&str; 7] = [
-    "lundi",
-    "mardi",
-    "mercredi",
-    "jeudi",
-    "vendredi",
-    "samedi",
-    "dimanche",
+    "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche",
 ];
 
 const FR_MONTHS: [&str; 12] = [
@@ -544,7 +783,9 @@ pub fn name_reply(lang: Lang, r: NameReply<'_>) -> String {
         (Lang::FrCa, NameReply::UnknownVoice { display }) => {
             format!("Quel plaisir de vous rencontrer, {display}. Je ne connais pas encore votre voix. {hint}")
         }
-        (Lang::FrCa, NameReply::AlreadyKnown { known }) => format!("Oui, je sais. Bonjour, {known}!"),
+        (Lang::FrCa, NameReply::AlreadyKnown { known }) => {
+            format!("Oui, je sais. Bonjour, {known}!")
+        }
         (Lang::FrCa, NameReply::KnownAsOther { known }) => format!(
             "Je reconnais votre voix comme étant {known}. Si c'est faux, vous pouvez la renommer \
              dans Settings, People sur l'écran."
@@ -558,7 +799,9 @@ pub fn name_reply(lang: Lang, r: NameReply<'_>) -> String {
              change rien pour l'instant. {name}, vous pouvez ajouter d'autres échantillons de \
              voix dans Settings, People sur l'écran."
         ),
-        (Lang::FrCa, NameReply::Named { name }) => format!("Quel plaisir de vous rencontrer, {name}!"),
+        (Lang::FrCa, NameReply::Named { name }) => {
+            format!("Quel plaisir de vous rencontrer, {name}!")
+        }
     }
 }
 
@@ -639,6 +882,60 @@ pub fn personality_unknown(lang: Lang) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn briefing_phrases_in_every_language() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(); // a Friday
+        assert_eq!(alarm_when(Lang::En, 1, d, 6, 45), "tomorrow at 6:45 AM");
+        assert_eq!(alarm_when(Lang::En, 3, d, 7, 0), "on Friday at 7 AM");
+        assert_eq!(
+            alarm_when(Lang::PtBr, 1, d, 6, 45),
+            "amanhã às 6 horas e 45"
+        );
+        assert_eq!(
+            alarm_when(Lang::PtBr, 3, d, 7, 0),
+            "na sexta-feira às 7 horas"
+        );
+        assert_eq!(
+            alarm_when(Lang::PtBr, 9, d, 12, 0),
+            "em 11 de dezembro ao meio-dia"
+        );
+        assert_eq!(alarm_when(Lang::FrCa, 1, d, 6, 45), "demain à 6 heures 45");
+        assert_eq!(
+            alarm_when(Lang::FrCa, 9, d, 1, 0),
+            "le 11 décembre à une heure"
+        );
+        assert_eq!(
+            briefing_calendar(Lang::PtBr, &["Dentista".into(), "Natação".into()]).unwrap(),
+            "Na agenda de hoje: Dentista e Natação."
+        );
+        assert_eq!(
+            briefing_timers(Lang::FrCa, 2).unwrap(),
+            "Vous avez 2 minuteries en cours."
+        );
+        assert!(briefing_timers(Lang::En, 0).is_none());
+        assert_eq!(
+            briefing_alarm_today(Lang::PtBr, "academia", 17, 30),
+            "o alarme academia às 17 horas e 30"
+        );
+        assert_eq!(
+            briefing_next_alarm(Lang::FrCa, "demain à 6 heures 45"),
+            "Votre prochaine alarme est demain à 6 heures 45."
+        );
+        let morning = at(2026, 12, 8, 7, 0);
+        assert_eq!(
+            briefing_greeting(Lang::En, &morning),
+            "Good morning. It's 7 AM on Tuesday, December 8."
+        );
+        assert_eq!(
+            briefing_greeting(Lang::PtBr, &morning),
+            "Bom dia. São 7 horas, terça-feira, 8 de dezembro."
+        );
+        assert_eq!(
+            briefing_greeting(Lang::FrCa, &morning),
+            "Bonjour. Il est 7 heures, mardi le 8 décembre."
+        );
+    }
+
     use super::*;
     use chrono::FixedOffset;
 
@@ -765,7 +1062,10 @@ mod tests {
             timer_set(Lang::FrCa, 600),
             "Minuterie réglée pour 10 minutes."
         );
-        assert_eq!(timer_remaining(Lang::FrCa, Some(60)), "Il reste une minute.");
+        assert_eq!(
+            timer_remaining(Lang::FrCa, Some(60)),
+            "Il reste une minute."
+        );
         assert_eq!(
             timers_cancelled(Lang::FrCa, false),
             "D'accord, j'ai annulé votre minuterie."
@@ -774,7 +1074,10 @@ mod tests {
             time_now(Lang::FrCa, &at(2026, 10, 19, 15, 45)),
             "Il est 15 heures 45 minutes."
         );
-        assert_eq!(time_now(Lang::FrCa, &at(2026, 10, 19, 12, 0)), "Il est midi.");
+        assert_eq!(
+            time_now(Lang::FrCa, &at(2026, 10, 19, 12, 0)),
+            "Il est midi."
+        );
         assert_eq!(
             time_now(Lang::FrCa, &at(2026, 10, 19, 1, 0)),
             "Il est une heure."
@@ -788,7 +1091,10 @@ mod tests {
             "Aujourd'hui, c'est dimanche le premier mars."
         );
         assert_eq!(remembered(Lang::FrCa), "D'accord, je vais m'en souvenir.");
-        assert_eq!(name_fact(Lang::FrCa, "Sam"), "Le nom de l'utilisateur est Sam");
+        assert_eq!(
+            name_fact(Lang::FrCa, "Sam"),
+            "Le nom de l'utilisateur est Sam"
+        );
         assert_eq!(
             who_am_i(Lang::FrCa, SpeakerResolution::Identified, Some("Sam")),
             "Vous êtes Sam."
@@ -797,7 +1103,10 @@ mod tests {
         for code in [
             0, 1, 2, 3, 45, 51, 56, 61, 63, 65, 66, 71, 73, 75, 77, 80, 82, 85, 95, 96,
         ] {
-            assert_ne!(weather_description(Lang::FrCa, code), "conditions inconnues");
+            assert_ne!(
+                weather_description(Lang::FrCa, code),
+                "conditions inconnues"
+            );
         }
     }
 

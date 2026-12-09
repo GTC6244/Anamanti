@@ -78,7 +78,7 @@ WakeWordEvent _event(
     weatherJson: '',
     placeJson: '',
     recipeAction: '',
-    enrollJson: '',  );
+    enrollJson: '', alarmsJson: '',  );
 }
 
 /// A harness that wires an [AmbientScreen] to a synthetic engine stream, and

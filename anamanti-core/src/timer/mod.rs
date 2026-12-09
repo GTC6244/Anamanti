@@ -13,6 +13,9 @@
 //! A timer is *ringing* once its end time has passed; it stays in the list (ringing on
 //! its display) until someone cancels or dismisses it. A timer that came due while the
 //! Core or its display was down therefore rings as soon as the display reconnects.
+//!
+//! The household **alarms** (issue #212) live beside the timers, in the same saved
+//! file and on the same channel — see [`alarm`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,7 +26,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
-use crate::wyoming::protocol::{SharedTimer, TimerContext, WyomingEvent};
+use crate::wyoming::protocol::{SharedAlarm, SharedTimer, TimerContext, WyomingEvent};
+
+pub mod alarm;
+pub mod briefing;
 
 /// Hard cap on a timer duration (24 h) so a mis-parsed request can't spin an
 /// effectively-infinite timer. The `set_timer` tool clamps to it; the System-1 fast
@@ -91,6 +97,17 @@ struct State {
     /// a display that is offline.
     #[serde(default)]
     displays: BTreeMap<String, String>,
+    /// Every alarm in the house (issue #212, [`alarm`]).
+    #[serde(default)]
+    alarms: Vec<SharedAlarm>,
+    /// The next alarm id to hand out.
+    #[serde(default)]
+    next_alarm_id: u32,
+    /// Each display's room mode as it last announced it (`"bedroom"`, …; issue #211),
+    /// so an alarm set elsewhere can default to the bedroom display even while that
+    /// display is offline. At most [`MAX_DISPLAYS`] are kept.
+    #[serde(default)]
+    rooms: BTreeMap<String, String>,
 }
 
 /// Why a named display couldn't be picked for a timer.
@@ -115,6 +132,7 @@ impl Default for TimerService {
         Self {
             state: Mutex::new(State {
                 next_id: 1,
+                next_alarm_id: 1,
                 ..State::default()
             }),
             path: Mutex::new(None),
@@ -157,6 +175,10 @@ impl TimerService {
             state.next_id = loaded.next_id.max(floor).max(1);
             state.timers = loaded.timers;
             state.displays = loaded.displays;
+            let alarm_floor = loaded.alarms.iter().map(|a| a.id).max().unwrap_or(0) + 1;
+            state.next_alarm_id = loaded.next_alarm_id.max(alarm_floor).max(1);
+            state.alarms = loaded.alarms;
+            state.rooms = loaded.rooms;
         }
         *self.path.lock().unwrap() = Some(path.to_path_buf());
         self.changed();
@@ -184,7 +206,10 @@ impl TimerService {
             let idle = state
                 .displays
                 .keys()
-                .find(|id| !state.timers.iter().any(|t| &t.device_id == *id))
+                .find(|id| {
+                    !state.timers.iter().any(|t| &t.device_id == *id)
+                        && !state.alarms.iter().any(|a| &a.device_id == *id)
+                })
                 .cloned();
             match idle {
                 Some(id) => {
@@ -442,6 +467,35 @@ impl TimerService {
             ringing: timers.iter().filter(|t| t.ringing(now_ms)).count() as u32,
             next_remaining_secs: pool.iter().map(|t| t.remaining_secs(now_ms)).min(),
             labels: timers.iter().filter_map(|t| t.label.clone()).collect(),
+            alarms_ringing: state
+                .alarms
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        crate::wyoming::protocol::alarm::status_at(
+                            a,
+                            now_ms as i64,
+                            &chrono::Local
+                        ),
+                        crate::wyoming::protocol::AlarmStatus::Ringing { .. }
+                    )
+                })
+                .count() as u32,
+            alarms_ringing_here: state
+                .alarms
+                .iter()
+                .filter(|a| {
+                    device_id == Some(a.device_id.as_str())
+                        && matches!(
+                            crate::wyoming::protocol::alarm::status_at(
+                                a,
+                                now_ms as i64,
+                                &chrono::Local
+                            ),
+                            crate::wyoming::protocol::AlarmStatus::Ringing { .. }
+                        )
+                })
+                .count() as u32,
         }
     }
 
@@ -630,11 +684,16 @@ fn take(timers: &mut Vec<Timer>, ids: &[u32]) -> Vec<Timer> {
 /// The display name to show for `t`: the display's current name, else the one saved
 /// on the timer.
 fn display_of(names: &BTreeMap<String, String>, t: &Timer) -> String {
+    display_of_name(names, &t.device_id, &t.display)
+}
+
+/// `device_id`'s current friendly name, else `saved` (the name kept on a timer/alarm).
+fn display_of_name(names: &BTreeMap<String, String>, device_id: &str, saved: &str) -> String {
     names
-        .get(&t.device_id)
+        .get(device_id)
         .filter(|n| !n.trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| t.display.clone())
+        .unwrap_or_else(|| saved.to_string())
 }
 
 /// A trimmed, non-empty label.

@@ -49,7 +49,10 @@ enum SleepBacklight {
 /// dim red clock; the peek level for the touch clock and for anything the user started
 /// (a voice turn, a mode) during sleep hours.
 SleepBacklight sleepBacklightFor(AssistantState state) {
-  if (!state.sleepActive || state.alarmRinging) return SleepBacklight.none;
+  // An alarm ringing, or about to with a sunrise (#212), fades up out of sleep.
+  if (!state.sleepActive || state.alarmRinging || state.alarmSunrise) {
+    return SleepBacklight.none;
+  }
   return switch (state.sleepFace) {
     SleepFace.blackout || SleepFace.dimClock => SleepBacklight.dark,
     SleepFace.peek || SleepFace.none => SleepBacklight.peek,
@@ -136,13 +139,15 @@ class ScreenBrightnessController {
       _lastLevel ?? levelFor(_awake, dark: _dark, sleep: _sleep);
 
   /// Apply the brightness for [awake] (and [dark], the night-dimming state, and [sleep],
-  /// the sleep-hours override). No-ops if the target is unchanged since the last call,
+  /// the sleep-hours override; [sunriseOver] sets how long the fade out of sleep takes).
+  /// No-ops if the target is unchanged since the last call,
   /// so it's safe to call on every state emit (it dedupes the high-frequency stream down
   /// to real transitions). Leaving a sleep override starts a sunrise fade.
   Future<void> apply(
     bool awake, {
     bool dark = false,
     SleepBacklight sleep = SleepBacklight.none,
+    Duration? sunriseOver,
   }) async {
     final wasSleeping = _sleep != SleepBacklight.none;
     _awake = awake;
@@ -151,7 +156,8 @@ class ScreenBrightnessController {
     if (sleep != SleepBacklight.none) {
       _cancelSunrise();
     } else if (wasSleeping) {
-      startSunrise();
+      // [sunriseOver]: an alarm's sunrise fades up over its own lead time.
+      startSunrise(over: sunriseOver);
       return;
     }
     await _actuate();

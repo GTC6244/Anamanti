@@ -426,3 +426,32 @@ async fn system1_timer_in_portuguese_parses_portuguese_numbers() {
         vec!["Timer de 10 minutos iniciado.".to_string()]
     );
 }
+
+// ---------------------------------------------------------------- alarm morning briefing
+
+/// The alarm's morning briefing (issue #212) has no turn behind it: it is composed and
+/// spoken in the household's default language, with that language's Piper voice.
+#[tokio::test]
+async fn the_morning_briefing_speaks_the_household_default_language() {
+    let mut lang = bilingual();
+    lang.default = Lang::PtBr;
+    let (p, _seen, _memory) = pipeline(Some(lang), "unused");
+    assert_eq!(p.default_lang(), Lang::PtBr);
+    let text =
+        anamanti_core::timer::briefing::build(p.settings().as_ref(), "dev-test", Lang::PtBr).await;
+    assert!(
+        text.starts_with("Bom dia") || text.starts_with("Boa "),
+        "{text}"
+    );
+
+    let mocks = Mocks::new("", None);
+    let (a, _b) = tokio::io::duplex(64 * 1024);
+    let (r, w) = split(a);
+    let mut device = DynConnection::from_io(r, w);
+    p.announce_in(&mut device, &mocks, &text, Some(p.default_lang()))
+        .await
+        .unwrap();
+    assert_eq!(mocks.texts(), vec![text]);
+    assert_eq!(mocks.voices(), vec![Some(PT_VOICE.to_string())]);
+    assert_eq!(*mocks.tts_langs.lock().unwrap(), vec![Some(Lang::PtBr)]);
+}

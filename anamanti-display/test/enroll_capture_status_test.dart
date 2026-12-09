@@ -67,6 +67,7 @@ WakeWordEvent _ev(
   placeJson: '',
   recipeAction: '',
   enrollJson: enrollJson,
+  alarmsJson: '',
 );
 
 /// Deliver queued engine events, then render the frame they scheduled.

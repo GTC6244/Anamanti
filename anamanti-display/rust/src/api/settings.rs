@@ -520,6 +520,51 @@ pub fn music_control(
     })
 }
 
+/// Save an alarm from the display's Alarms screen (issue #212). `alarm_json` is one
+/// alarm as the `Alarms` event lists it (`id` 0 = a new alarm, ringing on this
+/// display). Returns the Core's confirmation; a failure (bad time, Core offline or too
+/// old) is an `Err` with a reason to show.
+pub fn save_alarm(
+    orchestrator_key: String,
+    alarm_json: String,
+    discovery_timeout_secs: u64,
+) -> Result<String> {
+    let mut alarm: crate::wyoming::protocol::SharedAlarm = serde_json::from_str(&alarm_json)
+        .map_err(|e| anyhow::anyhow!("that alarm couldn't be read: {e}"))?;
+    alarm.own = false;
+    block_on(async move {
+        control::alarm_edit(
+            &MUSIC_CONTROL_CACHE,
+            timeout(discovery_timeout_secs),
+            preferred(&orchestrator_key),
+            "save",
+            &alarm,
+            &crate::engine::device_id(),
+        )
+        .await
+    })
+}
+
+/// Delete alarm `id` (the Alarms screen). Returns the Core's confirmation.
+pub fn delete_alarm(
+    orchestrator_key: String,
+    id: u32,
+    discovery_timeout_secs: u64,
+) -> Result<String> {
+    let alarm = crate::wyoming::protocol::SharedAlarm::new(id, 0, 0, 0, 0);
+    block_on(async move {
+        control::alarm_edit(
+            &MUSIC_CONTROL_CACHE,
+            timeout(discovery_timeout_secs),
+            preferred(&orchestrator_key),
+            "delete",
+            &alarm,
+            &crate::engine::device_id(),
+        )
+        .await
+    })
+}
+
 /// Browse stored conversation turns from the GraphRAG graph (Memory screen →
 /// Conversations), newest first. All filters optional: `query` (substring over the
 /// turn text), `speaker_id` (that speaker only), `entity` (turns mentioning that

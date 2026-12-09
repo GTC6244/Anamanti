@@ -33,6 +33,7 @@ import 'package:anamanti_display/src/settings/app_settings.dart';
 import 'package:anamanti_display/src/settings/orchestrator_client.dart';
 import 'package:anamanti_display/src/settings/settings_store.dart';
 import 'package:anamanti_display/src/ui/audio_diagnostics_view.dart';
+import 'package:anamanti_display/src/ui/alarms_screen.dart';
 import 'package:anamanti_display/src/ui/memory_screen.dart';
 import 'package:anamanti_display/src/ui/pair_phone_screen.dart';
 import 'package:anamanti_display/src/ui/people_screen.dart';
@@ -90,6 +91,7 @@ class SettingsScreen extends StatefulWidget {
     this.wakeWordClient,
     this.wakeWordProgress,
     this.initialSection = SettingsSection.assistant,
+    this.alarmEditor,
     this.localDebounce = const Duration(milliseconds: 600),
     this.remoteDebounce = const Duration(milliseconds: 500),
   });
@@ -144,6 +146,9 @@ class SettingsScreen extends StatefulWidget {
   /// Talks to the Core's custom wake-word studio for the given Core pin; null
   /// hides Custom wake words (tests, or no native library).
   final WakeWordClient Function(String orchestratorKey)? wakeWordClient;
+
+  /// Saves alarms for Settings → Alarms (issue #212); null uses the Core over FRB.
+  final AlarmEditor Function(String orchestratorKey)? alarmEditor;
 
   /// Training progress pushed by the Core (the household wake-word sync).
   final ValueListenable<Map<String, dynamic>?>? wakeWordProgress;
@@ -442,6 +447,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(width: 16),
           Expanded(
             child: _HouseholdCard(
+              key: const Key('settings-menu-alarms'),
+              icon: Icons.alarm,
+              title: 'Alarms',
+              subtitle: 'Wake-up alarms',
+              onTap: _openAlarms,
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: _HouseholdCard(
               key: const Key('settings-menu-memory'),
               icon: Icons.psychology_outlined,
               title: 'Memory',
@@ -482,6 +497,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   phase: phase,
                 ),
             wakeWord: _c.settings.wakeWord.replaceAll('_', ' '),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Alarms (issue #212): every alarm in the house, add / change / switch off / delete.
+  /// The list follows the live engine controller (it carries the engine's alarm list).
+  void _openAlarms() {
+    final editor =
+        widget.alarmEditor?.call(_c.settings.orchestratorKey) ??
+        FrbAlarmEditor(orchestratorKey: _c.settings.orchestratorKey);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        // Rebuilt with the live engine controller (an engine restart swaps it).
+        builder: (_) => ValueListenableBuilder<AssistantController?>(
+          valueListenable: widget.assistant ?? _noEngine,
+          builder: (context, assistant, _) => AlarmsScreen(
+            listenable: assistant ?? _noEngine,
+            alarms: () => assistant?.state.alarms ?? const [],
+            editor: editor,
           ),
         ),
       ),
@@ -712,10 +748,16 @@ class _HouseholdCard extends StatelessWidget {
                 const SizedBox(height: 12),
                 Text(title, style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.grey),
+                // Four cards share the row: a long subtitle wraps, then fades out
+                // rather than overflowing the card.
+                Flexible(
+                  child: Text(
+                    subtitle,
+                    textAlign: TextAlign.center,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.grey),
+                  ),
                 ),
               ],
             ),

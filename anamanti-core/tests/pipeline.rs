@@ -2662,3 +2662,76 @@ async fn stop_here_never_cancels_another_displays_timer() {
         "pasta keeps counting"
     );
 }
+
+/// Seed a one-off alarm on `device_id` that is ringing right now (issue #212).
+fn seed_ringing_alarm(pipeline: &Pipeline, device_id: &str) -> u32 {
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let mut a = anamanti_core::wyoming::protocol::SharedAlarm::new(
+        0,
+        now.hour() as u8,
+        now.minute() as u8,
+        0,
+        0,
+    );
+    a.date = now.format("%Y-%m-%d").to_string();
+    let timers = pipeline.settings().timers();
+    timers.display_seen(device_id, device_id);
+    timers
+        .add_alarm(a, device_id, now.timestamp_millis() - 120_000)
+        .unwrap()
+        .id
+}
+
+/// Whether alarm `id` is ringing right now.
+fn alarm_ringing(pipeline: &Pipeline, id: u32) -> bool {
+    use anamanti_core::wyoming::protocol::{alarm, AlarmStatus};
+    let now = chrono::Local::now().timestamp_millis();
+    pipeline
+        .settings()
+        .timers()
+        .alarms(now)
+        .iter()
+        .find(|a| a.id == id)
+        .is_some_and(|a| {
+            matches!(
+                alarm::status_at(a, now, &chrono::Local),
+                AlarmStatus::Ringing { .. }
+            )
+        })
+}
+
+/// The alarm fast path (issue #212): a bare "stop" said to this display turns off the
+/// alarm ringing **here**, with no LLM.
+#[tokio::test]
+async fn alarm_fast_path_stops_this_displays_ringing_alarm() {
+    let pipeline = build_pipeline(Arc::new(MemoryStore::open_in_memory().unwrap()));
+    let id = seed_ringing_alarm(&pipeline, "dev-test");
+    assert!(alarm_ringing(&pipeline, id));
+    let connector = MockConnector::new("stop");
+    let ((_t, reply, _kinds), _events) = run_one_turn(&pipeline, &connector).await;
+    assert_eq!(reply, "Alarm off.");
+    assert!(!alarm_ringing(&pipeline, id));
+}
+
+/// A bare "stop" said in the kitchen while the **bedroom** alarm rings is an ordinary
+/// stop, not the alarm's: the bedroom alarm keeps ringing and the turn goes on to the
+/// other paths (here the LLM).
+#[tokio::test]
+async fn a_bare_stop_never_turns_off_another_displays_alarm() {
+    let pipeline = build_pipeline(Arc::new(MemoryStore::open_in_memory().unwrap()));
+    let id = seed_ringing_alarm(&pipeline, "dev-bedroom");
+    let connector = MockConnector::new("stop");
+    let ((_t, reply, _kinds), _events) = run_one_turn(&pipeline, &connector).await;
+    assert_ne!(reply, "Alarm off.");
+    assert!(
+        alarm_ringing(&pipeline, id),
+        "the bedroom alarm still rings"
+    );
+
+    // Naming the alarm reaches it from any display.
+    let connector = MockConnector::new("stop the alarm");
+    let ((_t, reply, _kinds), _events) = run_one_turn(&pipeline, &connector).await;
+    assert_eq!(reply, "Alarm off.");
+    assert!(!alarm_ringing(&pipeline, id));
+}

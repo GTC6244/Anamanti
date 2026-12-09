@@ -795,3 +795,34 @@ fn timer_dismiss_round_trips_and_skips_bad_ids() {
     assert_eq!(loose.timer_dismiss_ids(), Some(vec![1, 3]));
     assert_eq!(WyomingEvent::interrupt().timer_dismiss_ids(), None);
 }
+
+#[tokio::test]
+async fn alarm_frames_round_trip() {
+    let mut a = SharedAlarm::new(3, 6, 45, alarm::days::WEEKDAYS, 1_000);
+    a.label = "work".into();
+    a.own = true;
+    let ev = roundtrip(&WyomingEvent::alarms(std::slice::from_ref(&a))).await;
+    assert_eq!(ev.shared_alarms(), Some(vec![a.clone()]));
+    assert_eq!(WyomingEvent::timers(&[]).shared_alarms(), None);
+
+    let report = AlarmActionReport {
+        id: 3,
+        action: AlarmAction::Stop,
+        at_ms: 42,
+        minutes: 0,
+    };
+    let ev = roundtrip(&WyomingEvent::alarm_actions(&[report])).await;
+    assert_eq!(ev.alarm_action_reports(), Some(vec![report]));
+
+    let ev = roundtrip(&WyomingEvent::alarm_edit("save", &a, "dev-b")).await;
+    let (op, got, device) = ev.alarm_edit_request().unwrap();
+    assert_eq!((op.as_str(), device.as_str()), ("save", "dev-b"));
+    assert_eq!(got, a);
+
+    let ev = roundtrip(&WyomingEvent::alarm_result(true, "Saved.", Some(3))).await;
+    assert_eq!(ev.data["id"], 3);
+    assert_eq!(
+        roundtrip(&WyomingEvent::briefing("dev-b")).await.data["device_id"],
+        "dev-b"
+    );
+}

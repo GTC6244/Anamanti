@@ -476,10 +476,27 @@ clock, motion ignored, 10 s touch peek, held banners, muted ring, reply gain 0.3
       so `0.0` is the lowest *on* step (expected 1), the activity keeps running and the mic
       keeps capturing. Still needs the by-eye check at night.
 - [ ] Check the reply gain (0.35) and the 3-minute sunrise feel right in a bedroom.
-- [ ] Alarm clock (#212) fills `AssistantController.setNextAlarm` and calls
-      `ScreenBrightnessController.startSunrise`; DND (#213) reads
-      `AssistantController.inSleepHours`; the Core finds the bedroom display with
-      `NotificationService::devices_in_room("bedroom")`.
+- [x] Alarm clock (#212) fills the clock face's next-alarm slot (`setAlarms` →
+      `nextAlarm`) and fades up through the sleep-hours sunrise (`alarmSunrise`, with the
+      ramp's length passed to `ScreenBrightnessController.apply`); the Core finds the
+      bedroom display from the rooms the notify hello announces (remembered with the
+      timers, so it works while that display is offline). DND (#213) still to read
+      `AssistantController.inSleepHours`.
+
+## 6b-alarms. Alarm clock (issue #212, built 2026-12-09)
+
+Time-of-day and repeating alarms on the timer design — `TimersPlan.md` § Alarms.
+
+- [ ] Hear the gentle ramp, the three tones and the briefing on the Echo Show in a
+      bedroom; tune `GENTLE_FLOOR` / `GENTLE_RAMP` and the tone levels if they're harsh.
+- [ ] Try "Play my music" with Spotify linked and with radio only, and with the Core off
+      (the bell must start within ~10 s).
+- [x] The briefing speaks en / pt-BR / fr-CA (`lang::phrases`, the household's default
+      language and its Piper voice) — #224.
+- [ ] Hear a pt-BR and an fr-CA briefing through Piper on the Echo Show; fix any phrasing
+      espeak reads badly.
+- [ ] Snooze from another display's voice turn is allowed ("snooze" in the kitchen snoozes
+      the ringing bedroom alarm); revisit if that surprises anyone.
 
 ## 6a. Proactive notifications (Approach A — shipped visual-only 2026-09-23)
 

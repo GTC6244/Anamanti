@@ -14,7 +14,9 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
+import 'package:anamanti_display/src/engine/alarm_data.dart';
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
 import 'package:anamanti_display/src/engine/model_assets.dart';
 import 'package:anamanti_display/src/engine/music_channel_controller.dart';
@@ -33,6 +35,7 @@ import 'package:anamanti_display/src/slideshow/ambient_photos.dart';
 import 'package:anamanti_display/src/slideshow/drive_photos.dart';
 import 'package:anamanti_display/src/slideshow/google_oauth_config.dart';
 import 'package:anamanti_display/src/slideshow/photo_source.dart';
+import 'package:anamanti_display/src/ui/alarms_screen.dart';
 import 'package:anamanti_display/src/ui/ambient_screen.dart';
 import 'package:anamanti_display/src/ui/settings_screen.dart';
 import 'package:anamanti_display/src/wakeword/wake_word_client.dart';
@@ -42,6 +45,10 @@ import 'package:anamanti_display/src/rust/api/engine.dart'
     show
         MusicConfig,
         NotifyConfig,
+        alarmsSnapshot,
+        setAlarmStoreDir,
+        snoozeAlarm,
+        stopAlarm,
         WakeWordChannelConfig,
         WeatherConfig,
         deviceHardwareId,
@@ -166,6 +173,7 @@ class _AmbientHomeState extends State<AmbientHome> {
 
   Future<void> _boot() async {
     await _startWakeTrace();
+    await _startAlarmStore();
     _settings = await _store.load();
     // Apply this display's own photo-rotation cadence (device-local setting).
     _slideshow.setInterval(Duration(seconds: _settings.slideIntervalSecs));
@@ -402,6 +410,13 @@ class _AmbientHomeState extends State<AmbientHome> {
       // The timer "Cancel timer" button: turn the timer off in the engine, which
       // stops a ringing alarm's 5-second repeats.
       dismissNativeTimer: (id) => dismissTimer(id: id),
+      // The alarm clock (#212): the ringing screen's Snooze / Stop go to the engine,
+      // which applies them at once (Core or not) and tells the Core.
+      alarmActions: AlarmActions(
+        snooze: (id, minutes) => snoozeAlarm(id: id, minutes: minutes),
+        stop: (id) => stopAlarm(id: id),
+        snapshot: alarmsSnapshot,
+      ),
       onFontAdjust: _onFontAdjust,
       fontScale: _settings.fontScale,
       // Touch to talk (issue #206): a long-press / the mic button starts a turn as if
@@ -654,9 +669,17 @@ class _AmbientHomeState extends State<AmbientHome> {
   /// replies are quieter while [AssistantState.sleepActive].
   void _applyBrightness(AssistantState? state) {
     if (state == null) return;
-    final dark = _settings.nightDimEnabled && state.effectiveRoomDark;
+    // A ringing alarm, or an alarm's sunrise, wants the full screen, not night dimming.
+    final waking = state.alarmRinging || state.alarmSunrise;
+    final dark =
+        _settings.nightDimEnabled && state.effectiveRoomDark && !waking;
     final sleep = sleepBacklightFor(state);
-    _brightness.apply(state.screenAwake, dark: dark, sleep: sleep);
+    _brightness.apply(
+      state.screenAwake,
+      dark: dark,
+      sleep: sleep,
+      sunriseOver: state.alarmSunrise ? kAlarmSunriseLead : null,
+    );
     _notifications?.setHeld(state.sleepActive);
     // Photos nobody can see (clock face / sleep face) aren't fetched or decoded.
     _slideshow.setPaused(state.photosHidden);
@@ -709,6 +732,17 @@ class _AmbientHomeState extends State<AmbientHome> {
     }
   }
 
+  /// Point the alarm clock at its saved list (issue #212) before the engine starts, so
+  /// this display's alarms ring from it even if the Core never answers.
+  Future<void> _startAlarmStore() async {
+    try {
+      final base = await getApplicationSupportDirectory();
+      setAlarmStoreDir(dir: '${base.path}/alarms');
+    } catch (e) {
+      debugPrint('alarm store unavailable: $e');
+    }
+  }
+
   /// Apply a voice font-size command ("increase font" / "decrease font"): bump the global
   /// [AppSettings.fontScale] by one step (clamped), persist it, rebuild so the root
   /// [MediaQuery] re-scales all ambient text, and tell the controller the new value so the
@@ -732,6 +766,19 @@ class _AmbientHomeState extends State<AmbientHome> {
     modelsDir: _modelsDir,
     samplesDir: '${Directory(_modelsDir).parent.path}/wake_takes',
   );
+
+  /// The alarm list (issue #212), from a tap on the clock face's next alarm.
+  void _openAlarms(AssistantController assistant) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AlarmsScreen(
+          listenable: assistant,
+          alarms: () => assistant.state.alarms,
+          editor: FrbAlarmEditor(orchestratorKey: _settings.orchestratorKey),
+        ),
+      ),
+    );
+  }
 
   void _openSettings() {
     Navigator.of(context).push(
@@ -815,6 +862,7 @@ class _AmbientHomeState extends State<AmbientHome> {
           updates: _updates,
           onOpenSettings: _openSettings,
           onTalk: assistant.startTouchTurn,
+          onOpenAlarms: () => _openAlarms(assistant),
           listeningRingEnabled: _settings.listeningRingEnabled,
           ringReactivity: _settings.ringReactivity,
           ringAttack: _settings.ringAttack,

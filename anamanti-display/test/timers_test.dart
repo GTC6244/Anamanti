@@ -61,7 +61,7 @@ WakeWordEvent _ev(
       weatherJson: '',
       placeJson: '',
       recipeAction: '',
-      enrollJson: '',    );
+      enrollJson: '', alarmsJson: '',    );
 
 void main() {
   test('controller folds start/finish/cancel/dismiss into timer state', () async {

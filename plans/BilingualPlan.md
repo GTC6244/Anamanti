@@ -375,7 +375,7 @@ in the turn's language** (§0, §2.9).
 | --- | --- |
 | `Lang`, `LanguageSettings`, `TurnLang`, resolver, prompt block, setup warnings | `src/lang/mod.rs` |
 | Short-phrase table, function-word cross-check, trigram text ID (`whatlang`) | `src/lang/detect.rs` |
-| Every spoken canned reply, en + pt-BR (English byte-identical, pinned by tests) | `src/lang/phrases.rs` |
+| Every spoken canned reply, en + pt-BR (English byte-identical, pinned by tests) — including out-of-band speech with no turn behind it (the alarm's morning briefing, issue #212), which speaks the household `language.default` with its voice (`Pipeline::announce_in`) | `src/lang/phrases.rs` |
 | Per-turn resolution, voice switching, first-sentence reply check | `src/orchestrator/language.rs` |
 | STT `Transcript { text, lang }`; ElevenLabs bilingual session; whisper-rs detection; Wyoming `data.language` | `src/stt/` |
 | Memory commands / inferred capture / scope words / identity guard in pt | `src/memory/{extract,scope}.rs`, `prompt.rs` |

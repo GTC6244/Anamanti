@@ -33,6 +33,10 @@
   .md-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .6rem; padding: .35rem 0; border-bottom: 1px solid var(--border); font-size: .82rem; }
   .md-row:last-child { border-bottom: 0; }
   .md-row .now { color: var(--muted); font-size: .74rem; }
+  .al-row .when { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 5.2rem; }
+  .al-row.off .when, .al-row.off .grow { opacity: .5; }
+  .al-add { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .6rem; font-size: .82rem; }
+  .al-add input[type=text] { width: 8rem; }
 </style>
 
 <div class="grid-12">
@@ -84,6 +88,27 @@
         <span class="hint" id="nHint">Dropped if no display is connected.</span>
         <button type="button" class="primary" id="nSend"><i data-icon="send"></i>Send</button>
       </div>
+    </section>
+    <section class="card" id="alarms">
+      <div class="card-head">
+        <h2><i data-icon="clock"></i>Alarms &amp; timers</h2>
+        <div class="tools"><span id="alCount"></span><i data-loc="lan" data-text="Your network"></i></div>
+      </div>
+      <p class="desc">Every wake-up alarm and countdown timer in the house. Each alarm rings on its display, and keeps ringing on schedule if this Core is off. A new alarm rings on the Bedroom display unless you pick another. Refreshes every 10 s.</p>
+      <div id="alList" class="list"><div class="skeleton" style="height:34px"></div></div>
+      <div class="al-add">
+        <input id="alTime" type="time" value="07:00" aria-label="Alarm time">
+        <select id="alRepeat" aria-label="Repeat">
+          <option value="once">Once</option><option value="weekdays">Weekdays</option>
+          <option value="weekends">Weekends</option><option value="daily">Every day</option>
+        </select>
+        <select id="alDisplay" aria-label="Rings on"></select>
+        <input id="alLabel" type="text" placeholder="Name (optional)" autocomplete="off">
+        <label><input id="alBrief" type="checkbox"> Morning briefing</label>
+        <button type="button" class="sm primary" id="alAdd"><i data-icon="plus"></i>Add alarm</button>
+      </div>
+      <div class="section-label">Timers</div>
+      <div id="tmList" class="list"></div>
     </section>
   </div>
 
@@ -640,8 +665,72 @@ ui.hydrate();
     renderRadio(); setTimeout(loadMusic, 600);
   }));
 
-  Promise.all([loadDisplays(), loadMusic(), loadRadio(), loadMusicStyle()]).then(() => ui.reveal());
-  setInterval(() => { if (!document.hidden) { loadDisplays(); loadMusicStyle(); } }, 10000);
+  // ---------------------------------------------------------------- Alarms & timers
+  function fmtNext(ms){
+    if (!ms) return '';
+    const d = new Date(ms);
+    return d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  }
+  function fmtLeft(secs){
+    const m = Math.floor(secs / 60), s = secs % 60;
+    return m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + ':' + String(s).padStart(2, '0');
+  }
+  async function loadAlarms(){
+    if ($('alarms').contains(document.activeElement) && document.activeElement.tagName !== 'BUTTON') return;
+    let j;
+    try { j = await getJSON('/alarms.json'); } catch (e) { $('alList').innerHTML = '<div class="empty">Could not load alarms.</div>'; return; }
+    const alarms = Array.isArray(j.alarms) ? j.alarms : [];
+    const displays = Array.isArray(j.displays) ? j.displays : [];
+    const on = alarms.filter(a => a.enabled).length;
+    $('alCount').innerHTML = ui.status(on ? 'ok' : 'off', on + ' on');
+    const sel = $('alDisplay'), keep = sel.value;
+    const bedroom = displays.find(d => d.room === 'bedroom');
+    sel.innerHTML = displays.map(d => '<option value="' + escAttr(d.device_id) + '">'
+      + esc(d.name || d.device_id) + (d.room ? ' (' + esc(d.room) + ')' : '') + '</option>').join('');
+    sel.value = keep || (bedroom ? bedroom.device_id : (displays[0] || {}).device_id || '');
+    $('alAdd').disabled = !displays.length;
+    $('alList').innerHTML = alarms.length ? alarms.map(a => {
+      const what = esc(a.repeat) + (a.label ? ' · ' + esc(a.label) : '') + ' · ' + esc(a.display || a.device_id)
+        + (a.briefing ? ' · briefing' : '');
+      const state = a.status === 'ringing' ? 'Ringing now' : a.status === 'snoozed' ? 'Snoozed until ' + fmtNext(a.next_ms)
+        : a.status === 'scheduled' ? 'Next: ' + fmtNext(a.next_ms) : 'Off';
+      return '<div class="list-row al-row' + (a.enabled ? '' : ' off') + '"><span class="when">' + esc(a.time) + '</span>'
+        + '<div class="grow"><div class="title ellipsis">' + what + '</div><div class="meta">' + esc(state) + '</div></div>'
+        + '<button type="button" class="sm" data-toggle="' + a.id + '" data-on="' + (a.enabled ? 1 : 0) + '">' + (a.enabled ? 'Turn off' : 'Turn on') + '</button>'
+        + '<button type="button" class="sm ghost" data-del="' + a.id + '" aria-label="Delete alarm">Delete</button></div>';
+    }).join('') : '<div class="empty">No alarms. Add one below, or say "wake me up at 7" to a display.</div>';
+    const groups = (j.timers && Array.isArray(j.timers.displays)) ? j.timers.displays : [];
+    const rows = [];
+    groups.forEach(g => (g.timers || []).forEach(t => rows.push('<div class="list-row"><span class="dot ' + (t.ringing ? 'err' : 'ok') + '"></span>'
+      + '<div class="grow"><div class="title ellipsis">' + esc(t.label || 'Timer') + ' · ' + esc(g.name || g.device_id) + '</div>'
+      + '<div class="meta">' + (t.ringing ? 'Ringing' : fmtLeft(t.remaining_secs) + ' left') + '</div></div></div>')));
+    $('tmList').innerHTML = rows.length ? rows.join('') : '<div class="empty">No timers running.</div>';
+  }
+  $('alList').addEventListener('click', async (e) => {
+    const t = e.target.closest('button[data-toggle],button[data-del]');
+    if (!t) return;
+    try {
+      const r = t.dataset.del
+        ? await ui.req(postJSON('/alarms/delete', { id: Number(t.dataset.del) }))
+        : await ui.req(postJSON('/alarms/save', { id: Number(t.dataset.toggle), enabled: t.dataset.on !== '1' }));
+      ui.toast(true, r.message);
+    } catch (err) { ui.toast(false, String(err.message || err)); }
+    loadAlarms();
+  });
+  $('alAdd').addEventListener('click', () => busy($('alAdd'), async () => {
+    try {
+      const r = await ui.req(postJSON('/alarms/save', {
+        time: $('alTime').value, repeat: $('alRepeat').value, device_id: $('alDisplay').value,
+        label: $('alLabel').value.trim(), briefing: $('alBrief').checked,
+      }));
+      ui.toast(true, r.message);
+      $('alLabel').value = '';
+    } catch (err) { ui.toast(false, String(err.message || err)); }
+    loadAlarms();
+  }));
+
+  Promise.all([loadDisplays(), loadMusic(), loadRadio(), loadMusicStyle(), loadAlarms()]).then(() => ui.reveal());
+  setInterval(() => { if (!document.hidden) { loadDisplays(); loadMusicStyle(); loadAlarms(); } }, 10000);
   // Keep the now-playing strip live (song titles change; Spotify may be driven from a phone).
   setInterval(() => { if (!document.hidden && !$('musicOn').hidden) loadNowPlaying(); }, 5000);
 })();
