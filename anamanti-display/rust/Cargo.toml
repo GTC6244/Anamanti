@@ -41,6 +41,10 @@ tokio = { version = "1.34", features = [
     "macros",
 ] }
 tract-onnx = "0.23.7"
+# TCP keepalive on the persistent push channels (wyoming/push_channel.rs), so a channel
+# whose Core end is gone is noticed and redialled. Already in Cargo.lock via tokio;
+# `all` exposes the keepalive retry count.
+socket2 = { version = "0.5", features = ["all"] }
 
 # Android: initialize `ndk_context` (JavaVM + Application context) from `JNI_OnLoad`
 # so cpal's AAudio output path can query the Java `AudioManager`. Without it,

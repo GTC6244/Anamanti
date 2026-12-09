@@ -205,7 +205,11 @@ is Flutter (UI) + Rust (audio, wake word, networking) bridged by
   (device-code/QR); **Google Drive links on the Anamanti Core** (consent on the Mac,
   config page → Integrations → Google Drive, `/integrations#drive`) and the device pulls the token over Wyoming.
 - **Resilience:** **auto-reconnect** with backoff via mDNS + a subtle
-  disconnected indicator; wake words queue until reconnected.
+  disconnected indicator; wake words queue until reconnected. A voice turn dials
+  twice before going offline, a failed dial never clears the endpoint cache, and push
+  channels run TCP keepalive (architecture.md §5 "Resilience"). If one display's turns
+  keep timing out while the Core logs nothing, check the LAN for a duplicate IP first
+  (`arp -n <display IP>` on the Mac flipping between MACs; TODO.md §4).
 - **AEC interim:** raise the wake-word confidence **threshold during playback** to
   suppress self-triggers. In-app AEC was attempted on hardware and deferred — the
   `VOICE_COMMUNICATION` preset doesn't cancel on this device, and software AEC is

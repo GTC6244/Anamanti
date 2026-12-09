@@ -31,7 +31,10 @@ pub mod timers_channel;
 pub mod wakeword_channel;
 pub mod weather;
 
-pub use client::{run_turn, AudioFormat, TurnUpdate, WyomingConnection, DEFAULT_TURN_TIMEOUT};
+pub use client::{
+    run_turn, AudioFormat, TurnUpdate, WyomingConnection, DEFAULT_TURN_TIMEOUT,
+    TURN_CONNECT_ATTEMPTS, TURN_CONNECT_RETRY_PAUSE,
+};
 pub use discovery::{
     discover, discover_all, discover_preferred, resolve, EndpointCache, WyomingEndpoint, CORE_ROLE,
     DEFAULT_DISCOVERY_TIMEOUT, WYOMING_SERVICE_TYPE,

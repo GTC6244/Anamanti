@@ -37,7 +37,7 @@ use crate::engine::timer::TimerManager;
 use crate::frb_generated::StreamSink;
 use crate::wyoming::{
     self, AudioFormat, EndpointCache, TurnUpdate, WyomingConnection, DEFAULT_DISCOVERY_TIMEOUT,
-    DEFAULT_TURN_TIMEOUT,
+    DEFAULT_TURN_TIMEOUT, TURN_CONNECT_ATTEMPTS, TURN_CONNECT_RETRY_PAUSE,
 };
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
@@ -403,13 +403,22 @@ async fn run_turn_task(
         "connecting to {endpoint}"
     )));
 
-    let mut conn = match WyomingConnection::connect(&endpoint, AudioFormat::default()).await {
+    // Dial with one quick retry: a dial that times out lost its SYNs on the LAN (the
+    // Core never saw it), and the next dial often gets through. The endpoint cache is
+    // left alone on failure: `resolve` always browses first and uses the cache only when
+    // the browse finds nothing, so clearing it here only turned the next turn's slow
+    // browse into "no Wyoming host" without even trying the Core.
+    let mut conn = match WyomingConnection::connect_with_retry(
+        &endpoint,
+        AudioFormat::default(),
+        TURN_CONNECT_ATTEMPTS,
+        TURN_CONNECT_RETRY_PAUSE,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(e) => {
-            // A stale cached endpoint may be why the dial failed; drop it so the
-            // next turn re-browses instead of retrying a dead host.
-            shared.cache.clear();
-            log::warn!("turn: connect failed: {e}");
+            log::warn!("turn: connect failed: {e:#}");
             let _ = sink.add(WakeWordEvent::disconnected(format!("connect failed: {e}")));
             return;
         }

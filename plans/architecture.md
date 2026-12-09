@@ -1099,6 +1099,28 @@ design + release runbook: [`UpdaterPlan.md`](./UpdaterPlan.md).
   Mac is unreachable. The idle photo slideshow keeps running; a subtle
   **disconnected** indicator reflects status; wake words queue until the socket
   is restored.
+  - **Turn dial (2026-12-09):** a voice turn dials the Core up to
+    `TURN_CONNECT_ATTEMPTS` (2) times, `TURN_CONNECT_RETRY_PAUSE` (0.5 s) apart, each
+    bounded by `CONNECT_TIMEOUT` (5 s) — `WyomingConnection::connect_with_retry`. Only
+    the dial is retried (nothing is sent before it succeeds), so the Core never sees a
+    turn twice.
+  - **The endpoint cache is never cleared on a failed dial** (turn or push channel).
+    `resolve` always browses first and uses the cache only when the browse finds
+    nothing, so clearing it bought nothing and turned the next browse miss into "no
+    Wyoming host" without trying the Core. (The music-control fast path, which dials the
+    cache *without* browsing, still forgets an endpoint that stops answering.)
+  - **Push channels use TCP keepalive** (30 s idle, then 10 s × 3 probes;
+    `push_channel::dial_channel`) and the same bounded dial. A channel only reads, so
+    without keepalive a socket whose Core end was closed, with the FIN/RST lost, stayed
+    "open" on the display forever and its pushes silently stopped.
+  - **Duplicate IP on the LAN (found 2026-12-09).** The Office display's wake words went
+    `connecting` → 5 s → offline because another host (the `home-media` box, a static
+    192.168.1.25 inside the router's DHCP pool) shared its address: whenever the Mac's
+    ARP entry pointed at that box, the Core's SYN-ACKs and push frames went there, so
+    display-originated connections were black-holed for ~20 s of every ~55 s. No app
+    change can fix that; give every static host an address outside the DHCP pool (or a
+    DHCP reservation for each display). Symptom to recognise it by: `arp -n <display IP>`
+    on the Mac flips between two MACs.
 - **Advertisement backend — OS `mDNSResponder` on macOS**: the Core registers
   `_wyoming._tcp` through Apple's **system `mDNSResponder`** via `DNSServiceRegister`
   (the `astro-dnssd` wrapper in `anamanti-core/src/discovery.rs`). The OS daemon —
