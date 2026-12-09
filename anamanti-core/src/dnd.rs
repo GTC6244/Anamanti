@@ -11,10 +11,13 @@
 //!   restart doesn't lose it. When the display leaves DND it gets one summary banner,
 //!   "While you were busy: N notifications", that expands to the held items. `alert`
 //!   pushes (a smoke or leak alarm) always go straight through.
-//! * **Speech** ([`DndService::speech_gate`]): a future spoken notification or
-//!   display-to-display announcement (issue #214) must call the gate first; a display
-//!   in DND refuses with a speakable "Office is in do-not-disturb" in the turn's
-//!   language.
+//! * **Speech** ([`DndService::speech_gate`]): anything spoken on a display unprompted
+//!   calls the gate first. Today that is the alarm's morning briefing
+//!   ([`crate::timer::briefing::for_display`], through
+//!   [`DndService::speech_gate_after_alarm`]), which is skipped silently since its only
+//!   listener is the display in DND. Later spoken notifications and display-to-display
+//!   announcements (issue #214) speak the refusal ("Office is in do-not-disturb", in the
+//!   turn's language) to whoever asked.
 //! * **Household quiet time** (e.g. a baby's nap): set here from the admin page or by
 //!   voice, saved with the held notifications, and pushed to every display
 //!   (`anamanti-quiet-time`), which folds it into its own state. The Core applies it
@@ -37,7 +40,7 @@ use tokio::sync::watch;
 
 use crate::lang::{phrases, Lang};
 use crate::notify::Notification;
-use crate::wyoming::protocol::{DndState, HeldItem, WyomingEvent};
+use crate::wyoming::protocol::{dnd::reason, DndState, HeldItem, WyomingEvent};
 
 /// Held notifications kept per display; past this the oldest are dropped (and counted).
 pub const MAX_HELD: usize = 50;
@@ -322,10 +325,11 @@ impl DndService {
     // ------------------------------------------------------------ speech
 
     /// The one check every spoken push must make before speaking on display
-    /// `device_id` (a spoken notification, an announcement from another display — issue
-    /// #214): [`DndGate::Allow`], or [`DndGate::Busy`] with a refusal in `lang` for
-    /// whoever asked. `alert` always gets through; so does a display that never
-    /// reported (an older build).
+    /// `device_id` (the alarm's morning briefing, through [`Self::speech_gate_after_alarm`];
+    /// later a spoken notification or an announcement from another display, issue #214):
+    /// [`DndGate::Allow`], or [`DndGate::Busy`] with a refusal in `lang` for whoever
+    /// asked (a caller with no one to answer just skips). `alert` always gets through;
+    /// so does a display that never reported (an older build).
     pub fn speech_gate(&self, device_id: &str, priority: &str, lang: Lang, now_ms: i64) -> DndGate {
         if is_alert(priority) {
             return DndGate::Allow;
@@ -345,6 +349,32 @@ impl DndService {
             message: phrases::dnd_busy(lang, &r.name),
             until_ms,
         }
+    }
+
+    /// [`Self::speech_gate`] for speech that follows an alarm the listener has just
+    /// stopped on display `device_id` (the morning briefing). A do-not-disturb that is
+    /// **only** the display's sleep hours doesn't count: the alarm ended the night there,
+    /// as it does for the display's wake word and screen, and the person asked for the
+    /// briefing on that alarm. A manual DND, a meeting and the household quiet time
+    /// still refuse.
+    pub fn speech_gate_after_alarm(
+        &self,
+        device_id: &str,
+        priority: &str,
+        lang: Lang,
+        now_ms: i64,
+    ) -> DndGate {
+        // Cloned first, so the quiet-time lock is never taken under this one.
+        let r = self.reported.lock().unwrap().get(device_id).cloned();
+        let only_sleep_hours = r.is_some_and(|r| {
+            r.state.busy_at(now_ms)
+                && r.state.reason == reason::SLEEP_HOURS
+                && !(r.reports && self.quiet_until(now_ms).is_some())
+        });
+        if only_sleep_hours {
+            return DndGate::Allow;
+        }
+        self.speech_gate(device_id, priority, lang, now_ms)
     }
 
     // ------------------------------------------------------------ quiet time
@@ -685,6 +715,40 @@ mod tests {
             svc.speech_gate("anon", "info", Lang::En, 0),
             DndGate::Busy { message, .. } if message == "That display is in do-not-disturb."
         ));
+    }
+
+    #[test]
+    fn after_an_alarm_only_sleep_hours_dnd_lets_speech_through() {
+        let svc = DndService::new();
+        let gate = |now| svc.speech_gate_after_alarm("bed", "info", Lang::En, now);
+        // Never reported (an older display): allowed.
+        assert_eq!(gate(0), DndGate::Allow);
+        // Sleep hours alone: the alarm ended the night.
+        svc.report(
+            "bed",
+            "Bedroom",
+            DndState::on(reason::SLEEP_HOURS, Some(100)),
+            0,
+        );
+        assert_eq!(gate(0), DndGate::Allow);
+        // ...while the ordinary gate still refuses.
+        assert!(matches!(
+            svc.speech_gate("bed", "info", Lang::En, 0),
+            DndGate::Busy { .. }
+        ));
+        // The household quiet time on top of sleep hours still refuses.
+        svc.set_quiet_time(Some(10), 0);
+        assert!(matches!(gate(0), DndGate::Busy { .. }));
+        svc.set_quiet_time(None, 0);
+        assert_eq!(gate(0), DndGate::Allow);
+        // Manual DND, a meeting and the quiet time as the reason refuse.
+        for why in [reason::MANUAL, reason::MEETING, reason::QUIET_TIME] {
+            svc.report("bed", "Bedroom", DndState::on(why, None), 0);
+            assert!(matches!(gate(0), DndGate::Busy { .. }), "{why}");
+        }
+        // Out of DND: allowed.
+        svc.report("bed", "Bedroom", DndState::off(), 0);
+        assert_eq!(gate(0), DndGate::Allow);
     }
 
     #[test]

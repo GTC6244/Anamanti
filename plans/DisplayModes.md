@@ -176,12 +176,14 @@ Notes:
   Core speaks a templated briefing (time/date, weather, first 3 calendar items, the
   household's timer count, alarms still to come) in the household's `language.default`
   (en / pt-BR / fr-CA), not the language of the "stop". No LLM. Not after a snooze or a
-  30-min give-up. Before speaking, the Core asks the DND spoken-push gate
-  (`DndService::speech_gate`, §6, via `timer::briefing::for_display`): while the display is
-  in DND (its own, or the household quiet time) the briefing is **skipped** — the Core
-  answers with a bare `audio-stop`, so nothing plays and nothing is held for later. The
-  alarm itself has already rung. When it is spoken, it is played at the reply gain, so
-  0.35 during sleep hours (only reachable with DND turned off for the night).
+  30-min give-up. Before speaking, the Core asks the DND spoken-push gate in its
+  after-an-alarm form (`DndService::speech_gate_after_alarm`, §6, via
+  `timer::briefing::for_display`). A DND that is **only sleep hours doesn't count**: the
+  alarm ended the night, and a bedroom alarm is usually stopped inside sleep hours. While
+  the display is in a manual DND, a meeting or the household quiet time the briefing is
+  **skipped** — the Core answers with a bare `audio-stop`, so nothing plays and nothing is
+  held for later. The alarm itself has already rung. When it is spoken, it is played at
+  the reply gain, so 0.35 during sleep hours.
 
 ## 6. Do not disturb (#213)
 
@@ -223,14 +225,15 @@ Notes:
   No real producer sends alerts yet (only the admin test notification).
 - **Timers:** the bell still rings; the spoken "Time's up" is skipped
   (`engine/dnd.rs::speaks_announcements`). Alarms have no spoken announcement and their
-  sound is unaffected; the optional morning briefing is skipped (it goes through
-  `speech_gate`, below).
+  sound is unaffected; the optional morning briefing is skipped, unless the DND is only
+  sleep hours (it goes through `speech_gate_after_alarm`, below; §5).
 - **Wake word:** untouched (its own setting, §4).
 - **Spoken-push gate** (the alarm's morning briefing; later #214, spoken notifications,
   announcements):
   `DndService::speech_gate(device_id, priority, lang, now_ms)` → `Allow` or
   `Busy { message, until_ms }` ("Office is in do-not-disturb.", localized via
   `lang::phrases::dnd_busy`). `alert` and displays that never reported are allowed.
+  `speech_gate_after_alarm` (the briefing) also allows a DND that is only sleep hours.
 - **On screen:** a lavender moon in the status chip; the state line in Settings and the
   moon menu ("In a meeting until 3:30 PM").
 
@@ -247,7 +250,7 @@ Notes:
 
 | Situation | Result |
 |---|---|
-| Alarm rings during sleep hours + DND + mic paused in the dark | `alarmRinging` wakes the screen: sleep face and blackout end, the mic reopens, the backlight fades up (3 min, or the 10-min sunrise). Tone ramps up (gentle wake), no reply gain. The wake word listens if its mode is *Off during sleep hours* (still off for *Off* / a meeting / a muted mic). DND stays on: banners are still held, and the morning briefing after Stop is skipped (the Core's `speech_gate`). |
+| Alarm rings during sleep hours + DND + mic paused in the dark | `alarmRinging` wakes the screen: sleep face and blackout end, the mic reopens, the backlight fades up (3 min, or the 10-min sunrise). Tone ramps up (gentle wake), no reply gain. The wake word listens if its mode is *Off during sleep hours* (still off for *Off* / a meeting / a muted mic). DND stays on: banners are still held. The morning briefing after Stop still plays (at 0.35): sleep-hours DND doesn't block it (`speech_gate_after_alarm`); a manual DND, a meeting or quiet time would. |
 | `alert` banner at night (sleep hours, DND, dark) | Goes through the Core's hold, wakes the screen out of the sleep face (backlight fades up), so the mic reopens too. Other banners stay held. |
 | `info`/`reminder` banner at night | Held on the Core; one summary when sleep hours (DND) end. |
 | Touch during Blackout | Pointer-down: peek clock 10 s at 0.02, mic reopens (if paused). Hold 500 ms: a turn, shown at the peek backlight, ring hidden, reply at 0.35. Then back to Blackout. |
@@ -276,7 +279,7 @@ Notes:
 | `anamanti-alarms`, `anamanti-timers` | Core → display (timers channel) | the household lists |
 | `anamanti-alarm-actions`, `anamanti-timer-dismiss` | display → Core (timers) | snooze/stop, dismissals |
 | `anamanti-alarm-edit` → `anamanti-alarm-result` | display ↔ Core | Alarms screen edits |
-| `anamanti-briefing` | display → Core | morning briefing (answered with audio, or a bare `audio-stop` in DND) |
+| `anamanti-briefing` | display → Core | morning briefing (answered with audio, or a bare `audio-stop` in DND other than sleep hours) |
 
 **Display (Flutter)** — `anamanti-display/lib/`:
 

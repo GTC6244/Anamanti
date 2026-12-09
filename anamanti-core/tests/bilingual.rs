@@ -457,9 +457,10 @@ async fn the_morning_briefing_speaks_the_household_default_language() {
 }
 
 /// The briefing asks the do-not-disturb spoken-push gate first (issue #213): skipped
-/// while the display is in DND (its own, or the household quiet time), spoken otherwise
-/// — including on an older display that never reported DND. It is never an `alert`, so
-/// nothing gets it past the gate.
+/// while the display is in a manual DND, a meeting or the household quiet time, spoken
+/// otherwise — including during sleep hours (the alarm ended the night; a bedroom alarm
+/// is usually stopped inside them) and on an older display that never reported DND. It
+/// is never an `alert`, so nothing else gets it past the gate.
 #[tokio::test]
 async fn the_morning_briefing_is_skipped_in_do_not_disturb() {
     use anamanti_core::timer::briefing::{for_display, GATE_PRIORITY};
@@ -473,8 +474,18 @@ async fn the_morning_briefing_is_skipped_in_do_not_disturb() {
     let text = for_display(settings.as_ref(), "dev-b", Lang::En, now).await;
     assert!(text.unwrap().starts_with("Good "));
 
-    // In DND (sleep hours, a meeting, manual): skipped.
-    for why in [reason::SLEEP_HOURS, reason::MEETING, reason::MANUAL] {
+    // Sleep hours alone: spoken (the alarm ended the night).
+    dnd.report(
+        "dev-b",
+        "Bedroom",
+        DndState::on(reason::SLEEP_HOURS, None),
+        now,
+    );
+    let text = for_display(settings.as_ref(), "dev-b", Lang::En, now).await;
+    assert!(text.unwrap().starts_with("Good "));
+
+    // In DND (a meeting, manual, quiet time): skipped.
+    for why in [reason::MEETING, reason::MANUAL, reason::QUIET_TIME] {
         dnd.report("dev-b", "Bedroom", DndState::on(why, None), now);
         assert_eq!(
             for_display(settings.as_ref(), "dev-b", Lang::En, now).await,
@@ -502,7 +513,13 @@ async fn the_morning_briefing_is_skipped_in_do_not_disturb() {
         .await
         .is_some());
 
-    // The household quiet time silences it too.
+    // The household quiet time silences it too, on top of sleep hours.
+    dnd.report(
+        "dev-b",
+        "Bedroom",
+        DndState::on(reason::SLEEP_HOURS, None),
+        now,
+    );
     dnd.set_quiet_time(Some(30), now);
     assert!(for_display(settings.as_ref(), "dev-b", Lang::En, now)
         .await

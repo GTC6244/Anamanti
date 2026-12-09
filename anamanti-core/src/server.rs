@@ -208,7 +208,8 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
             }
             // device → orchestrator: an alarm was stopped and wants its morning briefing
             // (issue #212): build the templated briefing and stream it back the same way —
-            // unless the display is in do-not-disturb (issue #213), when it is skipped.
+            // unless the display is in do-not-disturb (issue #213) for anything but its
+            // sleep hours, when it is skipped.
             Some(ev) if ev.event_type == types::BRIEFING => {
                 let device_id = ev
                     .data

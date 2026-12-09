@@ -21,7 +21,7 @@
 //! while a voice turn is in flight so "snooze" / "stop" can be heard. After a stop, an
 //! alarm with `briefing` asks the Core for the morning briefing and plays it at the
 //! reply gain like any spoken reply; the Core skips it while this display is in
-//! do-not-disturb (its spoken-push gate, issue #213).
+//! do-not-disturb for anything but its sleep hours (its spoken-push gate, issue #213).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -521,7 +521,7 @@ async fn ring_tone(inner: &Inner, alarm: &SharedAlarm) {
 /// After a stop: wait for any voice turn ("stop" was said) to finish, then fetch the
 /// morning briefing from the Core and play it at the reply gain. Silent when the Core is
 /// unreachable, or when it skips the briefing because this display is in do-not-disturb
-/// (it answers with a bare `audio-stop`).
+/// other than sleep hours (it answers with a bare `audio-stop`).
 async fn play_briefing(inner: Arc<Inner>) {
     let Some(pb) = inner.playback.clone() else {
         return;
@@ -543,7 +543,7 @@ async fn play_briefing(inner: Arc<Inner>) {
     .await
     {
         // Speech, not the alarm sound: it follows the reply gain (lowered during sleep
-        // hours, when someone turned DND off; in DND the Core sends no briefing).
+        // hours; a sleep-hours DND doesn't stop the briefing, any other DND does).
         Ok((pcm, rate)) => pb.submit_pcm_scaled(&pcm, rate, crate::audio::playback::reply_gain()),
         Err(e) => log::info!("alarm briefing skipped: {e:#}"),
     }

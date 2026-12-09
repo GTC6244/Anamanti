@@ -136,10 +136,12 @@ off overnight.
    canned reply it comes from `lang::phrases` in en / pt-BR / fr-CA; with no turn behind
    it, it speaks the household's default language (`language.default`) with that
    language's Piper voice (`Pipeline::announce_in`). It speaks unprompted, so the Core
-   first asks the do-not-disturb spoken-push gate (`DndService::speech_gate`, issue #213,
-   in `timer::briefing::for_display`): while the display is in DND (its own, or the
-   household quiet time) the briefing is skipped and the Core answers with a bare
-   `audio-stop` — the alarm still rang. The display plays it at the reply gain (lowered
+   first asks the do-not-disturb spoken-push gate (`DndService::speech_gate_after_alarm`,
+   issue #213, in `timer::briefing::for_display`). A DND that is only the display's sleep
+   hours doesn't count (the alarm ended the night; a bedroom alarm is usually stopped
+   inside them). While the display is in a manual DND, a meeting or the household quiet
+   time the briefing is skipped and the Core answers with a bare `audio-stop` — the alarm
+   still rang. The display plays it at the reply gain (lowered
    during sleep hours), like any spoken reply.
 
 ### Design

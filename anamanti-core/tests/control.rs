@@ -469,19 +469,16 @@ async fn dnd_holds_notifications_until_it_ends_but_alerts_get_through() {
 }
 
 /// An alarm's morning briefing speaks unprompted, so it goes through the DND spoken-push
-/// gate: a display in do-not-disturb gets a bare `audio-stop` (nothing to play, and no
-/// spoken refusal) — the alarm itself has already rung.
+/// gate: a display in do-not-disturb (here a manual one) gets a bare `audio-stop`
+/// (nothing to play, and no spoken refusal) — the alarm itself has already rung.
 #[tokio::test]
 async fn the_morning_briefing_is_skipped_on_a_display_in_dnd() {
     use anamanti_core::wyoming::protocol::{dnd::reason, DndState};
     let (addr, _mem, settings) = start_server().await;
     let now = anamanti_core::timer::now_ms() as i64;
-    settings.dnd().report(
-        "dev-b",
-        "Bedroom",
-        DndState::on(reason::SLEEP_HOURS, None),
-        now,
-    );
+    settings
+        .dnd()
+        .report("dev-b", "Bedroom", DndState::on(reason::MANUAL, None), now);
     let reply = round_trip(addr, WyomingEvent::briefing("dev-b")).await;
     assert_eq!(reply.event_type, types::AUDIO_STOP);
     assert!(reply.payload.is_none());

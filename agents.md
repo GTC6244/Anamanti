@@ -1015,7 +1015,9 @@ Android toolchain again.
   display — #214) must first call
   `DndService::speech_gate(device_id, priority, lang, now)` and, on `Busy`, refuse with
   its `message` (already localized) — or, with no one to answer (the briefing), skip
-  silently. A new "stay quiet" input changes `resolveDnd`'s
+  silently. Speech that follows an alarm the listener just stopped (the briefing) uses
+  `speech_gate_after_alarm`, which also lets through a DND that is only sleep hours (the
+  alarm ended the night). A new "stay quiet" input changes `resolveDnd`'s
   inputs, never a feature's own check. DND never touches the wake word (that is #206's
   own setting).
 

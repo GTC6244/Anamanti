@@ -10,11 +10,13 @@
 //! briefing, so it is spoken in the household's default language (`language.default`),
 //! with that language's Piper voice ([`crate::orchestrator::Pipeline::announce_in`]).
 //!
-//! **Do not disturb:** the briefing speaks unprompted, so [`for_display`] asks the one
-//! spoken-push gate ([`crate::dnd::DndService::speech_gate`], issue #213) first. While
-//! the display is in DND (its own, or the household quiet time) the briefing is skipped
-//! — the alarm itself still rang. Nothing is held for later, and no refusal is spoken
-//! (the only listener is the display that is in DND).
+//! **Do not disturb:** the briefing speaks unprompted, so [`for_display`] asks the
+//! spoken-push gate first, in its after-an-alarm form
+//! ([`crate::dnd::DndService::speech_gate_after_alarm`], issue #213). A DND that is only
+//! the display's sleep hours doesn't stop it: the alarm ended the night, and a bedroom
+//! alarm is usually stopped inside sleep hours. A manual DND, a meeting or the household
+//! quiet time skips it — the alarm itself still rang. Nothing is held for later, and no
+//! refusal is spoken (the only listener is the display that is in DND).
 
 use std::time::Duration;
 
@@ -35,13 +37,13 @@ pub const SOURCE_BUDGET: Duration = Duration::from_millis(3000);
 pub const MAX_EVENTS: usize = 3;
 
 /// The priority the briefing asks the DND gate with: an ordinary spoken push, never an
-/// `alert`, so do-not-disturb always silences it.
+/// `alert`, so a manual DND, a meeting or the quiet time always silences it.
 pub const GATE_PRIORITY: &str = "info";
 
 /// The briefing to speak on display `device_id` after its alarm was stopped, or `None`
-/// when the display is in do-not-disturb at `now_ms` (the
-/// [`speech_gate`](crate::dnd::DndService::speech_gate) refused). Sources are only
-/// fetched when it will be spoken.
+/// when the display is in do-not-disturb at `now_ms` for anything but its sleep hours
+/// (the [`speech_gate_after_alarm`](crate::dnd::DndService::speech_gate_after_alarm)
+/// refused). Sources are only fetched when it will be spoken.
 pub async fn for_display(
     settings: &SharedSettings,
     device_id: &str,
@@ -50,7 +52,7 @@ pub async fn for_display(
 ) -> Option<String> {
     match settings
         .dnd()
-        .speech_gate(device_id, GATE_PRIORITY, lang, now_ms)
+        .speech_gate_after_alarm(device_id, GATE_PRIORITY, lang, now_ms)
     {
         DndGate::Allow => Some(build(settings, device_id, lang).await),
         DndGate::Busy { until_ms, .. } => {
