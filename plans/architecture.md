@@ -579,7 +579,8 @@ predictable memory use and no GC pauses under the 1 GB limit.
   idle. The display sends it for "In the dark: turn screen and mic off"
   (`AssistantState.lightsOut`: sleep hours, Blackout, a dark room). A touch reopens it
   before the dim clock shows, and the engine reopens it itself for a touch request or a
-  turn (`engine/mic_pause.rs`). The backlight stays at step 1/255 there: an app can't
+  turn (`engine/mic_pause.rs`); after 3 failed reopens in a row it reports an error and
+  stops, so the display restarts it. The backlight stays at step 1/255 there: an app can't
   reach 0 and keep the touch panel awake (measured in `TouchToTalkPlan.md`).
 - **Follow-up listen (reopen the mic after every reply):** after each reply the
   Anamanti Core sends an `anamanti-listen` frame (above) before the final `audio-stop`,

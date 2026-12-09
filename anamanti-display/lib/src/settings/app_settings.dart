@@ -172,7 +172,8 @@ class AppSettings {
 
   /// These settings moved to [mode], with that room's defaults applied: its idle screen
   /// (the bedroom gets the clock face, so photos are off), whether sleep hours are on,
-  /// and when the wake word listens (off during sleep hours in the bedroom, off during
+  /// whether the mic switches off in the dark ([sleepDarkOff], on in the bedroom), and
+  /// when the wake word listens (off during sleep hours in the bedroom, off during
   /// meetings in the office). Each can still be changed afterwards.
   AppSettings withRoomMode(RoomMode mode) => copyWith(
     roomMode: mode,
