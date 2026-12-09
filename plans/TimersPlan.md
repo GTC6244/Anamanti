@@ -194,7 +194,8 @@ off overnight.
   `snooze_alarm` / `stop_alarm` (FRB, sync) apply at once and queue the report.
 - **Flutter.** `AssistantState.alarms` / `ringingAlarm` / `alarmSunrise`; a ringing alarm
   counts in `alarmRinging` (lights the screen, lifts the sleep face and lights-out, so the
-  mic reopens, and lets a wake word that is off for sleep hours listen). The ringing screen
+  mic reopens, and lets a wake word that is off for sleep hours listen; one set to *Off
+  (touch only)*, the Bedroom default, stays off: tap to snooze, hold to stop). The ringing screen
   (`AlarmRingingView`) is mostly one big Snooze button — a slap anywhere, even on the Stop
   strip, snoozes — and Stop needs a 1-second hold or a swipe of its knob. A snoozed alarm
   shows `SnoozedAlarmChip` (hold to turn off). Settings → Household → **Alarms** (and a tap

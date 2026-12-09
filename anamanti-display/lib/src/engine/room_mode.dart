@@ -16,7 +16,8 @@ enum RoomMode {
   /// Same defaults as the kitchen today; a separate value so the Core can tell them apart.
   office,
 
-  /// A bedside display: a clock-first idle face and sleep hours on.
+  /// A bedside display: a clock-first idle face, sleep hours on and the wake word off
+  /// (touch only).
   bedroom;
 
   /// The default room for a display that never picked one.
@@ -48,13 +49,15 @@ enum RoomMode {
   /// household calendar.
   bool get defaultCalendarMeetings => this == RoomMode.office;
 
-  /// When this room's wake word listens by default (issue #206): a bedside display
-  /// must not wake from the TV or from talking in your sleep, and a desk display must
-  /// not wake during calls. Touch to talk always works.
+  /// When this room's wake word listens by default (issue #206): a desk display must
+  /// not wake during calls, and a bedside display is touch only at all hours, so the
+  /// microphone never opens unless someone touches the screen (a bedroom display
+  /// caught room talk as false wake words in the afternoon when it was only off during
+  /// sleep hours). Touch to talk always works.
   WakeWordMode get defaultWakeWordMode => switch (this) {
     RoomMode.kitchen => WakeWordMode.alwaysOn,
     RoomMode.office => WakeWordMode.offDuringMeetings,
-    RoomMode.bedroom => WakeWordMode.offDuringSleepHours,
+    RoomMode.bedroom => WakeWordMode.off,
   };
 }
 

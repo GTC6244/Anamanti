@@ -39,7 +39,7 @@ room is picked.
 | Idle screen | Photos | Photos | **Clock** | Display → Photos → Idle screen (Photos / Clock / Photos by day, clock by night) |
 | Sleep hours | off | off | **on** | Display → Night → Sleep hours |
 | In the dark: turn screen and mic off | off | off | **on** | Display → Night → Sleep hours (needs sleep hours on + Blackout) |
-| Listen for the wake word | Always on | **Off during meetings** | **Off during sleep hours** | Listening → Wake word |
+| Listen for the wake word | Always on | **Off during meetings** | **Off (touch only)**, at all hours | Listening → Wake word |
 | Calendar events are meetings | off | **on** | off | Display → Do not disturb |
 | Alarms ring here by default | no | no | **yes** (Core side, §5) | per alarm: the display picker / "on the kitchen display" |
 
@@ -57,9 +57,37 @@ Notes:
   calendar event within 3 h). There is no separate clock-face setting.
 - Re-picking a room resets all five fields, so it discards changes made to them. Picking
   the same room again does nothing.
-- Settings files saved before a field existed: `sleepDarkOff` and `calendarMeetings` take
-  the saved room's default; `wakeWordMode`, `idleScreen` and sleep hours take the global
-  default (Always on, Photos, off).
+- Settings files saved before a field existed: `sleepDarkOff`, `calendarMeetings` and
+  `wakeWordMode` take the saved room's default (so a Bedroom file with no wake setting, or
+  one this build doesn't know, is touch only, never Always on); `idleScreen` and sleep
+  hours take the global default (Photos, off).
+- **Bedroom is touch only** (after display 1.0.36): the wake word is off at all hours, so
+  the mic never starts a turn unless someone touches the screen. Until then the Bedroom
+  default was *Off during sleep hours*, and a Bedroom display ("Office") caught room talk
+  as wake words (scores 0.41–0.52) in the afternoon, outside sleep hours. A household that
+  wants the wake word by day picks *Off during sleep hours* (or *Always on*) under
+  Listening → Wake word.
+- **Settings version and the one-time upgrade.** The settings file doesn't record whether
+  a value was picked by the user or written by a room default, so `settings.json` now
+  carries `settingsVersion` (`kSettingsVersion`, written by `SettingsStore.save`; a file
+  without it is version 1, display 1.0.36 and earlier). `migrateSettingsJson`
+  (`app_settings.dart`) upgrades a version-1 file once on load and `SettingsStore.load`
+  saves it back at once: **Bedroom + *Off during sleep hours*** becomes **Off (touch
+  only)**, because that pair is what the room picker wrote and nobody had a reason to
+  choose the value the room had just set. Any other wake setting in a Bedroom (*Always
+  on*, *Off during meetings*, *Off*) was a choice and is kept, as is every other room.
+  From version 2 on, choosing *Off during sleep hours* in a Bedroom is never changed. If
+  the save-back fails the same step runs again on the next load (same result). A display
+  downgraded to 1.0.36 drops the marker, so upgrading again would re-run the step. A file
+  from a *newer* version is not migrated, and `SettingsStore` keeps the highest version it
+  loaded when it saves, so a later build's steps never re-run after a downgrade.
+- **A bad settings file fails closed** (issue #231). `SettingsStore.save` writes a temp
+  file and renames it over `settings.json`, so a power cut mid-save leaves the previous
+  settings, not a truncated file. A file that is there but can't be read (corrupt, empty,
+  not an object) loads as `SettingsStore.unreadable`: the defaults with the wake word
+  **off** (touch only), because the room isn't known and it may have been a Bedroom. The
+  bad file is kept as `settings.json.corrupt`. No file at all is a first boot: Kitchen
+  defaults, and picking Bedroom applies its touch-only default.
 - Every `AppSettings` field takes part in `==`/`hashCode`: Settings skips a commit that
   compares equal to the last one (`SettingsController._commitLocal`), so a field left out
   is never saved or applied (this once hit *Calendar events are meetings*).
@@ -88,7 +116,7 @@ Notes:
   | Spoken replies | played at `kSleepReplyGain` 0.35 (the alarm's morning briefing too); timer bells and alarms are not lowered |
   | Audible cues | none exist (there is no wake chime), so nothing to mute |
   | Photo slideshow | paused while the screen is hidden (`photosHidden`) |
-  | Wake word | only if its mode is *Off during sleep hours* (§4) |
+  | Wake word | off in a Bedroom at all hours (*Off (touch only)*, its default); otherwise only if its mode is *Off during sleep hours* (§4) |
 
 - **Sunrise:** when the sleep override ends (sleep hours end, an alarm rings, an `alert`
   shows) the backlight fades up from where it was over `kSunriseDuration` (3 min, eased
@@ -110,10 +138,34 @@ Notes:
   Per display, applied live.
 - **One resolver:** `AssistantState.wakeWordListening` = `!micMuted && !muteButtonOff &&
   mode.listens(inMeeting, sleepHours: sleepActive && !alarmRinging)`. A ringing alarm
-  counts as "not sleep hours", so "snooze" is heard. Do not disturb never touches it.
+  counts as "not sleep hours", so "snooze" is heard on a display set to *Off during sleep
+  hours*. Do not disturb never touches it.
+- ***Off (touch only)* is absolute** (the Bedroom default): nothing turns it on except
+  changing the setting. **Decision: not even a ringing alarm.** Voice snooze/stop would be
+  handy, but listening for up to 30 min of ringing reopens the false-wake window the
+  Bedroom default exists to close, and the ringing screen already snoozes on a tap
+  anywhere and stops on a 1 s hold or a swipe (a press-and-hold turn can still say "stop
+  the alarm"). Also not an `alert`, the end of the dark (`lightsOut` / `micPaused` only
+  close the mic), sleep hours ending, an engine restart (the controller is created with
+  the saved mode and pushes it before the engine starts, so a restarting engine is never
+  told to listen even for a moment), a meeting ending, a muted mic coming back, or the
+  Mute key (`muteButtonOff` can only turn listening off). Pinned by
+  `test/bedroom_touch_only_test.dart`.
 - **Off means no inference:** `set_wake_word_listening(false)` makes the engine skip
   `detector.push_audio` entirely; capture keeps running so a touch streams at once. With
   the wake word off there is no voice barge-in either, only a tap.
+- **Follow-ups while the wake word is off** (decision 2026-12-09, issue #231): the Core
+  asks the display to listen again after every spoken reply (`anamanti-listen`, 5 s, or
+  10 s after a question) and, with `follow_up.max_chain` 0 (its default), never stops
+  asking. While the wake word is off (touch only, a meeting, sleep hours, the Mute key)
+  the engine reopens the mic for **one** follow-up after a touch turn and no more
+  (`engine::net::follow_up_allowed`, `MAX_FOLLOWUP_DEPTH_WAKE_OFF`). That one is part of
+  the touch turn: the person just touched the screen and the "listening for your reply"
+  cue shows, so "which timer?" can be answered without a second touch. Answering the
+  answer needs a new touch, so room talk or a TV heard in a follow-up window can't keep a
+  Bedroom conversation going. With the wake word listening the Core's chain is honoured
+  as before. No other Core frame opens the mic: `anamanti-listen` is only read on a turn's
+  own socket, and the briefing, timer and push channels never start a turn.
 - **Gestures** (`lib/src/ui/ambient_screen.dart`): **press and hold** anywhere (500 ms,
   also over the sleep overlay and full-screen modes); the **mic button** beside the gear
   (revealed by a tap, like the gear); **any tap while a reply is audible** barges in.
@@ -250,11 +302,13 @@ Notes:
 
 | Situation | Result |
 |---|---|
-| Alarm rings during sleep hours + DND + mic paused in the dark | `alarmRinging` wakes the screen: sleep face and blackout end, the mic reopens, the backlight fades up (3 min, or the 10-min sunrise). Tone ramps up (gentle wake), no reply gain. The wake word listens if its mode is *Off during sleep hours* (still off for *Off* / a meeting / a muted mic). DND stays on: banners are still held. The morning briefing after Stop still plays (at 0.35): sleep-hours DND doesn't block it (`speech_gate_after_alarm`); a manual DND, a meeting or quiet time would. |
+| Alarm rings during sleep hours + DND + mic paused in the dark | `alarmRinging` wakes the screen: sleep face and blackout end, the mic reopens, the backlight fades up (3 min, or the 10-min sunrise). Tone ramps up (gentle wake), no reply gain. The wake word listens if its mode is *Off during sleep hours*; it stays off for *Off (touch only)* (the Bedroom default: tap to snooze, hold to stop), a meeting or a muted mic. DND stays on: banners are still held. The morning briefing after Stop still plays (at 0.35): sleep-hours DND doesn't block it (`speech_gate_after_alarm`); a manual DND, a meeting or quiet time would. |
 | `alert` banner at night (sleep hours, DND, dark) | Goes through the Core's hold, wakes the screen out of the sleep face (backlight fades up), so the mic reopens too. Other banners stay held. |
 | `info`/`reminder` banner at night | Held on the Core; one summary when sleep hours (DND) end. |
 | Touch during Blackout | Pointer-down: peek clock 10 s at 0.02, mic reopens (if paused). Hold 500 ms: a turn, shown at the peek backlight, ring hidden, reply at 0.35. Then back to Blackout. |
-| Wake word during sleep hours, Bedroom defaults | Not heard (inference off; in the dark the mic is closed too). Use touch. |
+| Wake word in a Bedroom (defaults), day or night | Not heard (inference off; at night in the dark the mic is closed too). Use touch. |
+| Room talk sounds like the wake word, Bedroom, afternoon | Nothing: touch only at all hours, so no false wake. |
+| Bedroom touch turn, the reply asks a question | The mic reopens once for the answer (the follow-up cue shows). After that answer is replied to, the mic stays closed until the next touch. |
 | Timer ends during DND | Bell rings, no "Time's up" voice. Screen wakes (`alarmRinging`). |
 | User turns DND off during sleep hours | Off until sleep hours end; next night DND again. |
 | User turns DND off during quiet time | Still in DND (quiet time wins over a manual off). |

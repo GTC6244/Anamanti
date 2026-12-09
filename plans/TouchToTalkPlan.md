@@ -22,7 +22,11 @@ sleep hours, alarms and do not disturb.
 - **Settings → Listening → Wake word → "Listen for the wake word"**: *Always on* /
   *Off (touch only)* / *Off during meetings* / *Off during sleep hours*. Per display, live
   (no engine restart). Picking a room applies a default: Kitchen = Always on, Office =
-  Off during meetings, Bedroom = Off during sleep hours.
+  Off during meetings, Bedroom = **Off (touch only)** at all hours. (Bedroom was *Off
+  during sleep hours* in display 1.0.36; a Bedroom display then caught room talk as wake
+  words in the afternoon, so it is touch only now, and a 1.0.36 settings file still on
+  that default is upgraded once on load; see `DisplayModes.md` §2.) *Off (touch only)*
+  stays off even while an alarm rings.
 - A small **mic-off glyph** sits beside the status chip while the wake word is off. While
   Android has cut the mic, the chip says **"Mic off"** instead of the healthy dot, and a
   touch doesn't start a turn (nothing could be heard).
@@ -52,6 +56,10 @@ sleep hours, alarms and do not disturb.
   "Touch" / "Wake word" chip. Optional on the wire: old displays and Cores interoperate.
   `wake_source` reads only `"word"` / `"touch"` (trimmed); any other value counts as absent, so a
   display can't write an arbitrary string into the Core's log or chat log.
+- **Follow-ups with the wake word off.** The Core's `anamanti-listen` after a reply is
+  honoured only to depth 1 while the wake word is off (`engine::net::follow_up_allowed`):
+  the one follow-up after a touch turn belongs to it, a deeper one needs a new touch
+  (DisplayModes.md §4, issue #231).
 - **Wake word off = no inference.** `set_wake_word_listening(bool)` (FRB, sync, global,
   survives engine restarts). While off the loop skips `detector.push_audio` entirely (no
   `tract` passes) and only emits plain level events; capture keeps running so a touch
