@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:anamanti_display/src/engine/night_schedule.dart';
 import 'package:anamanti_display/src/engine/room_mode.dart';
 import 'package:anamanti_display/src/engine/sleep_hours.dart';
+import 'package:anamanti_display/src/engine/wake_word_mode.dart';
 
 /// Which idle-screen photo source to use.
 ///  * [local]   — built-in ambient gradients (offline fallback).
@@ -70,6 +71,7 @@ class AppSettings {
     this.idleScreen = IdleScreen.photos,
     this.sleepHoursEnabled = false,
     this.sleepStyle = SleepStyle.defaultStyle,
+    this.wakeWordMode = WakeWordMode.defaultMode,
     this.wakeWord = 'hey_jarvis',
     this.threshold = 0.5,
     this.activeThreshold = 0.7,
@@ -148,6 +150,11 @@ class AppSettings {
   /// What the screen shows during sleep hours: fully black (default) or a dim red clock.
   final SleepStyle sleepStyle;
 
+  /// When this display listens for its wake word (Settings → Listening → Wake word):
+  /// always, never (touch only), off during meetings or off during sleep hours. Touch
+  /// to talk works in every mode. Applied live (no engine restart).
+  final WakeWordMode wakeWordMode;
+
   /// This display's sleep hours: [sleepHoursEnabled] over the night window.
   SleepHours get sleepHours => SleepHours(
     enabled: sleepHoursEnabled,
@@ -156,12 +163,14 @@ class AppSettings {
   );
 
   /// These settings moved to [mode], with that room's defaults applied: its idle screen
-  /// (the bedroom gets the clock face, so photos are off) and whether sleep hours are on.
-  /// Each can still be changed afterwards.
+  /// (the bedroom gets the clock face, so photos are off), whether sleep hours are on,
+  /// and when the wake word listens (off during sleep hours in the bedroom, off during
+  /// meetings in the office). Each can still be changed afterwards.
   AppSettings withRoomMode(RoomMode mode) => copyWith(
     roomMode: mode,
     idleScreen: mode.defaultIdleScreen,
     sleepHoursEnabled: mode.defaultSleepHours,
+    wakeWordMode: mode.defaultWakeWordMode,
   );
 
   /// Selected wake-word model name (`<name>.onnx`).
@@ -383,6 +392,7 @@ class AppSettings {
     IdleScreen? idleScreen,
     bool? sleepHoursEnabled,
     SleepStyle? sleepStyle,
+    WakeWordMode? wakeWordMode,
     String? wakeWord,
     double? threshold,
     double? activeThreshold,
@@ -434,6 +444,7 @@ class AppSettings {
       idleScreen: idleScreen ?? this.idleScreen,
       sleepHoursEnabled: sleepHoursEnabled ?? this.sleepHoursEnabled,
       sleepStyle: sleepStyle ?? this.sleepStyle,
+      wakeWordMode: wakeWordMode ?? this.wakeWordMode,
       wakeWord: wakeWord ?? this.wakeWord,
       threshold: threshold ?? this.threshold,
       activeThreshold: activeThreshold ?? this.activeThreshold,
@@ -488,6 +499,7 @@ class AppSettings {
     'idleScreen': idleScreen.name,
     'sleepHoursEnabled': sleepHoursEnabled,
     'sleepStyle': sleepStyle.name,
+    'wakeWordMode': wakeWordMode.name,
     'wakeWord': wakeWord,
     'threshold': threshold,
     'activeThreshold': activeThreshold,
@@ -564,6 +576,10 @@ class AppSettings {
       sleepStyle: SleepStyle.values.firstWhere(
         (m) => m.name == json['sleepStyle'],
         orElse: () => defaults.sleepStyle,
+      ),
+      wakeWordMode: WakeWordMode.values.firstWhere(
+        (m) => m.name == json['wakeWordMode'],
+        orElse: () => defaults.wakeWordMode,
       ),
       wakeWord:
           json['wakeWord'] is String && (json['wakeWord'] as String).isNotEmpty
@@ -733,6 +749,7 @@ class AppSettings {
       idleScreen == other.idleScreen &&
       sleepHoursEnabled == other.sleepHoursEnabled &&
       sleepStyle == other.sleepStyle &&
+      wakeWordMode == other.wakeWordMode &&
       wakeWord == other.wakeWord &&
       threshold == other.threshold &&
       activeThreshold == other.activeThreshold &&
@@ -828,7 +845,13 @@ class AppSettings {
       fontScale,
       advancedMode,
       followHouseholdWakeWord,
-      Object.hash(roomMode, idleScreen, sleepHoursEnabled, sleepStyle),
+      Object.hash(
+        roomMode,
+        idleScreen,
+        sleepHoursEnabled,
+        sleepStyle,
+        wakeWordMode,
+      ),
     ),
   );
 }

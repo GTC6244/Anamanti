@@ -6,6 +6,8 @@
 // (e.g. the bedroom display for a wake-up alarm, #212). Kitchen is the default, so a
 // display that never picks a room behaves exactly as before.
 
+import 'package:anamanti_display/src/engine/wake_word_mode.dart';
+
 /// The room a display is in.
 enum RoomMode {
   /// The default: the photo slideshow idle screen, no sleep hours.
@@ -36,6 +38,15 @@ enum RoomMode {
 
   /// Whether this room starts with sleep hours on.
   bool get defaultSleepHours => this == RoomMode.bedroom;
+
+  /// When this room's wake word listens by default (issue #206): a bedside display
+  /// must not wake from the TV or from talking in your sleep, and a desk display must
+  /// not wake during calls. Touch to talk always works.
+  WakeWordMode get defaultWakeWordMode => switch (this) {
+    RoomMode.kitchen => WakeWordMode.alwaysOn,
+    RoomMode.office => WakeWordMode.offDuringMeetings,
+    RoomMode.bedroom => WakeWordMode.offDuringSleepHours,
+  };
 }
 
 /// What the idle (nobody-talking) screen shows (Settings → Display → Photos).

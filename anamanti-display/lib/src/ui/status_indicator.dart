@@ -1,6 +1,10 @@
 // A subtle connection-status chip (Plan.MD §3, Phase 5 resilience: "a subtle
 // disconnected status indicator"). Unobtrusive when healthy; clearly flags when
 // the Mac orchestrator is unreachable so the ambient screen never feels broken.
+//
+// Issue #206: a small mic-off glyph rides beside the chip while the wake word is off
+// (touch to talk still works), and a "Mic off" pill replaces the idle dot while
+// Android has muted the microphone (e.g. the hardware Mute button).
 
 import 'package:flutter/material.dart';
 
@@ -14,8 +18,39 @@ class StatusIndicator extends StatelessWidget {
   /// The healthy-idle color: a plain green dot, no label.
   static const readyColor = Color(0xFF6FDC8C);
 
+  /// The mic-off glyph's color: quiet, like the healthy dot's neighbours.
+  static const wakeOffColor = Color(0xFFFFD59E);
+
   @override
   Widget build(BuildContext context) {
+    final chip = _chip();
+    // Wake word off but the mic works: a small mic-off glyph beside the chip, so it's
+    // clear the display won't answer its wake word (a long-press still talks).
+    if (state.wakeWordListening || state.micMuted) return chip;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          key: const Key('status-wake-off'),
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.35),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.mic_off,
+            size: 14,
+            semanticLabel: 'Wake word off',
+            color: wakeOffColor,
+          ),
+        ),
+        const SizedBox(width: 8),
+        chip,
+      ],
+    );
+  }
+
+  Widget _chip() {
     final (color, label, icon) = _describe(state);
     if (label == null) {
       // Healthy and idle: just a small green dot — no text, no pill. A thin dark
@@ -35,6 +70,7 @@ class StatusIndicator extends StatelessWidget {
       );
     }
     return DecoratedBox(
+      key: Key('status-pill-$label'),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.35),
         borderRadius: BorderRadius.circular(999),
@@ -65,6 +101,11 @@ class StatusIndicator extends StatelessWidget {
   (Color, String?, IconData?) _describe(AssistantState s) {
     if (s.phase == TurnPhase.error) {
       return (const Color(0xFFFFB4A2), 'Reconnecting', Icons.sync_problem);
+    }
+    // The mic is cut (the hardware Mute button, or Android silenced the recording):
+    // nothing can be heard, so say so rather than show a healthy dot.
+    if (s.micMuted && s.phase == TurnPhase.idle) {
+      return (const Color(0xFFFF8A80), 'Mic off', Icons.mic_off);
     }
     if (!s.online && s.captureReady && s.phase == TurnPhase.idle) {
       return (const Color(0xFFFFD59E), 'Offline', Icons.cloud_off);

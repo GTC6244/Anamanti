@@ -54,7 +54,9 @@ import 'package:anamanti_display/src/rust/api/engine.dart'
         setPlaceContext,
         setRecipeContext,
         setReplyGain,
+        setWakeWordListening,
         setWeatherContext,
+        startTouchTurn,
         startWakeTrace,
         updateDiagnosticsTuning;
 import 'package:anamanti_display/src/rust/api/settings.dart'
@@ -401,6 +403,11 @@ class _AmbientHomeState extends State<AmbientHome> {
       dismissNativeTimer: (id) => dismissTimer(id: id),
       onFontAdjust: _onFontAdjust,
       fontScale: _settings.fontScale,
+      // Touch to talk (issue #206): a long-press / the mic button starts a turn as if
+      // the wake word fired, and the wake word's on/off state reaches the engine
+      // (which then skips wake-word inference entirely).
+      startTouchTurn: startTouchTurn,
+      setWakeWordListening: (on) => setWakeWordListening(enabled: on),
       // Local end-of-speech cue tuning (device-local, A/B-adjustable in settings):
       // flip to a "processing" indicator the instant the user stops talking.
       endpointCueEnabled: _settings.endpointCueEnabled,
@@ -680,6 +687,8 @@ class _AmbientHomeState extends State<AmbientHome> {
       style: s.sleepStyle,
       idleScreen: s.idleScreen,
     );
+    // When the wake word listens (issue #206) — live, it can depend on sleep hours.
+    assistant.updateWakeWordMode(s.wakeWordMode);
   }
 
   /// Start the wake-word trace. Diagnostics only, so a failure here (no storage, say)
@@ -800,6 +809,7 @@ class _AmbientHomeState extends State<AmbientHome> {
           notifications: _notifications,
           updates: _updates,
           onOpenSettings: _openSettings,
+          onTalk: assistant.startTouchTurn,
           listeningRingEnabled: _settings.listeningRingEnabled,
           ringReactivity: _settings.ringReactivity,
           ringAttack: _settings.ringAttack,
