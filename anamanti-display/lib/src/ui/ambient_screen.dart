@@ -647,35 +647,58 @@ class AmbientScreen extends StatelessWidget {
                 // Sleep hours (issue #211), above everything: fully black, the warm red
                 // clock, or — after a touch — the very dim clock that fades back. It takes
                 // touches (so a tap in the dark can't press anything underneath); the app
-                // shell still sees them and starts the peek.
+                // shell still sees them and starts the peek. The peek also shows a dim
+                // settings button, so sleep hours (or wrong night hours) can always be
+                // changed without waiting for morning.
                 IgnorePointer(
                   ignoring: !sleeping,
-                  child: AbsorbPointer(
-                    absorbing: sleeping,
-                    child: AnimatedOpacity(
-                      key: const Key('sleep-overlay'),
-                      opacity: sleeping ? 1 : 0,
-                      duration: const Duration(milliseconds: 800),
-                      child: ColoredBox(
-                        color: Colors.black,
-                        child: AnimatedOpacity(
-                          key: const Key('sleep-clock'),
-                          opacity:
-                              sleepFace == SleepFace.dimClock ||
-                                  sleepFace == SleepFace.peek
-                              ? 1
-                              : 0,
-                          duration: const Duration(milliseconds: 1200),
-                          child: Center(
-                            child: _AmbientClock(
-                              large: true,
-                              color: kSleepClockColor,
-                              alpha: sleepFace == SleepFace.peek ? 0.55 : 0.35,
-                              showDate: false,
+                  child: AnimatedOpacity(
+                    key: const Key('sleep-overlay'),
+                    opacity: sleeping ? 1 : 0,
+                    duration: const Duration(milliseconds: 800),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        AbsorbPointer(
+                          child: ColoredBox(
+                            color: Colors.black,
+                            child: AnimatedOpacity(
+                              key: const Key('sleep-clock'),
+                              opacity:
+                                  sleepFace == SleepFace.dimClock ||
+                                      sleepFace == SleepFace.peek
+                                  ? 1
+                                  : 0,
+                              duration: const Duration(milliseconds: 1200),
+                              child: Center(
+                                child: _AmbientClock(
+                                  large: true,
+                                  color: kSleepClockColor,
+                                  alpha: sleepFace == SleepFace.peek
+                                      ? 0.55
+                                      : 0.35,
+                                  showDate: false,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                        if (onOpenSettings != null &&
+                            sleepFace == SleepFace.peek)
+                          Positioned(
+                            left: 12,
+                            top: 10,
+                            child: IconButton(
+                              key: const Key('sleep-open-settings'),
+                              tooltip: 'Settings',
+                              onPressed: onOpenSettings,
+                              icon: Icon(
+                                Icons.settings,
+                                color: kSleepClockColor.withValues(alpha: 0.55),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),

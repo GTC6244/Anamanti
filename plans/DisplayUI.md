@@ -141,7 +141,9 @@ events; nothing here touches audio buffers or sockets directly.
     screen, no alarm ringing). Opaque black and touch-absorbing; inside it the warm red
     `_AmbientClock` (key `sleep-clock`, `kSleepClockColor`, time only) shows for the
     **Dim red clock** style (alpha 0.35) and for the 10 s touch **peek** (alpha 0.55),
-    fading back to black after. See §5.
+    fading back to black after. The peek also shows a dim red settings button
+    (key `sleep-open-settings`, top-left → `onOpenSettings`), so Settings stay
+    reachable all night (e.g. to fix wrong night hours). See §5.
 
 ---
 
@@ -435,7 +437,8 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   the screen) and `sleepFace` picks the top-most sleep overlay — **Blackout** (default:
   `kSleepDarkBrightness` 0.0 = the panel's lowest backlight + all black) or **Dim red
   clock** (same backlight, warm red time). A touch shows the **peek** clock for 10 s at
-  `kSleepPeekBrightness` (0.02); a voice turn / mode shows normally at that same dim
+  `kSleepPeekBrightness` (0.02), with a dim settings button (the normal one is hidden
+  while the screen sleeps); a voice turn / mode shows normally at that same dim
   backlight with the listening ring muted; a ringing timer/alarm (`alarmRinging`) lifts
   the override. Banners are held (`NotificationController.setHeld`, shown one by one
   afterwards) and the reply voice plays at `kSleepReplyGain` (0.35; bells/alarms are not

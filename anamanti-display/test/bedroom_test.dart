@@ -422,6 +422,7 @@ void main() {
       bool sleep = false,
       SleepStyle style = SleepStyle.blackout,
       IdleScreen idle = IdleScreen.clock,
+      VoidCallback? onOpenSettings,
     }) async {
       final engine = StreamController<WakeWordEvent>.broadcast();
       final slideshow = SlideshowController();
@@ -435,7 +436,11 @@ void main() {
       await slideshow.start();
       await tester.pumpWidget(
         MaterialApp(
-          home: AmbientScreen(assistant: c, slideshow: slideshow),
+          home: AmbientScreen(
+            assistant: c,
+            slideshow: slideshow,
+            onOpenSettings: onOpenSettings,
+          ),
         ),
       );
       await tester.pump();
@@ -519,6 +524,33 @@ void main() {
       expect(opacity(tester, 'sleep-overlay'), 0);
       expect(opacity(tester, 'listening-cue'), 0);
 
+      await teardown(tester, c, engine, slideshow);
+    });
+
+    testWidgets('settings stay reachable during sleep hours via the peek', (
+      tester,
+    ) async {
+      var opened = 0;
+      final (c, engine, slideshow) = await pump(
+        tester,
+        now: () => _night,
+        sleep: true,
+        onOpenSettings: () => opened++,
+      );
+      // Blackout: no settings button drawn, and taps can't reach the one underneath.
+      expect(find.byKey(const Key('sleep-open-settings')), findsNothing);
+      await tester.tapAt(const Offset(30, 30));
+      await tester.pump();
+      expect(opened, 0);
+
+      // A touch peeks; the peek offers a dim settings button that works.
+      c.noteTouch();
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('sleep-open-settings')));
+      expect(opened, 1);
+
+      await tester.pump(kSleepPeekFor + const Duration(seconds: 1));
+      expect(find.byKey(const Key('sleep-open-settings')), findsNothing);
       await teardown(tester, c, engine, slideshow);
     });
 
