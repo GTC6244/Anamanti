@@ -108,6 +108,9 @@ Every screenshot here comes from a running house with three displays.
   sleep hours: movement is ignored, a touch shows the time for a few seconds,
   notifications wait until morning, replies are quieter, and the screen brightens
   slowly when the night ends.
+- ✋ **Touch to talk** — press and hold the screen (or tap the mic button) to talk
+  without the wake word, and tap during a reply to interrupt it. Each display can turn
+  its wake word off: always, during meetings, or during its sleep hours.
 
 ## You decide what leaves the house
 

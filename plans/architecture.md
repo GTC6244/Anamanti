@@ -566,6 +566,15 @@ predictable memory use and no GC pauses under the 1 GB limit.
   real-time, so the turn reaches IDLE while audio is still draining from the buffer),
   sends an `anamanti-interrupt` frame so the Anamanti Core **aborts the in-flight LLM +
   TTS**, and starts a fresh turn.
+- **Touch to talk + wake word off (issue #206, `plans/TouchToTalkPlan.md`):** a long-press,
+  the mic button, or a tap while a reply is audible calls `start_touch_turn`, which the
+  engine loop serves through the **same** `Network::on_wake_word` as a detection (so it
+  barges in the same way). Every ordinary turn's `audio-start` carries `wake: "word"` or
+  `"touch"` (none on a follow-up); the Core records it as `timing.wake` in the chat log
+  (Conversations chip). `set_wake_word_listening(false)` makes the engine skip wake-word
+  inference entirely while capture keeps running; the display resolves it in
+  `AssistantState.wakeWordListening` (per-display mode: always / off / during meetings /
+  during sleep hours, plus a muted mic).
 - **Follow-up listen (reopen the mic after every reply):** after each reply the
   Anamanti Core sends an `anamanti-listen` frame (above) before the final `audio-stop`,
   with a `wait_secs` window (10 s after a question, 5 s otherwise). The device records
