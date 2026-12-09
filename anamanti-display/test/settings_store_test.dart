@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:anamanti_display/src/engine/wake_word_mode.dart';
 import 'package:anamanti_display/src/settings/app_settings.dart';
 import 'package:anamanti_display/src/settings/settings_store.dart';
 
@@ -76,11 +77,19 @@ void main() {
     expect(loaded.photoSource, PhotoSourceKind.local);
   });
 
-  test('load recovers from a corrupt file', () async {
+  test('load recovers from a corrupt file, failing closed', () async {
     final file = File('${tempDir.path}/settings.json');
     await file.writeAsString('{ this is not valid json');
     final loaded = await store.load();
-    expect(loaded, const AppSettings());
+    // Defaults, but touch only: the file may have been a Bedroom's.
+    expect(loaded, SettingsStore.unreadable);
+    expect(loaded.wakeWordMode, WakeWordMode.off);
+    // The bad file is kept aside for recovery, not overwritten by the next save.
+    expect(
+      await File('${file.path}.corrupt').readAsString(),
+      contains('not valid'),
+    );
+    expect(await file.exists(), isFalse);
   });
 
   test('orchestratorKey round-trips and legacy JSON defaults to Auto', () {
@@ -134,7 +143,10 @@ void main() {
     // Default off: photos crop-to-fill, as before the feature existed.
     expect(const AppSettings().fitPhotoWhole, false);
     // A legacy settings file (pre-feature) keeps the old fill behaviour.
-    expect(AppSettings.fromJson({'wakeWord': 'hey_jarvis'}).fitPhotoWhole, false);
+    expect(
+      AppSettings.fromJson({'wakeWord': 'hey_jarvis'}).fitPhotoWhole,
+      false,
+    );
     // A bad value falls back to the default rather than crashing.
     expect(AppSettings.fromJson({'fitPhotoWhole': 'yes'}).fitPhotoWhole, false);
     // A non-default value survives a JSON round trip.
@@ -168,12 +180,17 @@ void main() {
     expect(AppSettings.fromJson({'ringReactivity': 'x'}).ringReactivity, 1.0);
     expect(AppSettings.fromJson({'ringAttack': 5}).ringAttack, 1.0);
     expect(AppSettings.fromJson({'ringDecay': 2}).ringDecay, 0.9999);
-    expect(AppSettings.fromJson({'listeningRingEnabled': 'no'}).listeningRingEnabled,
-        true);
+    expect(
+      AppSettings.fromJson({'listeningRingEnabled': 'no'}).listeningRingEnabled,
+      true,
+    );
 
     // A non-default value survives a JSON round trip.
     final rt = AppSettings.fromJson(
-      const AppSettings(listeningRingEnabled: false, ringReactivity: 1.5).toJson(),
+      const AppSettings(
+        listeningRingEnabled: false,
+        ringReactivity: 1.5,
+      ).toJson(),
     );
     expect(rt.listeningRingEnabled, false);
     expect(rt.ringReactivity, 1.5);
