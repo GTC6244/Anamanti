@@ -330,6 +330,21 @@ class DisplayNightTab extends StatelessWidget {
             ],
           ),
         ),
+        SettingsSwitch(
+          key: const Key('settings-sleep-dark-off'),
+          icon: Icons.mic_off_outlined,
+          title: 'In the dark: turn screen and mic off',
+          info:
+              'With Blackout, once the room is dark the microphone switches off too, '
+              'so nothing is listened to at all, and the screen stays at its very '
+              'lowest. Touch the screen to see the clock; press and hold to talk. '
+              'A ringing alarm or timer still lights the screen and sounds. (This '
+              'screen can’t switch its light fully off and still feel a touch, so '
+              'it stays at its faintest instead.)',
+          value: s.sleepDarkOff,
+          enabled: s.sleepHoursEnabled && s.sleepStyle == SleepStyle.blackout,
+          onChanged: (v) => c.updateLocal(s.copyWith(sleepDarkOff: v)),
+        ),
       ],
       right: [
         const SettingsHeader(

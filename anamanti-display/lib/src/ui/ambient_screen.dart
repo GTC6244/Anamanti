@@ -15,6 +15,11 @@
 //  * **Sleep hours** (issue #211): a top-most black layer (`AssistantState.sleepFace`)
 //    — fully black, or a warm red clock, or the brief very dim clock after a touch.
 //    The listening ring is muted and banners wait while sleep hours are on.
+//  * **Touch to talk** (issue #206): a long-press anywhere starts a turn (also during
+//    sleep hours, over the clock face, and over full-screen modes), as does the mic
+//    button that appears beside the settings gear after a touch. A single tap keeps
+//    its meaning (reveal the controls / the sleep peek) and swipes still page the
+//    slideshow — except while a reply is playing, when any tap barges in.
 //
 // The screen is driven by two [ChangeNotifier]s — [AssistantController] for the
 // voice turn (and proximity presence) and [SlideshowController] for the idle
@@ -56,6 +61,7 @@ class AmbientScreen extends StatelessWidget {
     this.notifications,
     this.updates,
     this.onOpenSettings,
+    this.onTalk,
     this.listeningRingEnabled = true,
     this.ringReactivity = 1.0,
     this.ringAttack = 0.65,
@@ -96,6 +102,12 @@ class AmbientScreen extends StatelessWidget {
   /// Opens the settings screen (Phase 6). When null, no settings control is shown
   /// (e.g. in widget tests that only exercise the reactive turn UI).
   final VoidCallback? onOpenSettings;
+
+  /// Touch to talk (issue #206): starts a turn as if the wake word had fired —
+  /// [AssistantController.startTouchTurn] in the app. Called on a long-press anywhere,
+  /// on the mic button, and on a tap while a reply is playing (a barge-in). When null
+  /// no touch-to-talk gesture or button exists.
+  final VoidCallback? onTalk;
 
   @override
   Widget build(BuildContext context) {
@@ -195,514 +207,550 @@ class AmbientScreen extends StatelessWidget {
                 !active &&
                 !modeActive &&
                 state.timers.isEmpty;
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                // Idle imagery, always cycling underneath.
-                SlideshowView(
-                  controller: slideshow,
-                  fitPhotoWhole: fitPhotoWhole,
-                ),
-
-                // Away mode blacks out the slideshow so only the big clock remains; so
-                // does the clock idle screen (photos off).
-                IgnorePointer(
-                  child: AnimatedContainer(
-                    key: const Key('photo-blackout'),
-                    duration: const Duration(milliseconds: 500),
-                    color: Colors.black.withValues(
-                      alpha: offMode || clockIdle ? 1.0 : 0.0,
-                    ),
+            // Touch to talk. A long-press anywhere starts a turn; a quick tap keeps its
+            // usual meaning and a horizontal swipe still pages the slideshow (the
+            // gesture arena gives a moving finger to the drag and a short touch to the
+            // tap). While the assistant's reply is audible, any tap barges in instead.
+            final talk = onTalk;
+            final replyAudible =
+                state.audioPlaying || state.phase == TurnPhase.speaking;
+            return GestureDetector(
+              key: const Key('touch-to-talk'),
+              behavior: HitTestBehavior.translucent,
+              onLongPress: talk,
+              onTap: talk != null && replyAudible ? talk : null,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Idle imagery, always cycling underneath.
+                  SlideshowView(
+                    controller: slideshow,
+                    fitPhotoWhole: fitPhotoWhole,
                   ),
-                ),
 
-                // Dim scrim that deepens while a turn is active so text stays legible.
-                // Pointer-transparent so idle swipes reach the slideshow below.
-                IgnorePointer(
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 400),
-                    color: Colors.black.withValues(
-                      alpha: panelActive ? 0.55 : 0.15,
-                    ),
-                  ),
-                ),
-
-                // Big, screen-filling timers — the idle presentation
-                // (`TimerDisplayStyle.fullscreen`), and also mid-turn the moment a new
-                // timer is set (`timerSpotlight`). Fades out while the conversation or a
-                // full-screen mode is up (survives as the compact overlay below) and in
-                // away mode (only the clock shows). Ignores pointers when hidden so it never steals
-                // taps meant for the conversation.
-                AnimatedOpacity(
-                  opacity: fullTimersVisible ? 1 : 0,
-                  duration: const Duration(milliseconds: 300),
-                  child: IgnorePointer(
-                    ignoring: !fullTimersVisible,
-                    child: FullScreenTimersView(
-                      timers: state.timers,
-                      onDismiss: assistant.dismissTimer,
-                    ),
-                  ),
-                ),
-
-                // Recipe mode: a full-screen 3-tab cooking view. Sits above the idle
-                // presentation but below the conversation panel, so a voice turn mid-cook
-                // ("next step", a follow-up) still overlays it. Dismissed by voice
-                // ("done cooking") or the view's own close control.
-                AnimatedOpacity(
-                  opacity: recipeActive ? 1 : 0,
-                  duration: const Duration(milliseconds: 250),
-                  child: IgnorePointer(
-                    ignoring: !recipeActive,
-                    child: recipeActive
-                        ? RecipeView(
-                            key: ValueKey(
-                              state.recipe!.sourceUrl.isNotEmpty
-                                  ? state.recipe!.sourceUrl
-                                  : state.recipe!.title,
-                            ),
-                            recipe: state.recipe!,
-                            onClose: assistant.dismissRecipe,
-                            tab: state.recipeTab,
-                            onTabSelected: assistant.setRecipeTab,
-                            scrollSeq: state.recipeScrollSeq,
-                            scrollDir: state.recipeScrollDir,
-                            onScrollPositionChanged:
-                                assistant.reportRecipeScrollPosition,
-                            highlightedStep: state.recipeStep,
-                            stepSeq: state.recipeStepSeq,
-                            onStepSelected: assistant.selectRecipeStep,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-
-                // Weather mode: a full-screen forecast. The default hourly view (today's
-                // big conditions panel + a 10-hour row) or, when the report's layout is
-                // "week", the separate 7-day forecast widget (7 columns of highs/lows).
-                // Same precedence as recipe mode — above the idle presentation, below the
-                // conversation panel, so a voice turn still overlays it. Dismissed by
-                // voice or the view's own close control.
-                AnimatedOpacity(
-                  opacity: weatherActive ? 1 : 0,
-                  duration: const Duration(milliseconds: 250),
-                  child: IgnorePointer(
-                    ignoring: !weatherActive,
-                    child: weatherActive
-                        ? (state.weather!.isWeek
-                              ? SevenDayView(
-                                  key: ValueKey(
-                                    'week:${state.weather!.locationLabel}',
-                                  ),
-                                  weather: state.weather!,
-                                  onClose: assistant.dismissWeather,
-                                )
-                              : WeatherView(
-                                  key: ValueKey(state.weather!.locationLabel),
-                                  weather: state.weather!,
-                                  onClose: assistant.dismissWeather,
-                                ))
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-
-                // Place mode: a full-screen place card (photo + details). Same precedence
-                // as recipe/weather mode — above the idle presentation, below the
-                // conversation panel. Dismissed by voice or the view's own close control.
-                AnimatedOpacity(
-                  opacity: placeActive ? 1 : 0,
-                  duration: const Duration(milliseconds: 250),
-                  child: IgnorePointer(
-                    ignoring: !placeActive,
-                    child: placeActive
-                        ? PlaceView(
-                            key: ValueKey(state.place!.name),
-                            place: state.place!,
-                            onClose: assistant.dismissPlace,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-
-                // Camera mode: the full-screen live camera view (video only). Same
-                // precedence as the place card — above the idle presentation, below the
-                // conversation panel. Keyed on the open sequence so a new show (or a
-                // reopen) builds a fresh player, and the player is disposed as soon as the
-                // view closes. Dismissed by the ✕, voice "stop", or the 60 s auto-close.
-                AnimatedOpacity(
-                  opacity: cameraActive ? 1 : 0,
-                  duration: const Duration(milliseconds: 250),
-                  child: IgnorePointer(
-                    ignoring: !cameraActive,
-                    child: cameraActive
-                        ? CameraView(
-                            key: ValueKey('camera:${state.camera!.seq}'),
-                            session: state.camera!,
-                            onClose: assistant.dismissCamera,
-                            playerFactory: cameraPlayerFactory,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-
-                // Music now-playing: a full-screen view (artwork + transport + volume),
-                // shown while the full-screen preference is set (and someone is there), or
-                // opened by tapping the compact control overlay. Same precedence as the
-                // Core-pushed modes — above the idle presentation, below the conversation
-                // panel — and suppressed while a Core mode is up. The minimize control
-                // returns to the compact bar (music keeps playing).
-                AnimatedOpacity(
-                  opacity: showNowPlaying ? 1 : 0,
-                  duration: const Duration(milliseconds: 250),
-                  child: IgnorePointer(
-                    ignoring: !showNowPlaying,
-                    child: showNowPlaying
-                        ? NowPlayingView(
-                            // Radio keys on the station so a new song from the
-                            // stream doesn't rebuild the whole view.
-                            key: ValueKey(
-                              state.music!.isRadio
-                                  ? 'now-playing:radio:${state.music!.stationId}'
-                                  : 'now-playing:${state.music!.trackTitle}',
-                            ),
-                            music: state.music!,
-                            onClose: assistant.closeMusicScreen,
-                            onPlayPause: assistant.playPauseMusic,
-                            onNext: assistant.nextTrack,
-                            onPrevious: assistant.previousTrack,
-                            onVolume: assistant.setMusicVolume,
-                            onShowQueue: assistant.showMusicQueue,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-
-                // Music up-next: the full-screen queue list, reached from the now-playing
-                // view's "Up next" control. Back returns to now-playing; close returns to
-                // the overlay.
-                AnimatedOpacity(
-                  opacity: showNextUp ? 1 : 0,
-                  duration: const Duration(milliseconds: 250),
-                  child: IgnorePointer(
-                    ignoring: !showNextUp,
-                    child: showNextUp
-                        ? NextUpView(
-                            key: const ValueKey('next-up'),
-                            music: state.music!,
-                            onClose: assistant.closeMusicScreen,
-                            onBack: assistant.backToNowPlaying,
-                            onSelect: assistant.skipToQueueTrack,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-
-                // The live conversation panel fades in for the duration of a turn.
-                AnimatedOpacity(
-                  opacity: panelActive ? 1 : 0,
-                  duration: const Duration(milliseconds: 300),
-                  child: IgnorePointer(
-                    ignoring: !panelActive,
-                    child: Padding(
-                      padding: const EdgeInsets.all(28),
-                      child: ConversationView(state: state),
-                    ),
-                  ),
-                ),
-
-                // "Listening" cue: a large glowing blue ring centered on screen while
-                // the device is listening to the user — from the wake word until
-                // end-of-speech — reacting to the live mic level. Draws above the
-                // conversation panel and below the status chip / settings / banner.
-                // Pointer-transparent — a touch should still reach the slideshow /
-                // dismiss controls beneath it. The ring widget only exists while shown
-                // so its pulse controller isn't spinning during the whole idle day.
-                IgnorePointer(
-                  child: AnimatedOpacity(
-                    key: const Key('listening-cue'),
-                    opacity: listening ? 1 : 0,
-                    duration: const Duration(milliseconds: 250),
-                    child: listening
-                        ? ListeningOverlay(
-                            level: state.micLevel,
-                            reactivity: ringReactivity,
-                            attack: ringAttack,
-                            release: ringRelease,
-                            decay: ringDecay,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-
-                // Bottom strip: the idle clock (time + weather) on the left, and the
-                // bottom-widget slot to its right. LAYOUT RULE (plans/DisplayUI.md,
-                // "Bottom-edge layout rule"): no bottom widget may ever cover the
-                // time/weather — they share this Row, so the slot can only take the
-                // space the clock leaves, right-aligned in line with it. Add any future
-                // bottom widget to the slot, never as its own bottom Positioned.
-                Positioned(
-                  left: 28,
-                  right: 20,
-                  bottom: 24,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      // Idle clock. Yields to the big timer display, to a turn, and to
-                      // away mode (where the large centered clock takes over).
-                      AnimatedOpacity(
-                        key: const Key('idle-clock'),
-                        opacity:
-                            (active ||
-                                offMode ||
-                                clockIdle ||
-                                modeActive ||
-                                state.timers.isNotEmpty)
-                            ? 0
-                            : 1,
-                        duration: const Duration(milliseconds: 300),
-                        child: _AmbientClock(weather: state.weatherCurrent),
+                  // Away mode blacks out the slideshow so only the big clock remains; so
+                  // does the clock idle screen (photos off).
+                  IgnorePointer(
+                    child: AnimatedContainer(
+                      key: const Key('photo-blackout'),
+                      duration: const Duration(milliseconds: 500),
+                      color: Colors.black.withValues(
+                        alpha: offMode || clockIdle ? 1.0 : 0.0,
                       ),
-                      const SizedBox(width: 24),
-                      // Bottom-widget slot, right-aligned. Today: the compact music
-                      // control bar (artwork + title + transport + volume) that rides
-                      // the ambient screen while a track plays; tapping it opens the
-                      // full now-playing screen. Hidden during a turn, in away mode,
-                      // and while any full screen is up.
-                      Expanded(
-                        child: AnimatedOpacity(
-                          key: const Key('music-overlay'),
-                          opacity: musicOverlayVisible ? 1 : 0,
-                          duration: const Duration(milliseconds: 250),
-                          child: IgnorePointer(
-                            ignoring: !musicOverlayVisible,
-                            child: musicOverlayVisible
-                                ? Align(
-                                    alignment: Alignment.centerRight,
-                                    child: MusicControlOverlay(
-                                      music: state.music!,
-                                      onPlayPause: assistant.playPauseMusic,
-                                      onNext: assistant.nextTrack,
-                                      onPrevious: assistant.previousTrack,
-                                      onVolume: assistant.setMusicVolume,
-                                      onTap: assistant.openNowPlaying,
-                                      onExpand: assistant.expandMusic,
+                    ),
+                  ),
+
+                  // Dim scrim that deepens while a turn is active so text stays legible.
+                  // Pointer-transparent so idle swipes reach the slideshow below.
+                  IgnorePointer(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 400),
+                      color: Colors.black.withValues(
+                        alpha: panelActive ? 0.55 : 0.15,
+                      ),
+                    ),
+                  ),
+
+                  // Big, screen-filling timers — the idle presentation
+                  // (`TimerDisplayStyle.fullscreen`), and also mid-turn the moment a new
+                  // timer is set (`timerSpotlight`). Fades out while the conversation or a
+                  // full-screen mode is up (survives as the compact overlay below) and in
+                  // away mode (only the clock shows). Ignores pointers when hidden so it never steals
+                  // taps meant for the conversation.
+                  AnimatedOpacity(
+                    opacity: fullTimersVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 300),
+                    child: IgnorePointer(
+                      ignoring: !fullTimersVisible,
+                      child: FullScreenTimersView(
+                        timers: state.timers,
+                        onDismiss: assistant.dismissTimer,
+                      ),
+                    ),
+                  ),
+
+                  // Recipe mode: a full-screen 3-tab cooking view. Sits above the idle
+                  // presentation but below the conversation panel, so a voice turn mid-cook
+                  // ("next step", a follow-up) still overlays it. Dismissed by voice
+                  // ("done cooking") or the view's own close control.
+                  AnimatedOpacity(
+                    opacity: recipeActive ? 1 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: IgnorePointer(
+                      ignoring: !recipeActive,
+                      child: recipeActive
+                          ? RecipeView(
+                              key: ValueKey(
+                                state.recipe!.sourceUrl.isNotEmpty
+                                    ? state.recipe!.sourceUrl
+                                    : state.recipe!.title,
+                              ),
+                              recipe: state.recipe!,
+                              onClose: assistant.dismissRecipe,
+                              tab: state.recipeTab,
+                              onTabSelected: assistant.setRecipeTab,
+                              scrollSeq: state.recipeScrollSeq,
+                              scrollDir: state.recipeScrollDir,
+                              onScrollPositionChanged:
+                                  assistant.reportRecipeScrollPosition,
+                              highlightedStep: state.recipeStep,
+                              stepSeq: state.recipeStepSeq,
+                              onStepSelected: assistant.selectRecipeStep,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // Weather mode: a full-screen forecast. The default hourly view (today's
+                  // big conditions panel + a 10-hour row) or, when the report's layout is
+                  // "week", the separate 7-day forecast widget (7 columns of highs/lows).
+                  // Same precedence as recipe mode — above the idle presentation, below the
+                  // conversation panel, so a voice turn still overlays it. Dismissed by
+                  // voice or the view's own close control.
+                  AnimatedOpacity(
+                    opacity: weatherActive ? 1 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: IgnorePointer(
+                      ignoring: !weatherActive,
+                      child: weatherActive
+                          ? (state.weather!.isWeek
+                                ? SevenDayView(
+                                    key: ValueKey(
+                                      'week:${state.weather!.locationLabel}',
                                     ),
+                                    weather: state.weather!,
+                                    onClose: assistant.dismissWeather,
                                   )
-                                : const SizedBox.shrink(),
+                                : WeatherView(
+                                    key: ValueKey(state.weather!.locationLabel),
+                                    weather: state.weather!,
+                                    onClose: assistant.dismissWeather,
+                                  ))
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // Place mode: a full-screen place card (photo + details). Same precedence
+                  // as recipe/weather mode — above the idle presentation, below the
+                  // conversation panel. Dismissed by voice or the view's own close control.
+                  AnimatedOpacity(
+                    opacity: placeActive ? 1 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: IgnorePointer(
+                      ignoring: !placeActive,
+                      child: placeActive
+                          ? PlaceView(
+                              key: ValueKey(state.place!.name),
+                              place: state.place!,
+                              onClose: assistant.dismissPlace,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // Camera mode: the full-screen live camera view (video only). Same
+                  // precedence as the place card — above the idle presentation, below the
+                  // conversation panel. Keyed on the open sequence so a new show (or a
+                  // reopen) builds a fresh player, and the player is disposed as soon as the
+                  // view closes. Dismissed by the ✕, voice "stop", or the 60 s auto-close.
+                  AnimatedOpacity(
+                    opacity: cameraActive ? 1 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: IgnorePointer(
+                      ignoring: !cameraActive,
+                      child: cameraActive
+                          ? CameraView(
+                              key: ValueKey('camera:${state.camera!.seq}'),
+                              session: state.camera!,
+                              onClose: assistant.dismissCamera,
+                              playerFactory: cameraPlayerFactory,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // Music now-playing: a full-screen view (artwork + transport + volume),
+                  // shown while the full-screen preference is set (and someone is there), or
+                  // opened by tapping the compact control overlay. Same precedence as the
+                  // Core-pushed modes — above the idle presentation, below the conversation
+                  // panel — and suppressed while a Core mode is up. The minimize control
+                  // returns to the compact bar (music keeps playing).
+                  AnimatedOpacity(
+                    opacity: showNowPlaying ? 1 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: IgnorePointer(
+                      ignoring: !showNowPlaying,
+                      child: showNowPlaying
+                          ? NowPlayingView(
+                              // Radio keys on the station so a new song from the
+                              // stream doesn't rebuild the whole view.
+                              key: ValueKey(
+                                state.music!.isRadio
+                                    ? 'now-playing:radio:${state.music!.stationId}'
+                                    : 'now-playing:${state.music!.trackTitle}',
+                              ),
+                              music: state.music!,
+                              onClose: assistant.closeMusicScreen,
+                              onPlayPause: assistant.playPauseMusic,
+                              onNext: assistant.nextTrack,
+                              onPrevious: assistant.previousTrack,
+                              onVolume: assistant.setMusicVolume,
+                              onShowQueue: assistant.showMusicQueue,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // Music up-next: the full-screen queue list, reached from the now-playing
+                  // view's "Up next" control. Back returns to now-playing; close returns to
+                  // the overlay.
+                  AnimatedOpacity(
+                    opacity: showNextUp ? 1 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: IgnorePointer(
+                      ignoring: !showNextUp,
+                      child: showNextUp
+                          ? NextUpView(
+                              key: const ValueKey('next-up'),
+                              music: state.music!,
+                              onClose: assistant.closeMusicScreen,
+                              onBack: assistant.backToNowPlaying,
+                              onSelect: assistant.skipToQueueTrack,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // The live conversation panel fades in for the duration of a turn.
+                  AnimatedOpacity(
+                    opacity: panelActive ? 1 : 0,
+                    duration: const Duration(milliseconds: 300),
+                    child: IgnorePointer(
+                      ignoring: !panelActive,
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: ConversationView(state: state),
+                      ),
+                    ),
+                  ),
+
+                  // "Listening" cue: a large glowing blue ring centered on screen while
+                  // the device is listening to the user — from the wake word until
+                  // end-of-speech — reacting to the live mic level. Draws above the
+                  // conversation panel and below the status chip / settings / banner.
+                  // Pointer-transparent — a touch should still reach the slideshow /
+                  // dismiss controls beneath it. The ring widget only exists while shown
+                  // so its pulse controller isn't spinning during the whole idle day.
+                  IgnorePointer(
+                    child: AnimatedOpacity(
+                      key: const Key('listening-cue'),
+                      opacity: listening ? 1 : 0,
+                      duration: const Duration(milliseconds: 250),
+                      child: listening
+                          ? ListeningOverlay(
+                              level: state.micLevel,
+                              reactivity: ringReactivity,
+                              attack: ringAttack,
+                              release: ringRelease,
+                              decay: ringDecay,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // Bottom strip: the idle clock (time + weather) on the left, and the
+                  // bottom-widget slot to its right. LAYOUT RULE (plans/DisplayUI.md,
+                  // "Bottom-edge layout rule"): no bottom widget may ever cover the
+                  // time/weather — they share this Row, so the slot can only take the
+                  // space the clock leaves, right-aligned in line with it. Add any future
+                  // bottom widget to the slot, never as its own bottom Positioned.
+                  Positioned(
+                    left: 28,
+                    right: 20,
+                    bottom: 24,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        // Idle clock. Yields to the big timer display, to a turn, and to
+                        // away mode (where the large centered clock takes over).
+                        AnimatedOpacity(
+                          key: const Key('idle-clock'),
+                          opacity:
+                              (active ||
+                                  offMode ||
+                                  clockIdle ||
+                                  modeActive ||
+                                  state.timers.isNotEmpty)
+                              ? 0
+                              : 1,
+                          duration: const Duration(milliseconds: 300),
+                          child: _AmbientClock(weather: state.weatherCurrent),
+                        ),
+                        const SizedBox(width: 24),
+                        // Bottom-widget slot, right-aligned. Today: the compact music
+                        // control bar (artwork + title + transport + volume) that rides
+                        // the ambient screen while a track plays; tapping it opens the
+                        // full now-playing screen. Hidden during a turn, in away mode,
+                        // and while any full screen is up.
+                        Expanded(
+                          child: AnimatedOpacity(
+                            key: const Key('music-overlay'),
+                            opacity: musicOverlayVisible ? 1 : 0,
+                            duration: const Duration(milliseconds: 250),
+                            child: IgnorePointer(
+                              ignoring: !musicOverlayVisible,
+                              child: musicOverlayVisible
+                                  ? Align(
+                                      alignment: Alignment.centerRight,
+                                      child: MusicControlOverlay(
+                                        music: state.music!,
+                                        onPlayPause: assistant.playPauseMusic,
+                                        onNext: assistant.nextTrack,
+                                        onPrevious: assistant.previousTrack,
+                                        onVolume: assistant.setMusicVolume,
+                                        onTap: assistant.openNowPlaying,
+                                        onExpand: assistant.expandMusic,
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Away-mode face: a large, dimmed, centered clock. Fades in when the
+                  // proximity sensor reports the room is empty; the low opacity (on top
+                  // of the already-dimmed backlight) keeps it calm and glare-free.
+                  IgnorePointer(
+                    child: AnimatedOpacity(
+                      key: const Key('away-face'),
+                      opacity: offMode ? 1 : 0,
+                      duration: const Duration(milliseconds: 500),
+                      child: Center(
+                        child: _AmbientClock(large: true, status: clockStatus),
+                      ),
+                    ),
+                  ),
+
+                  // Clock face idle screen (issue #211): the big clock with the date and
+                  // the status icons, at full strength while someone is here.
+                  IgnorePointer(
+                    child: AnimatedOpacity(
+                      key: const Key('clock-face'),
+                      opacity: clockFaceVisible ? 1 : 0,
+                      duration: const Duration(milliseconds: 400),
+                      child: clockIdle
+                          ? Center(
+                              child: _AmbientClock(
+                                large: true,
+                                alpha: 0.92,
+                                status: clockStatus,
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // Connection-status chip, top-right. Hidden in away mode.
+                  Positioned(
+                    right: 20,
+                    top: 18,
+                    child: AnimatedOpacity(
+                      opacity: offMode ? 0 : 1,
+                      duration: const Duration(milliseconds: 300),
+                      child: StatusIndicator(state: state),
+                    ),
+                  ),
+
+                  // Discreet settings control, top-left. Hidden by default: it appears
+                  // only for a few seconds after the screen is touched, and only when no
+                  // full-screen widget is up (turn panel, full-screen mode, or big idle
+                  // timers) and we're not in away mode.
+                  if (onOpenSettings != null)
+                    Positioned(
+                      left: 12,
+                      top: 10,
+                      child: AnimatedOpacity(
+                        opacity: showSettings ? 0.7 : 0,
+                        duration: const Duration(milliseconds: 300),
+                        child: IconButton(
+                          key: const Key('open-settings'),
+                          tooltip: 'Settings',
+                          onPressed: showSettings ? onOpenSettings : null,
+                          icon: Icon(
+                            Icons.settings,
+                            color: Colors.white.withValues(alpha: 0.9),
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-
-                // Away-mode face: a large, dimmed, centered clock. Fades in when the
-                // proximity sensor reports the room is empty; the low opacity (on top
-                // of the already-dimmed backlight) keeps it calm and glare-free.
-                IgnorePointer(
-                  child: AnimatedOpacity(
-                    key: const Key('away-face'),
-                    opacity: offMode ? 1 : 0,
-                    duration: const Duration(milliseconds: 500),
-                    child: Center(
-                      child: _AmbientClock(large: true, status: clockStatus),
                     ),
-                  ),
-                ),
 
-                // Clock face idle screen (issue #211): the big clock with the date and
-                // the status icons, at full strength while someone is here.
-                IgnorePointer(
-                  child: AnimatedOpacity(
-                    key: const Key('clock-face'),
-                    opacity: clockFaceVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 400),
-                    child: clockIdle
-                        ? Center(
-                            child: _AmbientClock(
-                              large: true,
-                              alpha: 0.92,
-                              status: clockStatus,
-                            ),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
+                  // Touch to talk: a mic button beside the gear, revealed by the same touch
+                  // and hidden by the same full-screen widgets.
+                  if (talk != null)
+                    Positioned(
+                      left: onOpenSettings != null ? 60 : 12,
+                      top: 10,
+                      child: AnimatedOpacity(
+                        opacity: showSettings ? 0.7 : 0,
+                        duration: const Duration(milliseconds: 300),
+                        child: IconButton(
+                          key: const Key('touch-talk-button'),
+                          tooltip: 'Talk',
+                          onPressed: showSettings ? talk : null,
+                          icon: Icon(
+                            state.micOff ? Icons.mic_off : Icons.mic,
+                            color: Colors.white.withValues(alpha: 0.9),
+                          ),
+                        ),
+                      ),
+                    ),
 
-                // Connection-status chip, top-right. Hidden in away mode.
-                Positioned(
-                  right: 20,
-                  top: 18,
-                  child: AnimatedOpacity(
-                    opacity: offMode ? 0 : 1,
-                    duration: const Duration(milliseconds: 300),
-                    child: StatusIndicator(state: state),
-                  ),
-                ),
+                  // Proactive notification banner, top layer so it sits above the
+                  // conversation and clock. Rebuilds independently on its own controller,
+                  // and shows even in away mode (an alert should draw attention).
+                  // Held during sleep hours (the controller queues them; see main.dart).
+                  if (notifications != null && !state.sleepActive)
+                    ListenableBuilder(
+                      listenable: notifications!,
+                      builder: (context, _) {
+                        final note = notifications!.current;
+                        return AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 250),
+                          child: note == null
+                              ? const SizedBox.shrink()
+                              : NotificationBanner(
+                                  key: ValueKey(note.id),
+                                  notification: note,
+                                  onDismiss: notifications!.dismiss,
+                                ),
+                        );
+                      },
+                    ),
 
-                // Discreet settings control, top-left. Hidden by default: it appears
-                // only for a few seconds after the screen is touched, and only when no
-                // full-screen widget is up (turn panel, full-screen mode, or big idle
-                // timers) and we're not in away mode.
-                if (onOpenSettings != null)
+                  // Update banner, top-most. Rebuilds on its own controller; shows an
+                  // "update available" prompt and the download/install progress.
+                  if (updates != null && !state.sleepActive)
+                    ListenableBuilder(
+                      listenable: updates!,
+                      builder: (context, _) {
+                        final visible = updates!.bannerVisible;
+                        return AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 250),
+                          child: !visible
+                              ? const SizedBox.shrink()
+                              : UpdateBanner(
+                                  key: const ValueKey('update-banner'),
+                                  controller: updates!,
+                                  onAction: () {
+                                    switch (updates!.status) {
+                                      case UpdateStatus.available:
+                                        updates!.download();
+                                      case UpdateStatus.readyToInstall:
+                                        updates!.install();
+                                      case UpdateStatus.error:
+                                        updates!.retry();
+                                      default:
+                                        break;
+                                    }
+                                  },
+                                  onDismiss: updates!.dismissBanner,
+                                ),
+                        );
+                      },
+                    ),
+
+                  // Compact timer badge, top-center — the TOP-MOST layer so a running timer
+                  // always has z-order precedence over every other overlay and banner. Shown
+                  // whenever timers run and the big screen-filling presentation is hidden (a
+                  // turn is active or a full-screen mode is up), so the timer stays glanceable
+                  // instead of disappearing behind the conversation, music, recipe, weather,
+                  // or place views. Padded clear of the settings button (top-left) and status
+                  // chip (top-right).
                   Positioned(
-                    left: 12,
-                    top: 10,
+                    top: 16,
+                    left: 64,
+                    right: 120,
                     child: AnimatedOpacity(
-                      opacity: showSettings ? 0.7 : 0,
+                      opacity: compactTimersVisible ? 1 : 0,
                       duration: const Duration(milliseconds: 300),
-                      child: IconButton(
-                        key: const Key('open-settings'),
-                        tooltip: 'Settings',
-                        onPressed: showSettings ? onOpenSettings : null,
-                        icon: Icon(
-                          Icons.settings,
-                          color: Colors.white.withValues(alpha: 0.9),
+                      child: IgnorePointer(
+                        ignoring: !compactTimersVisible,
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: CompactTimersOverlay(
+                            timers: state.timers,
+                            onDismiss: assistant.dismissTimer,
+                          ),
                         ),
                       ),
                     ),
                   ),
 
-                // Proactive notification banner, top layer so it sits above the
-                // conversation and clock. Rebuilds independently on its own controller,
-                // and shows even in away mode (an alert should draw attention).
-                // Held during sleep hours (the controller queues them; see main.dart).
-                if (notifications != null && !state.sleepActive)
-                  ListenableBuilder(
-                    listenable: notifications!,
-                    builder: (context, _) {
-                      final note = notifications!.current;
-                      return AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 250),
-                        child: note == null
-                            ? const SizedBox.shrink()
-                            : NotificationBanner(
-                                key: ValueKey(note.id),
-                                notification: note,
-                                onDismiss: notifications!.dismiss,
-                              ),
-                      );
-                    },
-                  ),
-
-                // Update banner, top-most. Rebuilds on its own controller; shows an
-                // "update available" prompt and the download/install progress.
-                if (updates != null && !state.sleepActive)
-                  ListenableBuilder(
-                    listenable: updates!,
-                    builder: (context, _) {
-                      final visible = updates!.bannerVisible;
-                      return AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 250),
-                        child: !visible
-                            ? const SizedBox.shrink()
-                            : UpdateBanner(
-                                key: const ValueKey('update-banner'),
-                                controller: updates!,
-                                onAction: () {
-                                  switch (updates!.status) {
-                                    case UpdateStatus.available:
-                                      updates!.download();
-                                    case UpdateStatus.readyToInstall:
-                                      updates!.install();
-                                    case UpdateStatus.error:
-                                      updates!.retry();
-                                    default:
-                                      break;
-                                  }
-                                },
-                                onDismiss: updates!.dismissBanner,
-                              ),
-                      );
-                    },
-                  ),
-
-                // Compact timer badge, top-center — the TOP-MOST layer so a running timer
-                // always has z-order precedence over every other overlay and banner. Shown
-                // whenever timers run and the big screen-filling presentation is hidden (a
-                // turn is active or a full-screen mode is up), so the timer stays glanceable
-                // instead of disappearing behind the conversation, music, recipe, weather,
-                // or place views. Padded clear of the settings button (top-left) and status
-                // chip (top-right).
-                Positioned(
-                  top: 16,
-                  left: 64,
-                  right: 120,
-                  child: AnimatedOpacity(
-                    opacity: compactTimersVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 300),
-                    child: IgnorePointer(
-                      ignoring: !compactTimersVisible,
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: CompactTimersOverlay(
-                          timers: state.timers,
-                          onDismiss: assistant.dismissTimer,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // Sleep hours (issue #211), above everything: fully black, the warm red
-                // clock, or — after a touch — the very dim clock that fades back. It takes
-                // touches (so a tap in the dark can't press anything underneath); the app
-                // shell still sees them and starts the peek. The peek also shows a dim
-                // settings button, so sleep hours (or wrong night hours) can always be
-                // changed without waiting for morning.
-                IgnorePointer(
-                  ignoring: !sleeping,
-                  child: AnimatedOpacity(
-                    key: const Key('sleep-overlay'),
-                    opacity: sleeping ? 1 : 0,
-                    duration: const Duration(milliseconds: 800),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        AbsorbPointer(
-                          child: ColoredBox(
-                            color: Colors.black,
-                            child: AnimatedOpacity(
-                              key: const Key('sleep-clock'),
-                              opacity:
-                                  sleepFace == SleepFace.dimClock ||
-                                      sleepFace == SleepFace.peek
-                                  ? 1
-                                  : 0,
-                              duration: const Duration(milliseconds: 1200),
-                              child: Center(
-                                child: _AmbientClock(
-                                  large: true,
-                                  color: kSleepClockColor,
-                                  alpha: sleepFace == SleepFace.peek
-                                      ? 0.55
-                                      : 0.35,
-                                  showDate: false,
+                  // Sleep hours (issue #211), above everything: fully black, the warm red
+                  // clock, or — after a touch — the very dim clock that fades back. It takes
+                  // touches (so a tap in the dark can't press anything underneath); the app
+                  // shell still sees them and starts the peek. The peek also shows a dim
+                  // settings button, so sleep hours (or wrong night hours) can always be
+                  // changed without waiting for morning.
+                  IgnorePointer(
+                    ignoring: !sleeping,
+                    child: AnimatedOpacity(
+                      key: const Key('sleep-overlay'),
+                      opacity: sleeping ? 1 : 0,
+                      duration: const Duration(milliseconds: 800),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          AbsorbPointer(
+                            child: ColoredBox(
+                              color: Colors.black,
+                              child: AnimatedOpacity(
+                                key: const Key('sleep-clock'),
+                                opacity:
+                                    sleepFace == SleepFace.dimClock ||
+                                        sleepFace == SleepFace.peek
+                                    ? 1
+                                    : 0,
+                                duration: const Duration(milliseconds: 1200),
+                                child: Center(
+                                  child: _AmbientClock(
+                                    large: true,
+                                    color: kSleepClockColor,
+                                    alpha: sleepFace == SleepFace.peek
+                                        ? 0.55
+                                        : 0.35,
+                                    showDate: false,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        if (onOpenSettings != null &&
-                            sleepFace == SleepFace.peek)
-                          Positioned(
-                            left: 12,
-                            top: 10,
-                            child: IconButton(
-                              key: const Key('sleep-open-settings'),
-                              tooltip: 'Settings',
-                              onPressed: onOpenSettings,
-                              icon: Icon(
-                                Icons.settings,
-                                color: kSleepClockColor.withValues(alpha: 0.55),
+                          if (onOpenSettings != null &&
+                              sleepFace == SleepFace.peek)
+                            Positioned(
+                              left: 12,
+                              top: 10,
+                              child: IconButton(
+                                key: const Key('sleep-open-settings'),
+                                tooltip: 'Settings',
+                                onPressed: onOpenSettings,
+                                icon: Icon(
+                                  Icons.settings,
+                                  color: kSleepClockColor.withValues(
+                                    alpha: 0.55,
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             );
           },
         ),

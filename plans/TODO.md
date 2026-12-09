@@ -434,6 +434,29 @@ forget the one-sample clusters. Code options, highest impact first:
 - [ ] Persist a last-known copy of Anamanti Core settings on the device for display
       while the Mac is offline.
 
+## 6b-touch. Touch to talk + wake word off (issue #206, built 2026-12-09)
+
+Long-press / mic button / tap-during-reply start a turn like the wake word
+(`wake: "touch"` on `audio-start`, recorded on Conversations); per-display wake-word mode
+(always / off / during meetings / during sleep hours) skips wake inference entirely. See
+`TouchToTalkPlan.md`.
+
+- [ ] **Press the Mute button on the Echo Show** and record: does
+      `/sys/devices/platform/amazon-gating/state` read `1` while the red light is on (the
+      app's chip should say "Mic off")? Does `getevent -lt /dev/input/event0` show
+      `KEY_POWER`, and does the screen then turn off? If so, a ROM key-layout overlay for
+      the `gating` device is the fix (the app can't intercept POWER).
+- [ ] #213 fills `AssistantController.setInMeeting` (manual toggle + "a calendar event is
+      happening now"), which makes *Off during meetings* do something.
+- [ ] Try the long-press on hardware: 500 ms hold, over photos, clock face, recipe, sleep.
+- [ ] "In the dark: turn screen and mic off": check one real night in a dark bedroom.
+      The camera's dark verdict should close the mic (wake trace `mic_paused 1`,
+      ` mic=paused`, `n=0` lines), and a touch should reopen it (`mic_paused 0 ms=…`).
+      Checked on 2026-12-09 only with darkness forced in a debug build.
+- [ ] Truly-off backlight with a live touch panel needs the ROM: the app can reach only
+      step 1/255 (`TouchToTalkPlan.md`). One option is a privileged helper or an
+      overlay that writes `/sys/class/leds/lcd-backlight/brightness` 0 for the blackout.
+
 ## 6b-bedroom. Bedroom mode: clock face + sleep hours (issue #211, built 2026-12-09)
 
 Room mode (Kitchen/Office/Bedroom, sent as `room_mode` on the notify hello), the clock
@@ -448,6 +471,10 @@ clock, motion ignored, 10 s touch peek, held banners, muted ring, reply gain 0.3
       a phone camera at night exposure whether the LCD backlight still glows, and read
       `/sys/class/backlight/*/brightness` during blackout. If it still glows, the next
       step is a mic foreground service so the screen can really switch off.
+      *Checked over adb 2026-12-09 (`TouchToTalkPlan.md`):* the backlight is
+      `/sys/class/leds/lcd-backlight` (0–255); a window override keeps `mScreenState=ON`,
+      so `0.0` is the lowest *on* step (expected 1), the activity keeps running and the mic
+      keeps capturing. Still needs the by-eye check at night.
 - [ ] Check the reply gain (0.35) and the 3-minute sunrise feel right in a bedroom.
 - [ ] Alarm clock (#212) fills `AssistantController.setNextAlarm` and calls
       `ScreenBrightnessController.startSunrise`; DND (#213) reads

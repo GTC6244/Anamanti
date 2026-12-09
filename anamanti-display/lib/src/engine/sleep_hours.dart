@@ -50,7 +50,9 @@ const Duration kSunriseDuration = Duration(minutes: 3);
 const double kSleepReplyGain = 0.35;
 
 /// Window brightness while the screen is dark for sleep: the panel's lowest backlight
-/// (`WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF`).
+/// (`WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF`). On the Echo Show this reads
+/// back as step 1 of 255, not 0: Android keeps 0 for display-off, which would also
+/// suspend the touch panel (measured in `plans/TouchToTalkPlan.md`).
 const double kSleepDarkBrightness = 0.0;
 
 /// Window brightness for the touch "peek" clock and for a voice turn during sleep hours.

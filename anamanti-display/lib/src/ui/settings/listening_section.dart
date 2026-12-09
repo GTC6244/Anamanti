@@ -5,6 +5,7 @@
 
 import 'package:flutter/material.dart';
 
+import 'package:anamanti_display/src/engine/wake_word_mode.dart';
 import 'package:anamanti_display/src/settings/app_settings.dart';
 import 'package:anamanti_display/src/ui/settings/settings_controller.dart';
 import 'package:anamanti_display/src/ui/settings/settings_widgets.dart';
@@ -139,6 +140,30 @@ class _ListeningWakeWordTabState extends State<ListeningWakeWordTab> {
         ),
       ],
       right: [
+        // When the wake word listens (issue #206). Touch to talk works in every mode.
+        const SettingsHeader(
+          'Listen for the wake word',
+          caption: 'Press and hold the screen to talk at any time.',
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+          child: Wrap(
+            key: const Key('settings-wake-mode'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final mode in WakeWordMode.values)
+                ChoiceChip(
+                  key: Key('settings-wake-mode-${mode.name}'),
+                  label: Text(mode.label),
+                  selected: mode == s.wakeWordMode,
+                  showCheckmark: false,
+                  onSelected: (_) =>
+                      c.updateLocal(s.copyWith(wakeWordMode: mode)),
+                ),
+            ],
+          ),
+        ),
         const SettingsHeader('Microphone level'),
         SettingsSlider(
           label: 'Capture gain',

@@ -101,6 +101,19 @@ impl WakeWordDetector {
         })
     }
 
+    /// Forget all streaming state, as if freshly loaded. Used when wake-word listening
+    /// resumes after being switched off (issue #206), so the first scores aren't built
+    /// from audio buffered before the gap.
+    pub fn reset(&mut self) {
+        self.audio_accum.clear();
+        self.context.clear();
+        self.context.resize(MELSPEC_CONTEXT_SAMPLES, 0.0);
+        self.mel.clear();
+        self.mel
+            .extend(std::iter::repeat_n(1.0, EMBED_WINDOW_FRAMES * MEL_BINS));
+        self.embeddings.clear();
+    }
+
     /// Feed 16 kHz mono audio (samples in `i16` range as `f32`). Returns the
     /// highest wake-word confidence produced while consuming this block, if any
     /// score was computed.

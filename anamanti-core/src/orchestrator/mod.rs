@@ -414,8 +414,12 @@ impl Pipeline {
             format,
             followup_depth,
             device_ctx,
+            wake,
             ..
         } = start;
+        if let Some(w) = &wake {
+            log::info!("turn: started by {w}");
+        }
         // One settings snapshot for the whole turn so a concurrent control swap never
         // changes the backend/voice mid-reply.
         let runtime = self.settings.snapshot();
@@ -434,7 +438,12 @@ impl Pipeline {
             // Debug-only capture (no-op unless `audio_dump_dir` is configured): this
             // turn's device mic (near-end) and Piper TTS (far-end reference).
             dump: TurnAudioDump::for_turn(self.audio_dump_dir.as_deref()),
-            timing: crate::memory::TurnTiming::default(),
+            // How the turn was started (wake word / touch) rides the timing record into
+            // the chat log, so Conversations can tell them apart.
+            timing: crate::memory::TurnTiming {
+                wake,
+                ..Default::default()
+            },
             turn_id: turn::TURN_IDS.mint("t-"),
         };
 

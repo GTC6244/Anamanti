@@ -30,6 +30,7 @@ import 'package:anamanti_display/src/engine/music_data.dart';
 import 'package:anamanti_display/src/engine/night_schedule.dart';
 import 'package:anamanti_display/src/engine/room_mode.dart';
 import 'package:anamanti_display/src/engine/sleep_hours.dart';
+import 'package:anamanti_display/src/engine/wake_word_mode.dart';
 import 'package:anamanti_display/src/engine/weather_data.dart';
 import 'package:anamanti_display/src/rust/api/engine.dart';
 import 'package:anamanti_display/src/rust/api/settings.dart' show CameraStream;
@@ -110,6 +111,21 @@ typedef FontContextSink =
       required bool atMin,
       required bool atMax,
     });
+
+/// Asks the native engine to start a turn by touch, exactly as a wake detection would
+/// (issue #206). Returns `false` when no engine is running to take it. Production wires
+/// the native [startTouchTurn]; null (tests without a native library) counts as
+/// "no engine".
+typedef TouchTurnStarter = bool Function();
+
+/// Switches wake-word inference on/off in the native engine (issue #206). Production
+/// wires the native [setWakeWordListening]; null (the default, for tests) disables it.
+typedef WakeListeningSink = void Function(bool listening);
+
+/// Closes (`true`) / reopens (`false`) the microphone in the native engine — mic off
+/// in the dark (issue #206 follow-up). Production wires the native [setMicPaused]; null
+/// (the default, for tests) disables it.
+typedef MicPauseSink = void Function(bool paused);
 
 /// Probes whether the Mac orchestrator is currently reachable. Returns `true` if a
 /// connection/handshake succeeded. Production wires this to a control-protocol
@@ -293,7 +309,12 @@ class AssistantState {
     this.sleepHoursEnabled = false,
     this.sleepStyle = SleepStyle.defaultStyle,
     this.sleepPeek = false,
+    this.sleepDarkOff = false,
     this.idleScreen = IdleScreen.photos,
+    this.wakeWordMode = WakeWordMode.defaultMode,
+    this.inMeeting = false,
+    this.micMuted = false,
+    this.muteButtonOff = false,
     this.nextEvent,
     this.nextAlarm,
     this.followUp = false,
@@ -432,8 +453,31 @@ class AssistantState {
   /// Whether a touch during sleep hours is showing the brief very dim clock.
   final bool sleepPeek;
 
+  /// The "In the dark: turn screen and mic off" setting (Settings → Display → Sleep
+  /// hours). Read [lightsOut] for whether it applies right now.
+  final bool sleepDarkOff;
+
   /// What the idle screen shows (photos / clock face / photos by day, clock by night).
   final IdleScreen idleScreen;
+
+  /// When this display's wake word listens (Settings → Listening, issue #206). Read
+  /// [wakeWordListening] for whether it is listening right now.
+  final WakeWordMode wakeWordMode;
+
+  /// Whether a meeting is on right now, for [WakeWordMode.offDuringMeetings]. The hook
+  /// issue #213 fills in (a manual "in a meeting" toggle and "a calendar event is
+  /// happening now") via [AssistantController.setInMeeting]; always `false` until then.
+  final bool inMeeting;
+
+  /// Whether Android has cut the microphone: the system mic mute (the hardware Mute
+  /// button on stock Android) or this app's recording being silenced (`mic_silenced`).
+  /// Nothing can be heard — not the wake word, not a touch-started turn — so the status
+  /// chip says so and touch to talk waits.
+  final bool micMuted;
+
+  /// Whether the hardware Mute key (when Android passes it to the app instead of muting
+  /// the mic) has switched the wake word off. Each press toggles it; not persisted.
+  final bool muteButtonOff;
 
   /// The household's next calendar event (from the Core's agenda push), or `null`. The
   /// clock face shows it only while it [AgendaEvent.isSoon].
@@ -448,6 +492,34 @@ class AssistantState {
   /// window. The reusable "is it sleep hours?" answer (do-not-disturb, #213, reads it
   /// through [AssistantController.inSleepHours]).
   bool get sleepActive => sleepHoursEnabled && scheduledNight;
+
+  /// Whether the wake word is listening right now — the single source of truth for the
+  /// engine's wake-word inference (pushed via [AssistantController]'s
+  /// [WakeListeningSink]) and the status chip's mic-off glyph. Off when [wakeWordMode]
+  /// says so (always, during a meeting, during sleep hours), when the hardware Mute key
+  /// turned it off, or when the mic is muted. Touch to talk works whenever the mic does.
+  bool get wakeWordListening =>
+      !micMuted &&
+      !muteButtonOff &&
+      wakeWordMode.listens(inMeeting: inMeeting, sleepHours: sleepActive);
+
+  /// Whether the display is fully dark for the night right now — screen off as far as
+  /// this panel allows (lowest backlight, nothing drawn) **and the microphone closed**
+  /// ([micPaused]). Needs the [sleepDarkOff] setting, the [SleepFace.blackout] sleep
+  /// face (so not during a touch peek, a turn, a mode or a ringing alarm — all of which
+  /// lift the blackout) and a dark room ([effectiveRoomDark]).
+  bool get lightsOut =>
+      sleepDarkOff && sleepFace == SleepFace.blackout && effectiveRoomDark;
+
+  /// Whether the engine should close the microphone — the single source of truth pushed
+  /// through [MicPauseSink]. Same as [lightsOut]: a touch ends the blackout (the peek
+  /// clock), which reopens the mic before the clock shows, so a long-press still talks.
+  bool get micPaused => lightsOut;
+
+  /// Whether the mic is off for any reason: Android cut it ([micMuted]) or the display
+  /// closed it for the dark ([micPaused]). The status chip and the talk button show the
+  /// mic-off state for either; only [micMuted] stops a touch from starting a turn.
+  bool get micOff => micMuted || micPaused;
 
   /// Whether a timer/alarm is ringing on this display (a finished timer). A ringing
   /// alarm always lights the screen, also during sleep hours.
@@ -714,7 +786,12 @@ class AssistantState {
     bool? sleepHoursEnabled,
     SleepStyle? sleepStyle,
     bool? sleepPeek,
+    bool? sleepDarkOff,
     IdleScreen? idleScreen,
+    WakeWordMode? wakeWordMode,
+    bool? inMeeting,
+    bool? micMuted,
+    bool? muteButtonOff,
     AgendaEvent? nextEvent,
     bool clearNextEvent = false,
     DateTime? nextAlarm,
@@ -772,7 +849,12 @@ class AssistantState {
       sleepHoursEnabled: sleepHoursEnabled ?? this.sleepHoursEnabled,
       sleepStyle: sleepStyle ?? this.sleepStyle,
       sleepPeek: sleepPeek ?? this.sleepPeek,
+      sleepDarkOff: sleepDarkOff ?? this.sleepDarkOff,
       idleScreen: idleScreen ?? this.idleScreen,
+      wakeWordMode: wakeWordMode ?? this.wakeWordMode,
+      inMeeting: inMeeting ?? this.inMeeting,
+      micMuted: micMuted ?? this.micMuted,
+      muteButtonOff: muteButtonOff ?? this.muteButtonOff,
       nextEvent: clearNextEvent ? null : (nextEvent ?? this.nextEvent),
       nextAlarm: clearNextAlarm ? null : (nextAlarm ?? this.nextAlarm),
       followUp: followUp ?? this.followUp,
@@ -825,7 +907,13 @@ class AssistantController extends ChangeNotifier {
     void Function(int id)? dismissNativeTimer,
     void Function(String direction)? onFontAdjust,
     double fontScale = 1.0,
+    TouchTurnStarter? startTouchTurn,
+    WakeListeningSink? setWakeWordListening,
+    MicPauseSink? setMicPaused,
   }) : _config = config,
+       _startTouchTurn = startTouchTurn,
+       _setWakeWordListening = setWakeWordListening,
+       _setMicPaused = setMicPaused,
        _onUserActivity = onUserActivity,
        _weatherAutoClose = weatherAutoClose,
        _placeAutoClose = placeAutoClose,
@@ -991,6 +1079,21 @@ class AssistantController extends ChangeNotifier {
   /// global [AppSettings.fontScale] and calls [updateFontScale] back. Null disables it.
   final void Function(String direction)? _onFontAdjust;
 
+  /// Starts a touch-to-talk turn in the native engine (see [TouchTurnStarter]).
+  final TouchTurnStarter? _startTouchTurn;
+
+  /// Switches the engine's wake-word inference on/off (see [WakeListeningSink]).
+  final WakeListeningSink? _setWakeWordListening;
+
+  /// The last value pushed through [_setWakeWordListening] (null = never pushed).
+  bool? _pushedWakeListening;
+
+  /// Closes/reopens the engine's microphone (see [MicPauseSink]).
+  final MicPauseSink? _setMicPaused;
+
+  /// The last value pushed through [_setMicPaused] (null = never pushed).
+  bool? _pushedMicPaused;
+
   /// The current global font scale, mirrored from [AppSettings.fontScale] so the pushed
   /// font context reports the live value and whether it is at the min/max bound. Updated
   /// by the app shell via [updateFontScale] after each voice adjustment.
@@ -1037,6 +1140,11 @@ class AssistantController extends ChangeNotifier {
     _sub?.cancel();
     _backoff = _minBackoff;
     _listen();
+    // Tell the engine whether the wake word listens (it keeps the last value across
+    // restarts, so always re-send on start).
+    _pushedWakeListening = null;
+    _pushedMicPaused = null;
+    _syncWakeListening();
     // Seed the native font context before the first turn so its `audio-start` already
     // carries the current global scale (and `scalable`). Pushed here — well ahead of any
     // turn — so the value is read, not raced, when the turn stamps `screen.font`.
@@ -1104,6 +1212,7 @@ class AssistantController extends ChangeNotifier {
     // (mic RMS) and camera `presence` events, which aren't user-initiated turns.
     switch (e.kind) {
       case WakeWordEventKind.detected:
+      case WakeWordEventKind.touchTurn:
       case WakeWordEventKind.streaming:
       case WakeWordEventKind.transcript:
       case WakeWordEventKind.speaking:
@@ -1151,6 +1260,29 @@ class AssistantController extends ChangeNotifier {
             wakeScore: e.score,
           ),
         );
+      case WakeWordEventKind.touchTurn:
+        // Touch to talk (issue #206): the same fresh turn as a wake word — clear the
+        // previous exchange, reset the local end-of-speech tracker, drop a reply that a
+        // touch just cut off — but not a wake detection, so the diagnostics screen's
+        // detection counter is left alone.
+        _speechSeen = false;
+        _lastVoiceAt = _clock();
+        _resumeSince = null;
+        _emit(
+          _state.copyWith(
+            phase: TurnPhase.listening,
+            transcript: '',
+            reply: '',
+            audioPlaying: false,
+            followUp: false,
+            timerSpotlight: false,
+          ),
+        );
+      case WakeWordEventKind.micMuted:
+        _emit(_state.copyWith(micMuted: e.recipeAction == 'muted'));
+      case WakeWordEventKind.muteButton:
+        // The app got the hardware Mute key itself: toggle the wake word off/on.
+        _emit(_state.copyWith(muteButtonOff: !_state.muteButtonOff));
       case WakeWordEventKind.connecting:
         _emit(
           _state.copyWith(
@@ -1949,11 +2081,13 @@ class AssistantController extends ChangeNotifier {
     required bool enabled,
     required SleepStyle style,
     required IdleScreen idleScreen,
+    bool darkOff = false,
   }) {
     _emit(
       _state.copyWith(
         sleepHoursEnabled: enabled,
         sleepStyle: style,
+        sleepDarkOff: darkOff,
         idleScreen: idleScreen,
         scheduledNight: _nightWindow.isNight(_clock()),
         sleepPeek: enabled ? null : false,
@@ -1961,6 +2095,78 @@ class AssistantController extends ChangeNotifier {
     );
     if (!_state.sleepActive) _endSleepPeek();
     _syncNightTick();
+  }
+
+  /// Live-apply when this display's wake word listens (issue #206). Safe to call any
+  /// time (no engine restart): the engine is told through [WakeListeningSink].
+  void updateWakeWordMode(WakeWordMode mode) {
+    if (mode == _state.wakeWordMode) return;
+    _emit(_state.copyWith(wakeWordMode: mode));
+  }
+
+  /// Whether a meeting is on right now, for [WakeWordMode.offDuringMeetings]. The hook
+  /// issue #213 fills in (a manual "in a meeting" toggle, and a calendar event that is
+  /// happening now); nothing sets it yet, so it stays `false`.
+  bool get inMeeting => _state.inMeeting;
+
+  /// Set whether a meeting is on (see [inMeeting]). For issue #213.
+  void setInMeeting(bool on) {
+    if (on == _state.inMeeting) return;
+    _emit(_state.copyWith(inMeeting: on));
+  }
+
+  /// Touch to talk (issue #206): start a turn as if the wake word had fired — the
+  /// long-press on the ambient screen, the mic button, or a touch while a reply is
+  /// playing (a barge-in: the engine flushes the reply and interrupts the Core). The
+  /// engine answers with a `touchTurn` event and then the usual turn events, or
+  /// `disconnected` when no Core is reachable. With no engine to take it the offline
+  /// state shows at once; with the mic muted nothing could be heard, so the turn waits.
+  void startTouchTurn() {
+    noteUserActivity();
+    if (_state.micMuted) return;
+    var accepted = false;
+    final start = _startTouchTurn;
+    if (start != null && _sub != null) {
+      try {
+        accepted = start();
+      } catch (e) {
+        debugPrint('touch to talk unavailable: $e');
+      }
+    }
+    if (!accepted) {
+      _emit(
+        _state.copyWith(
+          phase: _state.phase == TurnPhase.error ? null : TurnPhase.idle,
+          online: false,
+          statusMessage: 'Not connected',
+        ),
+      );
+    }
+  }
+
+  /// Push [AssistantState.wakeWordListening] and [AssistantState.micPaused] to the
+  /// engine when they change.
+  void _syncWakeListening() {
+    final sink = _setWakeWordListening;
+    final on = _state.wakeWordListening;
+    if (sink != null && on != _pushedWakeListening) {
+      _pushedWakeListening = on;
+      try {
+        sink(on);
+      } catch (e) {
+        debugPrint('wake-word listening switch unavailable: $e');
+      }
+    }
+    final pause = _setMicPaused;
+    final paused = _state.micPaused;
+    if (pause != null && paused != _pushedMicPaused) {
+      _pushedMicPaused = paused;
+      try {
+        pause(paused);
+      } catch (e) {
+        debugPrint('mic pause unavailable: $e');
+      }
+    }
   }
 
   /// Whether this display is in its sleep hours right now — the reusable check for
@@ -2262,6 +2468,9 @@ class AssistantController extends ChangeNotifier {
     if (_disposed) return;
     _state = next;
     _syncMusicContext();
+    // Wake word on/off follows the setting, meetings, sleep hours and the muted mic;
+    // the mic itself closes in the dark (lightsOut) and reopens on a touch.
+    _syncWakeListening();
     notifyListeners();
     // Keep the offline poll in sync with every state change: run it while we're
     // offline and idle, stop it as soon as we're online or a turn is in flight.

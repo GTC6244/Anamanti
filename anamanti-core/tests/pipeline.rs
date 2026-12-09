@@ -1477,6 +1477,51 @@ async fn chatlog_and_promptlog_share_the_turn_id() {
 }
 
 #[tokio::test]
+async fn the_chat_log_records_how_each_turn_was_started() {
+    // Issue #206: a touch-started turn sends the same `audio-start` as a wake-word one
+    // plus `wake: "touch"`; the Core records it so Conversations can tell them apart.
+    use anamanti_core::memory::chatlog;
+    use anamanti_core::wyoming::protocol::{WAKE_TOUCH, WAKE_WORD};
+    let dir = std::env::temp_dir().join(format!("anamanti_wake_src_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let chat_path = dir.join("chatlog.jsonl");
+    let _ = std::fs::remove_file(&chat_path);
+    let memory = Arc::new(MemoryStore::open_in_memory().unwrap());
+    let pipeline =
+        build_pipeline(memory).with_chatlog(Arc::new(ChatLog::open(&chat_path).unwrap()));
+    let connector = MockConnector::new("what is two plus two");
+
+    for wake in [WAKE_TOUCH, WAKE_WORD, ""] {
+        let (dev_pipeline, dev_test) = tokio::io::duplex(64 * 1024);
+        let (pr, pw) = split(dev_pipeline);
+        let mut device = DynConnection::from_io(pr, pw);
+        let start = test_start(AudioFormat::PCM_16K_MONO).with_wake(wake);
+        let device_task = tokio::spawn(drive_device_collect_kinds_from(dev_test, 0, start));
+        {
+            let mut on_event = |_e: TurnEvent| {};
+            run_turn(&pipeline, &mut device, &connector, &mut on_event)
+                .await
+                .expect("turn runs");
+        }
+        drop(device);
+        device_task.await.unwrap();
+    }
+
+    // Newest first: the unstamped (older display) turn, then word, then touch.
+    let turns = chatlog::read_tail(&chat_path, 10).unwrap();
+    let wakes: Vec<Option<String>> = turns
+        .iter()
+        .map(|t| t.timing.as_ref().and_then(|t| t.wake.clone()))
+        .collect();
+    assert_eq!(
+        wakes,
+        vec![None, Some("word".to_string()), Some("touch".to_string())]
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn explicit_remember_command_short_circuits_the_llm() {
     let memory = Arc::new(MemoryStore::open_in_memory().unwrap());
     let pipeline = build_pipeline(memory.clone());

@@ -356,6 +356,8 @@ function renderDetail(){
     + (model ? '<span class="chip neutral mono">' + esc(model) + '</span>' : '')
     + loc
     + (path ? '<span class="chip">' + esc(path) + ' path</span>' : '')
+    // How the turn was started on the display (issue #206): wake word or touch.
+    + (t && t.wake ? '<span class="chip neutral" title="' + (t.wake === 'touch' ? 'Started by touching the display' : 'Started by the wake word') + '">' + ui.icon('mic') + (t.wake === 'touch' ? 'Touch' : 'Wake word') + '</span>' : '')
     + (r.shared ? '<span class="chip ok" title="Shared with the household: everyone\'s recall can use this turn">' + ui.icon('users') + 'Shared</span>' : '')
     // Bilingual mode (plans/BilingualPlan.md): the turn's language and how it was decided.
     + (t && t.lang ? '<span class="chip neutral" title="Spoken (and answered) in ' + escAttr(t.lang) + ' — decided by ' + escAttr(t.lang_source || '?') + (t.reply_lang ? '; the reply came back in ' + escAttr(t.reply_lang) : '') + '">' + ui.icon('text') + esc(t.lang) + ' · ' + esc(t.lang_source || '?') + (t.reply_lang ? ' → ' + esc(t.reply_lang) : '') + '</span>' : '')

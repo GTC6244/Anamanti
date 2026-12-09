@@ -209,6 +209,19 @@ Core-owned path).
   disconnected indicator); `listening` → "Listening"; `processing` →
   "Processing"; `connecting` → "Connecting"; `thinking` → "Thinking";
   `speaking` → "Speaking"; `idle` → the green dot. Hidden only in away mode.
+- Issue #206: while the wake word is off (`!state.wakeWordListening`) a small mic-off
+  glyph (key `status-wake-off`) sits left of the chip; while Android has cut the mic
+  (`state.micMuted`), or the display has closed it for the dark (`state.micPaused`), an
+  idle display shows a "Mic off" pill instead of the dot (`state.micOff`).
+
+**Touch to talk** (issue #206) — `lib/src/ui/ambient_screen.dart`
+- A translucent `GestureDetector` (key `touch-to-talk`) around the whole ambient stack:
+  **long-press anywhere** → `onTalk` (`AssistantController.startTouchTurn`), also over
+  the sleep overlay and full-screen modes; while the reply is audible
+  (`audioPlaying`/`speaking`) a **tap** also calls it (barge-in). Otherwise taps and
+  swipes keep their meaning (the slideshow's horizontal drag wins a moving finger).
+- A **mic button** (key `touch-talk-button`, `Icons.mic`, `mic_off` while muted) right of
+  the gear, revealed and hidden exactly like the gear. Absent when `onTalk` is null.
 
 **Settings gear** — `lib/src/ui/ambient_screen.dart`
 - Top-left `IconButton` (key `open-settings`, opacity 0.7) → `onOpenSettings`. The
@@ -448,7 +461,10 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   lowered). Leaving sleep hours — or `ScreenBrightnessController.startSunrise()`, the
   hook for #212 alarms — fades the backlight up over `kSunriseDuration` (3 min).
   `FLAG_KEEP_SCREEN_ON` stays set (a sleeping screen would lose the mic), so "off" is
-  the lowest backlight with a black frame.
+  the lowest backlight with a black frame (step 1/255 on the Echo Show; an app can't go
+  lower and keep touch, see `TouchToTalkPlan.md`). With **In the dark: turn screen and
+  mic off** on, a Blackout in a dark room (`AssistantState.lightsOut`) also closes the
+  microphone. A touch reopens it on pointer-down, as the peek clock shows.
 
 ---
 
@@ -676,7 +692,9 @@ and `settings_controller.dart`). Layout and rationale:
     (`settings-threshold`), Sensitivity while speaking (`settings-active-threshold`),
     Capture gain (`settings-capture-gain`) — all three sliders live-tuned; *Adv*:
     Smoothing window (`settings-smoothing`), Fire on peak (`settings-fire-on-peak`); a
-    "Test it live in Audio Diagnostics" button.
+    "Test it live in Audio Diagnostics" button. Right column top: **Listen for the wake
+    word** chips (`settings-wake-mode-<alwaysOn|off|offDuringMeetings|offDuringSleepHours>`,
+    issue #206).
   - **Microphone** (*Adv* tab) — AudioRecord capture (far-field)
     (`settings-use-audiorecord`), Playback buffer (`settings-playback-buffer`); platform
     Noise suppression / Automatic gain control / Echo cancellation
@@ -710,7 +728,9 @@ and `settings_controller.dart`). Layout and rationale:
     21:00 – 07:00; enabled whenever something uses them — Day & night times, sleep
     hours, or the "photos by day, clock by night" idle screen). *Sleep hours*: a switch
     (`settings-sleep-hours`, ⓘ explains it) and the style chips Blackout / Dim red clock
-    (`settings-sleep-blackout|dimClock`, disabled while sleep hours are off).
+    (`settings-sleep-blackout|dimClock`, disabled while sleep hours are off), then
+    **In the dark: turn screen and mic off** (`settings-sleep-dark-off`, enabled only
+    with sleep hours on and Blackout picked; on by default in the Bedroom room).
   - **Photos** — **Idle screen** chips Photos / Clock / Photos by day, clock by night
     (`settings-idle-screen`, each `settings-idle-<photos|clock|photosByDayClockByNight>`;
     applied live); idle photo source (segmented Gradients · Google Photos · Drive,

@@ -104,6 +104,10 @@ pub struct WyomingConnection<R, W> {
     /// turn's `audio-start` so the Core knows which display is speaking (e.g. to show
     /// requested music full screen here). Blank = omitted.
     device_id: String,
+    /// How this turn was started — `"word"` (wake word) or `"touch"` (long-press / mic
+    /// button / touch barge-in, issue #206) — stamped as `wake` on its `audio-start` so
+    /// the Core's Conversations can tell them apart. `None` (a follow-up turn) omits it.
+    wake: Option<&'static str>,
 }
 
 impl WyomingConnection<BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tcp::OwnedWriteHalf> {
@@ -145,6 +149,7 @@ where
             display_context: None,
             font_context: None,
             device_id: String::new(),
+            wake: None,
         }
     }
 
@@ -192,6 +197,13 @@ where
         self.device_id = device_id.into();
     }
 
+    /// Set how this turn was started ([`protocol::WAKE_WORD`] / [`protocol::WAKE_TOUCH`]),
+    /// stamped as `wake` on its `audio-start`. `None` leaves it off (a follow-up turn).
+    /// Call before [`Self::send_audio_start`].
+    pub fn set_wake(&mut self, wake: Option<&'static str>) {
+        self.wake = wake;
+    }
+
     /// Mark this turn as a **follow-up** (the device auto-opened the mic after a reply,
     /// no wake word) so its `audio-start` carries `followup_depth` + the `wait_secs`
     /// listen window to echo back. `depth == 0` leaves it an ordinary turn. Call before
@@ -211,7 +223,8 @@ where
             self.followup_depth,
             self.followup_wait_secs,
         )
-        .with_device_id(&self.device_id);
+        .with_device_id(&self.device_id)
+        .with_wake(self.wake.unwrap_or(""));
         // Stamp the turn's `screen` block: the foreground widget context (e.g. recipe
         // tab/scroll state) so the orchestrator's LLM can drive the display. (The Core
         // owns the timers, so they are not reported here.)

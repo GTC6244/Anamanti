@@ -263,6 +263,7 @@ pub extern "system" fn Java_com_anamanti_anamanti_1display_CameraBridge_nativePu
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
         let expected = (width.max(0) as usize) * (height.max(0) as usize);
+        #[allow(deprecated)]
         let n = env.get_array_length(&data).unwrap_or(0).max(0) as usize;
         if n == 0 {
             return Ok(());

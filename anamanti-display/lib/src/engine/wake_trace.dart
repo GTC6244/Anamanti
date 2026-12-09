@@ -28,4 +28,10 @@ String wakeTraceStateLine(
     'present=${state.userPresent} dark=$dark '
     'brightness=${brightness.toStringAsFixed(2)} online=${state.online}'
     // During sleep hours, what the sleep face is (blackout / dim clock / peek / none).
-    '${state.sleepActive ? ' sleep=${state.sleepFace.name}' : ''}';
+    '${state.sleepActive ? ' sleep=${state.sleepFace.name}' : ''}'
+    // Wake word switched off (setting, meeting, sleep hours or a muted mic): a "missed"
+    // wake word in this window was never listened for.
+    '${state.wakeWordListening ? '' : ' wake=off'}'
+    '${state.micMuted ? ' mic=muted' : ''}'
+    // The display closed the mic for the dark (sleep hours, Blackout, a dark room).
+    '${state.micPaused ? ' mic=paused' : ''}';

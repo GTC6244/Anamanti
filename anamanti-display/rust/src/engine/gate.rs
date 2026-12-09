@@ -46,6 +46,12 @@ impl DetectionGate {
         }
     }
 
+    /// Empty the smoothing window (the cooldown is kept), e.g. when wake-word listening
+    /// resumes after being switched off, so old scores can't count toward a fire.
+    pub fn reset(&mut self) {
+        self.window.clear();
+    }
+
     /// Mean of the scores currently in the window (0.0 when empty). Exposed for the
     /// live tuning trace so logs show the smoothed value the gate actually tests.
     pub fn avg(&self) -> f32 {
@@ -105,6 +111,20 @@ mod tests {
     use super::*;
 
     const CD: Duration = Duration::from_millis(1500);
+
+    #[test]
+    fn reset_empties_the_window() {
+        let mut g = DetectionGate::new(3, CD, false);
+        let t = Instant::now();
+        assert!(g.observe(0.9, 0.5, t).is_none());
+        assert!(g.observe(0.9, 0.5, t).is_none());
+        g.reset();
+        assert_eq!(g.avg(), 0.0);
+        // The pre-reset scores no longer count: the window must refill first.
+        assert!(g.observe(0.9, 0.5, t).is_none());
+        assert!(g.observe(0.9, 0.5, t).is_none());
+        assert!(g.observe(0.9, 0.5, t).is_some());
+    }
 
     #[test]
     fn does_not_fire_until_window_is_full() {

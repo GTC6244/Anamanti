@@ -97,7 +97,13 @@ query, adjust or turn off any timer), and
 path + `show_camera`/`close_camera` → the `anamanti-camera` frame on the speaking display;
 the device fetches the RTSP URL via `anamanti-get-camera-stream` and plays it through the
 **vendored, patched** `anamanti-display/third_party/video_player_android` in platform-view
-mode — see its `ANAMANTI_PATCHES.md` before upgrading `video_player`).
+mode — see its `ANAMANTI_PATCHES.md` before upgrading `video_player`), and
+[`TouchToTalkPlan.md`](./plans/TouchToTalkPlan.md) (touch to talk: a long-press / the mic
+button / a tap during a reply starts a turn through the same engine path as a wake
+detection, `wake: "touch"` on `audio-start`; the per-display wake-word switch that skips
+wake inference; the Echo Show Mute-button spike; "In the dark: turn screen and mic off",
+which closes the mic in a dark bedroom, and the measurement showing an app can't switch
+the backlight fully off and keep touch).
 
 ---
 
@@ -957,7 +963,23 @@ Android toolchain again.
   `ScreenBrightnessController.startSunrise()`. Never re-derive "is it night" or re-light
   the screen from camera presence during sleep hours — `effectivePresent` and
   `sleepFace` already resolve it. The screen never truly sleeps (`FLAG_KEEP_SCREEN_ON`
-  keeps the mic alive), so "dark" means the lowest backlight + a black frame.
+  keeps the mic alive), so "dark" means the lowest backlight + a black frame. On the
+  Echo Show that is backlight step 1/255: the framework maps 0.0 to 1, the sysfs node is
+  `system`-only, and screen-off suspends the touch panel (measured in
+  `TouchToTalkPlan.md`). Don't try to reach 0 from the app.
+
+- **Touch to talk + wake word off (issue #206):** a turn started any way other than the
+  wake word goes through `Network::on_wake_word(WakeSource::…)` and `net::stamp_turn` —
+  never a second turn path — so its `audio-start` differs only by `wake`. Whether the wake
+  word listens is resolved once, in `AssistantState.wakeWordListening` (mode, meeting,
+  sleep hours, muted mic), and pushed to the engine by the controller; a feature that
+  needs the wake word quiet changes an input to that getter (e.g. #213 calls
+  `AssistantController.setInMeeting`), never the engine flag directly. The same goes
+  for closing the mic altogether: `AssistantState.micPaused` (= `lightsOut`: the "In
+  the dark" setting, the blackout face, a dark room) → `set_mic_paused`. The engine only
+  closes capture while idle and reopens it itself for a touch request or a turn
+  (`engine/mic_pause.rs`). `micOff` (muted or paused) is for display. Only `micMuted`
+  blocks a touch turn.
 
 ## Working agreements for agents
 
@@ -988,8 +1010,8 @@ Android toolchain again.
   synthesizes each with Piper as it forms (streaming TTS), coalesced into one
   device-facing audio stream; the device plays it via `cpal`/`oboe`.
 - Barge-in: wake-word scoring keeps running through THINKING/SPEAKING; a wake word
-  flushes playback immediately + sends `anamanti-interrupt` (Anamanti Core aborts
-  LLM+TTS) + starts a new turn. (AEC deferred — raise the wake-word threshold during
+  (or a touch, issue #206) flushes playback immediately + sends `anamanti-interrupt`
+  (Anamanti Core aborts LLM+TTS) + starts a new turn. (AEC deferred — raise the wake-word threshold during
   SPEAKING to suppress self-triggers.)
 - Follow-up listen: after **every** reply the Anamanti Core sends `anamanti-listen`
   (before the final `audio-stop`) carrying a `wait_secs` window (10 s after a `?` reply,

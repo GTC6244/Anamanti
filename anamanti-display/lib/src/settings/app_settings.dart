@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:anamanti_display/src/engine/night_schedule.dart';
 import 'package:anamanti_display/src/engine/room_mode.dart';
 import 'package:anamanti_display/src/engine/sleep_hours.dart';
+import 'package:anamanti_display/src/engine/wake_word_mode.dart';
 
 /// Which idle-screen photo source to use.
 ///  * [local]   — built-in ambient gradients (offline fallback).
@@ -70,6 +71,8 @@ class AppSettings {
     this.idleScreen = IdleScreen.photos,
     this.sleepHoursEnabled = false,
     this.sleepStyle = SleepStyle.defaultStyle,
+    this.sleepDarkOff = false,
+    this.wakeWordMode = WakeWordMode.defaultMode,
     this.wakeWord = 'hey_jarvis',
     this.threshold = 0.5,
     this.activeThreshold = 0.7,
@@ -148,6 +151,18 @@ class AppSettings {
   /// What the screen shows during sleep hours: fully black (default) or a dim red clock.
   final SleepStyle sleepStyle;
 
+  /// "In the dark: turn screen and mic off" (issue #206 follow-up): during sleep hours,
+  /// with the Blackout look, once the room is dark the microphone closes too (not just
+  /// the wake word) and the backlight stays at its lowest. A touch reopens the mic and
+  /// shows the dim clock; a ringing alarm still lights the screen and sounds. On by
+  /// default in the bedroom ([RoomMode.defaultSleepDarkOff]).
+  final bool sleepDarkOff;
+
+  /// When this display listens for its wake word (Settings → Listening → Wake word):
+  /// always, never (touch only), off during meetings or off during sleep hours. Touch
+  /// to talk works in every mode. Applied live (no engine restart).
+  final WakeWordMode wakeWordMode;
+
   /// This display's sleep hours: [sleepHoursEnabled] over the night window.
   SleepHours get sleepHours => SleepHours(
     enabled: sleepHoursEnabled,
@@ -156,12 +171,16 @@ class AppSettings {
   );
 
   /// These settings moved to [mode], with that room's defaults applied: its idle screen
-  /// (the bedroom gets the clock face, so photos are off) and whether sleep hours are on.
-  /// Each can still be changed afterwards.
+  /// (the bedroom gets the clock face, so photos are off), whether sleep hours are on,
+  /// whether the mic switches off in the dark ([sleepDarkOff], on in the bedroom), and
+  /// when the wake word listens (off during sleep hours in the bedroom, off during
+  /// meetings in the office). Each can still be changed afterwards.
   AppSettings withRoomMode(RoomMode mode) => copyWith(
     roomMode: mode,
     idleScreen: mode.defaultIdleScreen,
     sleepHoursEnabled: mode.defaultSleepHours,
+    sleepDarkOff: mode.defaultSleepDarkOff,
+    wakeWordMode: mode.defaultWakeWordMode,
   );
 
   /// Selected wake-word model name (`<name>.onnx`).
@@ -383,6 +402,8 @@ class AppSettings {
     IdleScreen? idleScreen,
     bool? sleepHoursEnabled,
     SleepStyle? sleepStyle,
+    bool? sleepDarkOff,
+    WakeWordMode? wakeWordMode,
     String? wakeWord,
     double? threshold,
     double? activeThreshold,
@@ -434,6 +455,8 @@ class AppSettings {
       idleScreen: idleScreen ?? this.idleScreen,
       sleepHoursEnabled: sleepHoursEnabled ?? this.sleepHoursEnabled,
       sleepStyle: sleepStyle ?? this.sleepStyle,
+      sleepDarkOff: sleepDarkOff ?? this.sleepDarkOff,
+      wakeWordMode: wakeWordMode ?? this.wakeWordMode,
       wakeWord: wakeWord ?? this.wakeWord,
       threshold: threshold ?? this.threshold,
       activeThreshold: activeThreshold ?? this.activeThreshold,
@@ -488,6 +511,8 @@ class AppSettings {
     'idleScreen': idleScreen.name,
     'sleepHoursEnabled': sleepHoursEnabled,
     'sleepStyle': sleepStyle.name,
+    'sleepDarkOff': sleepDarkOff,
+    'wakeWordMode': wakeWordMode.name,
     'wakeWord': wakeWord,
     'threshold': threshold,
     'activeThreshold': activeThreshold,
@@ -564,6 +589,20 @@ class AppSettings {
       sleepStyle: SleepStyle.values.firstWhere(
         (m) => m.name == json['sleepStyle'],
         orElse: () => defaults.sleepStyle,
+      ),
+      // Settings saved before this switch existed take the room's default, so a
+      // bedroom display gets it on.
+      sleepDarkOff: json['sleepDarkOff'] is bool
+          ? json['sleepDarkOff'] as bool
+          : RoomMode.values
+                .firstWhere(
+                  (m) => m.name == json['roomMode'],
+                  orElse: () => defaults.roomMode,
+                )
+                .defaultSleepDarkOff,
+      wakeWordMode: WakeWordMode.values.firstWhere(
+        (m) => m.name == json['wakeWordMode'],
+        orElse: () => defaults.wakeWordMode,
       ),
       wakeWord:
           json['wakeWord'] is String && (json['wakeWord'] as String).isNotEmpty
@@ -733,6 +772,8 @@ class AppSettings {
       idleScreen == other.idleScreen &&
       sleepHoursEnabled == other.sleepHoursEnabled &&
       sleepStyle == other.sleepStyle &&
+      sleepDarkOff == other.sleepDarkOff &&
+      wakeWordMode == other.wakeWordMode &&
       wakeWord == other.wakeWord &&
       threshold == other.threshold &&
       activeThreshold == other.activeThreshold &&
@@ -828,7 +869,14 @@ class AppSettings {
       fontScale,
       advancedMode,
       followHouseholdWakeWord,
-      Object.hash(roomMode, idleScreen, sleepHoursEnabled, sleepStyle),
+      Object.hash(
+        roomMode,
+        idleScreen,
+        sleepHoursEnabled,
+        sleepStyle,
+        sleepDarkOff,
+        wakeWordMode,
+      ),
     ),
   );
 }

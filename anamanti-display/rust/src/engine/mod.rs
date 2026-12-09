@@ -14,7 +14,7 @@
 //! the engine just raises the confidence bar while a turn is active to suppress
 //! self-triggers (the AEC-interim mitigation, Plan.MD §4).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -33,12 +33,16 @@ use crate::audio::TARGET_SAMPLE_RATE;
 use crate::wakeword::{WakeWordDetector, WakeWordModelPaths};
 
 mod gate;
+mod mic_pause;
+pub(crate) mod mic_state;
 mod net;
 pub mod sample_recorder;
 pub(crate) mod timer;
 pub mod wake_trace;
 use gate::DetectionGate;
-use net::Network;
+use mic_pause::{Capture, MicPause, Step, MAX_RESUME_FAILURES};
+use mic_state::MicWatch;
+use net::{Network, WakeSource};
 use wake_trace::TraceWindow;
 
 /// Ring capacity in samples (~2 s at 48 kHz; ≈192 KB of `i16`). Absorbs
@@ -96,6 +100,9 @@ const MAX_CAPTURE_GAIN_DB: f32 = 36.0;
 struct EngineHandle {
     running: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
+    /// This engine run's id (never 0), so a touch request is served only by the engine
+    /// it was made to ([`request_touch_turn`]).
+    generation: u64,
 }
 
 static ENGINE: OnceLock<Mutex<Option<EngineHandle>>> = OnceLock::new();
@@ -248,6 +255,61 @@ pub fn set_wake_test_mode(on: bool) {
     WAKE_TEST.store(on, Ordering::Relaxed);
 }
 
+/// Whether the wake word is listening (issue #206). The display switches it off per its
+/// "Wake word" setting (off / during meetings / during sleep hours) or when the mic is
+/// muted; while off the engine skips wake-word inference entirely (no `tract` passes,
+/// saving CPU on the 1 GB device) but keeps capturing, so a touch-started turn streams
+/// at once. Global, so it survives engine restarts; on by default.
+static WAKE_LISTEN: AtomicBool = AtomicBool::new(true);
+
+pub fn set_wake_listening(on: bool) {
+    WAKE_LISTEN.store(on, Ordering::Relaxed);
+}
+
+/// Whether the display asks for the microphone to be closed (issue #206 follow-up: "In
+/// the dark: turn screen and mic off"). Stronger than [`WAKE_LISTEN`]: capture itself
+/// stops. The engine only obeys while idle ([`mic_pause::MicPause`]); a touch-to-talk
+/// request reopens the mic before its turn starts. Global, so it survives engine
+/// restarts; off by default.
+static MIC_PAUSE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_mic_paused(on: bool) {
+    MIC_PAUSE.store(on, Ordering::Relaxed);
+}
+
+/// A touch-to-talk request (issue #206) waiting for the engine loop, which starts the
+/// turn exactly as a wake detection does (barging in if a reply is playing). Holds the
+/// [`EngineHandle::generation`] of the engine it was made to (`0` = none), so a request
+/// that engine never served (it stopped, or its loop exited on an error, in the same
+/// instant) can never start a phantom turn on the *next* engine.
+static TOUCH_TURN: AtomicU64 = AtomicU64::new(0);
+
+/// The last engine generation handed out (the first run is `1`).
+static ENGINE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Ask the running engine to start a turn as if the wake word had fired, stamped
+/// `wake: "touch"`. Returns `false` (and requests nothing) when no engine is running,
+/// so the UI can show the offline state at once instead of waiting.
+pub fn request_touch_turn() -> bool {
+    // Under the slot lock, so the engine checked is the one the request is tagged for.
+    let slot = slot().lock().unwrap();
+    match slot.as_ref() {
+        Some(h) if h.running.load(Ordering::SeqCst) => {
+            TOUCH_TURN.store(h.generation, Ordering::SeqCst);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The engine loop of run `generation` takes its pending touch request, if any. A
+/// request tagged for another (older) run is left alone and never served.
+fn take_touch_request(generation: u64) -> bool {
+    TOUCH_TURN
+        .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
+
 /// True while a wake-word engine thread is active.
 pub fn is_running() -> bool {
     slot()
@@ -260,6 +322,8 @@ pub fn is_running() -> bool {
 /// Stop the running engine (if any) and join its thread. Idempotent.
 pub fn stop() {
     let handle = slot().lock().unwrap().take();
+    // A touch request the stopped engine never served must not start a turn later.
+    TOUCH_TURN.store(0, Ordering::SeqCst);
     if let Some(mut h) = handle {
         h.running.store(false, Ordering::SeqCst);
         if let Some(join) = h.join.take() {
@@ -275,19 +339,26 @@ pub fn start(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>) -> Result<
 
     let running = Arc::new(AtomicBool::new(true));
     let loop_running = running.clone();
+    let generation = ENGINE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let join = thread::Builder::new()
         .name("wakeword-engine".to_string())
-        .spawn(move || run_loop(config, sink, loop_running))?;
+        .spawn(move || run_loop(config, sink, loop_running, generation))?;
 
     *slot().lock().unwrap() = Some(EngineHandle {
         running,
         join: Some(join),
+        generation,
     });
     Ok(())
 }
 
 /// The engine thread body: owns the capture stream and inference state.
-fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Arc<AtomicBool>) {
+fn run_loop(
+    config: WakeWordConfig,
+    sink: StreamSink<WakeWordEvent>,
+    running: Arc<AtomicBool>,
+    generation: u64,
+) {
     let (producer, mut consumer) = new_audio_ring(RING_CAPACITY_SAMPLES);
 
     // Capture source. The Kotlin `AudioRecord` bridge (Android, opt-in) reaches the
@@ -513,7 +584,7 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
     // though the mic is clearly capturing speech. Measuring the real throughput into
     // the ring and resampling from that is self-correcting across HAL quirks.
     // AudioRecord reports its true rate, so skip the cpal rate-calibration workaround.
-    let input_rate = match precalibrated_rate {
+    let mut input_rate = match precalibrated_rate {
         Some(rate) => rate,
         None => calibrate_input_rate(&mut consumer, info.sample_rate, &running),
     };
@@ -584,8 +655,99 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
     // (`update_tuning`); the loop re-reads them each block below.
     set_tuning(capture_gain_db, idle_threshold, active_threshold);
     let mut trace = TraceWindow::new(Instant::now());
+    // Mic muted / Mute button (issue #206), reported to the UI as they change.
+    let mut mic_watch = MicWatch::new();
+    // Whether the previous block ran wake-word inference, to reset the detector when
+    // listening resumes after being off.
+    let mut was_listening = true;
+    // Mic off in the dark (issue #206 follow-up): whether capture is closed right now.
+    let mut mic_pause = MicPause::new();
 
     while running.load(Ordering::SeqCst) {
+        // Ahead of the empty-ring `continue`: a touch must start its turn (and a mute
+        // must show) even when the mic is momentarily delivering nothing.
+        let mic = mic_watch.poll();
+        if let Some(muted) = mic.muted {
+            wake_trace::note(format!("mic_muted_state {}", u8::from(muted)));
+            if sink.add(WakeWordEvent::mic_muted(muted)).is_err() {
+                break;
+            }
+        }
+        for _ in 0..mic.key_presses {
+            let _ = sink.add(WakeWordEvent::mute_button());
+        }
+        let touch = take_touch_request(generation);
+
+        // Mic off in the dark: close or reopen capture as the display asks, but only
+        // while idle. A touch request reopens it here, before its turn starts below.
+        let busy = touch
+            || network.as_ref().is_some_and(Network::is_active)
+            || sample_recorder::is_recording()
+            || WAKE_TEST.load(Ordering::Relaxed);
+        let now = Instant::now();
+        let mut loop_capture = LoopCapture {
+            use_audiorecord,
+            stream: capture_stream.as_ref(),
+            config: &config,
+        };
+        match mic_pause.step(
+            MIC_PAUSE.load(Ordering::Relaxed),
+            busy,
+            now,
+            &mut loop_capture,
+        ) {
+            Step::Keep => {}
+            Step::Paused => wake_trace::note("mic_paused 1"),
+            Step::PauseFailed(e) => {
+                log::warn!("mic pause failed: {e:#}");
+                wake_trace::note("engine_error mic_pause_failed");
+            }
+            Step::Resumed { rate } => {
+                wake_trace::note(format!("mic_paused 0 ms={}", now.elapsed().as_millis()));
+                if let Some(rate) = rate.filter(|&r| r != input_rate) {
+                    input_rate = rate;
+                    resampler = Resampler::new(input_rate, TARGET_SAMPLE_RATE);
+                }
+                // Don't score a window that straddles the gap.
+                if let Some(d) = detector.as_mut() {
+                    d.reset();
+                }
+                gate.reset();
+            }
+            Step::ResumeFailed(e) => {
+                log::warn!("mic resume failed: {e:#}");
+                wake_trace::note("engine_error mic_resume_failed");
+            }
+            Step::GaveUp(e) => {
+                // Don't run on with a dead mic the display thinks is open: report it and
+                // stop, so the display restarts the engine (which reopens the mic).
+                log::error!("mic resume failed {MAX_RESUME_FAILURES} times: {e:#}");
+                wake_trace::note("engine_error mic_resume_gave_up");
+                let _ = sink.add(WakeWordEvent::error(format!(
+                    "failed to reopen the microphone: {e}"
+                )));
+                break;
+            }
+        }
+
+        if touch {
+            log::info!("TOUCH TURN (touch to talk)");
+            wake_trace::note("touch_turn");
+            if sink.add(WakeWordEvent::touch_turn()).is_err() {
+                break;
+            }
+            match network.as_ref() {
+                // Same path as a wake detection, including barge-in over a reply.
+                Some(net) => net.on_wake_word(WakeSource::Touch),
+                // No networking: report the usual offline state rather than hang.
+                None => {
+                    let _ = sink.add(WakeWordEvent::disconnected(
+                        "Wyoming networking unavailable".to_string(),
+                    ));
+                }
+            }
+        }
+
         // Ahead of the empty-ring `continue`, so a mic that stops delivering still
         // writes a line (`n=0`) instead of a gap.
         if let Some(line) = trace.take_line(
@@ -651,7 +813,25 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
             }
         }
 
-        match detector.as_mut() {
+        // Someone is saying the wake word over and over to record it or test a new one:
+        // that needs the detector even when the wake word is switched off.
+        let practising = sample_recorder::is_recording() || WAKE_TEST.load(Ordering::Relaxed);
+        // Wake word off (setting, meeting, sleep hours or muted mic): skip inference
+        // entirely and keep only the level stream; capture and turns carry on.
+        let listening = WAKE_LISTEN.load(Ordering::Relaxed) || practising;
+        if listening != was_listening {
+            wake_trace::note(format!("wake_listen {}", u8::from(listening)));
+            if listening {
+                // Don't score a window that straddles the gap.
+                if let Some(d) = detector.as_mut() {
+                    d.reset();
+                }
+                gate.reset();
+            }
+            was_listening = listening;
+        }
+
+        match detector.as_mut().filter(|_| listening) {
             Some(d) => match timed_push(d, &resampled, &mut trace) {
                 Ok(Some(score)) => {
                     // While a turn is active keep the raised active-threshold floor, but
@@ -709,8 +889,6 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
                         );
                     }
 
-                    let practising =
-                        sample_recorder::is_recording() || WAKE_TEST.load(Ordering::Relaxed);
                     if let Some(avg) = fired.filter(|_| practising) {
                         // Someone is saying the wake word over and over, to record it
                         // or to test a new one: log the hit but start no turn. (The
@@ -741,7 +919,7 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
                         // the running turn, and restarts a fresh one (Plan.MD §3,
                         // Phase 5).
                         if let Some(net) = network.as_ref() {
-                            net.on_wake_word();
+                            net.on_wake_word(WakeSource::Word);
                         }
                     }
                 }
@@ -789,6 +967,47 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
     running.store(false, Ordering::SeqCst);
     wake_trace::note("engine_stop");
     let _ = sink.add(WakeWordEvent::stopped());
+}
+
+/// The engine's live capture, as the mic-off-in-the-dark state machine sees it: the
+/// Android `AudioRecord` (released on pause, opened afresh on resume) or the cpal stream
+/// (paused and played, kept open so resuming needs no new ring).
+struct LoopCapture<'a> {
+    use_audiorecord: bool,
+    stream: Option<&'a capture::CaptureStream>,
+    config: &'a WakeWordConfig,
+}
+
+impl Capture for LoopCapture<'_> {
+    fn pause(&mut self) -> Result<()> {
+        if self.use_audiorecord {
+            #[cfg(target_os = "android")]
+            crate::audio::mic_bridge::stop();
+            return Ok(());
+        }
+        self.stream.map_or(Ok(()), capture::CaptureStream::pause)
+    }
+
+    /// Returns the rate the reopened `AudioRecord` reports (`None` for the cpal stream,
+    /// which keeps its rate).
+    fn resume(&mut self) -> Result<Option<u32>> {
+        if self.use_audiorecord {
+            #[cfg(target_os = "android")]
+            return crate::audio::mic_bridge::start(
+                TARGET_SAMPLE_RATE as i32,
+                self.config.mic_source as i32,
+                self.config.platform_aec,
+                self.config.platform_agc,
+                self.config.platform_ns,
+            )
+            .map(Some);
+            #[cfg(not(target_os = "android"))]
+            unreachable!("AudioRecord capture is Android-only");
+        }
+        let _ = self.config;
+        self.stream.map_or(Ok(()), capture::CaptureStream::resume)?;
+        Ok(None)
+    }
 }
 
 /// Run one block through the detector, recording how long the pass took.
@@ -862,4 +1081,31 @@ fn calibrate_input_rate(
          (cpal reported {reported} Hz)"
     );
     snapped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // One test: the touch request is process-global, so separate tests would race.
+    #[test]
+    fn a_touch_request_reaches_only_the_engine_it_was_made_to() {
+        // No engine running: refused at once (the UI shows offline), nothing pending.
+        assert!(!is_running());
+        assert!(!request_touch_turn());
+        assert!(!take_touch_request(1));
+
+        // A request tagged for an engine run that stopped before serving it (or whose
+        // loop exited on an error) is never served by the next run.
+        TOUCH_TURN.store(7, Ordering::SeqCst);
+        assert!(!take_touch_request(8));
+        // The run it was made to takes it exactly once.
+        assert!(take_touch_request(7));
+        assert!(!take_touch_request(7));
+
+        // `stop` drops a pending request.
+        TOUCH_TURN.store(9, Ordering::SeqCst);
+        stop();
+        assert!(!take_touch_request(9));
+    }
 }

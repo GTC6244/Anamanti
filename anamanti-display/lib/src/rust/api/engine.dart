@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `ambient_light`, `base`, `camera_context`, `connecting`, `detected`, `disconnected`, `dismiss_camera`, `dismiss_place`, `dismiss_recipe`, `dismiss_weather`, `engine_target`, `enroll_result`, `error`, `font_adjust`, `level_diag`, `level`, `listening_followup`, `music_screen`, `presence`, `recipe_navigate`, `recipe_scroll`, `recipe_step`, `reply_token`, `show_camera`, `show_place`, `show_recipe`, `show_weather`, `speaking_done`, `speaking`, `start_channel`, `started`, `status`, `stop_channel`, `stopped`, `streaming`, `timer_cancelled`, `timer_finished`, `timer_started`, `transcript`, `weather_current`
+// These functions are ignored because they are not marked as `pub`: `ambient_light`, `base`, `camera_context`, `connecting`, `detected`, `disconnected`, `dismiss_camera`, `dismiss_place`, `dismiss_recipe`, `dismiss_weather`, `engine_target`, `enroll_result`, `error`, `font_adjust`, `level_diag`, `level`, `listening_followup`, `mic_muted`, `music_screen`, `mute_button`, `presence`, `recipe_navigate`, `recipe_scroll`, `recipe_step`, `reply_token`, `show_camera`, `show_place`, `show_recipe`, `show_weather`, `speaking_done`, `speaking`, `start_channel`, `started`, `status`, `stop_channel`, `stopped`, `streaming`, `timer_cancelled`, `timer_finished`, `timer_started`, `touch_turn`, `transcript`, `weather_current`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ChannelHandle`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`
 
@@ -69,6 +69,30 @@ void updateDiagnosticsTuning({
 /// for an unknown id or when no engine is running.
 void dismissTimer({required int id}) =>
     RustLib.instance.api.crateApiEngineDismissTimer(id: id);
+
+/// Touch to talk (issue #206): start a turn exactly as if the wake word had fired —
+/// the same Wyoming turn, listening ring and Core VAD, and a barge-in (playback
+/// flushed, `anamanti-interrupt`) when a reply is in progress. The turn's `audio-start`
+/// is stamped `wake: "touch"`. Returns `false` when no engine is running, so the UI
+/// shows the offline state at once; otherwise the engine emits `TouchTurn` and then the
+/// usual turn events (or `Disconnected` when no Core is reachable).
+bool startTouchTurn() => RustLib.instance.api.crateApiEngineStartTouchTurn();
+
+/// Switch wake-word listening on or off (issue #206). Off skips wake-word inference
+/// entirely (no `tract` passes) while the mic keeps capturing, so touch to talk starts
+/// instantly. The display resolves it from its "Wake word" setting, meetings, sleep
+/// hours and the muted mic. Survives engine restarts; on by default.
+void setWakeWordListening({required bool enabled}) =>
+    RustLib.instance.api.crateApiEngineSetWakeWordListening(enabled: enabled);
+
+/// Close (`true`) or reopen (`false`) the microphone (issue #206 follow-up). The display
+/// closes it while its screen is dark for the night in a dark room ("In the dark: turn
+/// screen and mic off") and reopens it on a touch. Stronger than
+/// [`set_wake_word_listening`]: capture stops, not just inference. The engine only
+/// closes the mic while idle (no turn, no wake-word practice) and always reopens it
+/// before serving [`start_touch_turn`]. Survives engine restarts; open by default.
+void setMicPaused({required bool paused}) =>
+    RustLib.instance.api.crateApiEngineSetMicPaused(paused: paused);
 
 /// Register user activity that isn't camera motion — a voice turn or a screen touch
 /// — so it resets the screen-dim countdown (and brightens the screen if it had
@@ -954,6 +978,22 @@ enum WakeWordEventKind {
 
   /// The wake word fired; `model` and `score` are populated.
   detected,
+
+  /// Touch to talk (issue #206): the user started a turn by touch (long-press, the
+  /// on-screen mic button, or a touch during a reply). The UI treats it like
+  /// `Detected` — a fresh turn, listening ring up — but it is not a wake detection
+  /// (diagnostics don't count it). The turn's `audio-start` carries `wake: "touch"`.
+  touchTurn,
+
+  /// The microphone was cut or restored by Android (issue #206): the system mic mute
+  /// (the hardware Mute button on stock Android) or this app's recording being
+  /// silenced. `recipe_action` (the generic string carrier) is `"muted"` or `"live"`.
+  /// While muted the UI shows a mic-off state and the wake word stays off.
+  micMuted,
+
+  /// The app received a press of the hardware Mute key (`KEYCODE_MUTE`) itself,
+  /// rather than Android muting the mic. The UI toggles the wake word off/on.
+  muteButton,
 
   /// Phase 3: a turn began — discovering/dialing the Wyoming host. `message`
   /// describes the resolved endpoint when known.

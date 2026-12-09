@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.media.AudioManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -13,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.MotionEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -46,6 +48,22 @@ class MainActivity : FlutterActivity() {
                 Intent.ACTION_SCREEN_OFF -> MicBridge.trace(MicBridge.TRACE_SCREEN_OFF)
             }
         }
+    }
+
+    // Issue #206: the system microphone mute. On stock Android the hardware Mute key
+    // (KEYCODE_MUTE) never reaches the app — the window manager toggles the mic mute
+    // itself — so this broadcast is how the Echo Show's top Mute button shows up. The
+    // state rides the wake-trace JNI call into the Rust engine, which shows the mic-off
+    // state and keeps the wake word off while muted.
+    private val micMuteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            reportMicMute()
+        }
+    }
+
+    private fun reportMicMute() {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        MicBridge.trace(MicBridge.TRACE_MIC_MUTED, if (audio.isMicrophoneMute) 1 else 0)
     }
 
     companion object {
@@ -388,6 +406,28 @@ class MainActivity : FlutterActivity() {
             screenStateReceiver,
             IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) },
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            registerReceiver(
+                micMuteReceiver,
+                IntentFilter(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED),
+            )
+        }
+        // A mic muted before the app started shows at once.
+        reportMicMute()
+    }
+
+    // Issue #206: some builds pass the hardware Mute key to the app instead of muting
+    // the mic. Take it (so nothing else acts on it) and let the UI switch the wake word
+    // off/on. Android has no separate "mic mute" key code: KEYCODE_MUTE is the
+    // microphone mute (KEYCODE_VOLUME_MUTE is the speaker one, left alone).
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_MUTE) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                MicBridge.trace(MicBridge.TRACE_MUTE_KEY, event.keyCode)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     // The wake-word trace's view of the activity: a touch marks where a miss may have
@@ -424,6 +464,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         unregisterReceiver(screenStateReceiver)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            unregisterReceiver(micMuteReceiver)
+        }
         multicastLock?.let { if (it.isHeld) it.release() }
         multicastLock = null
         updaterChannel = null

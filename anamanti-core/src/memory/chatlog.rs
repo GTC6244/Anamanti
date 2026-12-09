@@ -114,6 +114,11 @@ pub struct TurnTiming {
     /// Which path answered the turn: `"command"`, `"system1"`, or `"system2"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// How the turn was started on the display (issue #206): `"word"` (the wake word)
+    /// or `"touch"` (long-press / mic button / touch barge-in). Absent on a follow-up
+    /// turn and from displays that predate it. Shown on Conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<String>,
     /// Bilingual mode only (`plans/BilingualPlan.md`): the language the turn was spoken
     /// in (`en` / `pt-BR`) — and therefore answered in. Absent in single-language mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -45,6 +45,11 @@ object MicBridge {
     private const val TRACE_MIC_STOPPED = 10
     private const val TRACE_MIC_READ_ERROR = 11
     private const val TRACE_MIC_SILENCED = 12
+    // Issue #206: the hardware Mute button. `mute_key` = the app itself received
+    // KEYCODE_MUTE; `mic_muted` = the system microphone mute changed (value 1/0).
+    // Both also drive the on-screen mic state (`rust/src/engine/mic_state.rs`).
+    const val TRACE_MUTE_KEY = 13
+    const val TRACE_MIC_MUTED = 14
 
     @Volatile private var running = false
     private var record: AudioRecord? = null
