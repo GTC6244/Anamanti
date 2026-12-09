@@ -157,13 +157,18 @@ Echo Show 8 "crown", LineageOS 18.1 / Android 11, SELinux permissive, over adb:
   (the camera lux sensor, or the night window for a covered camera on the schedule).
   `micPaused` = `lightsOut`, pushed by the controller through `set_mic_paused` (FRB,
   sync, global like `set_wake_word_listening`; re-sent on every engine start).
-- **Engine** (`engine/mic_pause.rs`, a small pure state machine): while asked and idle,
-  the loop **closes capture**: `MicBridge.stopRecording()` releases the `AudioRecord`
-  (the HAL shim logs `mic PCM closed`), or the cpal stream is paused. It reopens it when
-  the display asks, or by itself when it is busy: a touch-to-talk request (served right
-  after the mic reopens), a turn in flight, or wake-word practice. A failed reopen is
-  retried after 1 s. Detector and gate are reset on reopen. The trace notes
-  `mic_paused 1` / `mic_paused 0 ms=<reopen time>`, and the state line ` mic=paused`.
+- **Engine** (`engine/mic_pause.rs`, a small state machine over a `Capture` seam): while
+  asked and idle, the loop **closes capture**: `MicBridge.stopRecording()` releases the
+  `AudioRecord` (the HAL shim logs `mic PCM closed`), or the cpal stream is paused. It
+  reopens it when the display asks, or by itself when it is busy: a touch-to-talk request
+  (served right after the mic reopens), a turn in flight, or wake-word practice. Only a
+  pause that worked counts as paused. A failed pause or reopen is retried after 1 s
+  (`engine_error mic_pause_failed` / `mic_resume_failed`). After 3 failed reopens in a row
+  the engine gives up (`engine_error mic_resume_gave_up`): it sends an `Error` event and
+  stops, so the controller restarts it with backoff and the new engine opens the mic
+  afresh, instead of running on with a dead mic the display thinks is open. Detector and
+  gate are reset on reopen. The trace notes `mic_paused 1` /
+  `mic_paused 0 ms=<reopen time>`, and the state line ` mic=paused`.
 - **Touch:** the shell's pointer-down calls `noteTouch()`, so the peek clock and the mic
   reopen on the finger going down, not on lift. A long-press then starts the turn as
   usual. The status chip and the mic button show the mic-off state for `micOff`
@@ -215,4 +220,6 @@ bedroom, by eye with a phone camera, and that the wake trace shows `mic=paused` 
   the status chip, the trace line, settings round-trip + room / legacy defaults.
   `settings_screen_test.dart`: the switch and its Blackout-only enablement.
 - Rust: `engine::mic_pause::tests` (pause only while idle, reopen on request or when
-  busy, retry after a failed reopen).
+  busy, a reopened `AudioRecord`'s new rate, a failed pause stays open and is retried,
+  retry after a failed reopen, give up after 3 failed reopens in a row, a good reopen
+  resets the count), driven through a fake `Capture`.

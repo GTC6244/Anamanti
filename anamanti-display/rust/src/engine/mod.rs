@@ -40,7 +40,7 @@ pub mod sample_recorder;
 pub(crate) mod timer;
 pub mod wake_trace;
 use gate::DetectionGate;
-use mic_pause::{CaptureAction, MicPause};
+use mic_pause::{Capture, MicPause, Step, MAX_RESUME_FAILURES};
 use mic_state::MicWatch;
 use net::{Network, WakeSource};
 use wake_trace::TraceWindow;
@@ -685,39 +685,48 @@ fn run_loop(
             || sample_recorder::is_recording()
             || WAKE_TEST.load(Ordering::Relaxed);
         let now = Instant::now();
-        match mic_pause.decide(MIC_PAUSE.load(Ordering::Relaxed), busy, now) {
-            CaptureAction::Keep => {}
-            CaptureAction::Pause => {
-                if let Err(e) = pause_capture(use_audiorecord, capture_stream.as_ref()) {
-                    log::warn!("mic pause failed: {e:#}");
-                }
-                mic_pause.paused();
-                wake_trace::note("mic_paused 1");
+        let mut loop_capture = LoopCapture {
+            use_audiorecord,
+            stream: capture_stream.as_ref(),
+            config: &config,
+        };
+        match mic_pause.step(
+            MIC_PAUSE.load(Ordering::Relaxed),
+            busy,
+            now,
+            &mut loop_capture,
+        ) {
+            Step::Keep => {}
+            Step::Paused => wake_trace::note("mic_paused 1"),
+            Step::PauseFailed(e) => {
+                log::warn!("mic pause failed: {e:#}");
+                wake_trace::note("engine_error mic_pause_failed");
             }
-            CaptureAction::Resume => {
-                match resume_capture(use_audiorecord, capture_stream.as_ref(), &config) {
-                    Ok(rate) => {
-                        mic_pause.resumed();
-                        wake_trace::note(format!(
-                            "mic_paused 0 ms={}",
-                            now.elapsed().as_millis()
-                        ));
-                        if let Some(rate) = rate.filter(|&r| r != input_rate) {
-                            input_rate = rate;
-                            resampler = Resampler::new(input_rate, TARGET_SAMPLE_RATE);
-                        }
-                        // Don't score a window that straddles the gap.
-                        if let Some(d) = detector.as_mut() {
-                            d.reset();
-                        }
-                        gate.reset();
-                    }
-                    Err(e) => {
-                        log::warn!("mic resume failed: {e:#}");
-                        wake_trace::note("engine_error mic_resume_failed");
-                        mic_pause.resume_failed(now);
-                    }
+            Step::Resumed { rate } => {
+                wake_trace::note(format!("mic_paused 0 ms={}", now.elapsed().as_millis()));
+                if let Some(rate) = rate.filter(|&r| r != input_rate) {
+                    input_rate = rate;
+                    resampler = Resampler::new(input_rate, TARGET_SAMPLE_RATE);
                 }
+                // Don't score a window that straddles the gap.
+                if let Some(d) = detector.as_mut() {
+                    d.reset();
+                }
+                gate.reset();
+            }
+            Step::ResumeFailed(e) => {
+                log::warn!("mic resume failed: {e:#}");
+                wake_trace::note("engine_error mic_resume_failed");
+            }
+            Step::GaveUp(e) => {
+                // Don't run on with a dead mic the display thinks is open: report it and
+                // stop, so the display restarts the engine (which reopens the mic).
+                log::error!("mic resume failed {MAX_RESUME_FAILURES} times: {e:#}");
+                wake_trace::note("engine_error mic_resume_gave_up");
+                let _ = sink.add(WakeWordEvent::error(format!(
+                    "failed to reopen the microphone: {e}"
+                )));
+                break;
             }
         }
 
@@ -960,40 +969,45 @@ fn run_loop(
     let _ = sink.add(WakeWordEvent::stopped());
 }
 
-/// Close the microphone for the dark: release the Android `AudioRecord` session, or
-/// pause the cpal stream (kept open, so resuming needs no new ring).
-fn pause_capture(use_audiorecord: bool, stream: Option<&capture::CaptureStream>) -> Result<()> {
-    if use_audiorecord {
-        #[cfg(target_os = "android")]
-        crate::audio::mic_bridge::stop();
-        return Ok(());
-    }
-    stream.map_or(Ok(()), capture::CaptureStream::pause)
+/// The engine's live capture, as the mic-off-in-the-dark state machine sees it: the
+/// Android `AudioRecord` (released on pause, opened afresh on resume) or the cpal stream
+/// (paused and played, kept open so resuming needs no new ring).
+struct LoopCapture<'a> {
+    use_audiorecord: bool,
+    stream: Option<&'a capture::CaptureStream>,
+    config: &'a WakeWordConfig,
 }
 
-/// Reopen the microphone after [`pause_capture`]. Returns the rate the reopened
-/// `AudioRecord` reports (`None` for the cpal stream, which keeps its rate).
-fn resume_capture(
-    use_audiorecord: bool,
-    stream: Option<&capture::CaptureStream>,
-    config: &WakeWordConfig,
-) -> Result<Option<u32>> {
-    if use_audiorecord {
-        #[cfg(target_os = "android")]
-        return crate::audio::mic_bridge::start(
-            TARGET_SAMPLE_RATE as i32,
-            config.mic_source as i32,
-            config.platform_aec,
-            config.platform_agc,
-            config.platform_ns,
-        )
-        .map(Some);
-        #[cfg(not(target_os = "android"))]
-        unreachable!("AudioRecord capture is Android-only");
+impl Capture for LoopCapture<'_> {
+    fn pause(&mut self) -> Result<()> {
+        if self.use_audiorecord {
+            #[cfg(target_os = "android")]
+            crate::audio::mic_bridge::stop();
+            return Ok(());
+        }
+        self.stream.map_or(Ok(()), capture::CaptureStream::pause)
     }
-    let _ = config;
-    stream.map_or(Ok(()), capture::CaptureStream::resume)?;
-    Ok(None)
+
+    /// Returns the rate the reopened `AudioRecord` reports (`None` for the cpal stream,
+    /// which keeps its rate).
+    fn resume(&mut self) -> Result<Option<u32>> {
+        if self.use_audiorecord {
+            #[cfg(target_os = "android")]
+            return crate::audio::mic_bridge::start(
+                TARGET_SAMPLE_RATE as i32,
+                self.config.mic_source as i32,
+                self.config.platform_aec,
+                self.config.platform_agc,
+                self.config.platform_ns,
+            )
+            .map(Some);
+            #[cfg(not(target_os = "android"))]
+            unreachable!("AudioRecord capture is Android-only");
+        }
+        let _ = self.config;
+        self.stream.map_or(Ok(()), capture::CaptureStream::resume)?;
+        Ok(None)
+    }
 }
 
 /// Run one block through the detector, recording how long the pass took.

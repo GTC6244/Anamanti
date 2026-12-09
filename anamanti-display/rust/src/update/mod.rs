@@ -108,8 +108,7 @@ fn download_inner(
         .unwrap_or(0);
 
     let mut reader = resp.into_reader();
-    let mut file =
-        File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
+    let mut file = File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; READ_BUF];
     let mut downloaded: i64 = 0;
