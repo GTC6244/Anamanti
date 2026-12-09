@@ -18,7 +18,7 @@
 //!   22.05 kHz mono) to the output device's rate/channel count and pushes it into
 //!   the ring. `clear` flushes queued audio for barge-in.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -48,6 +48,29 @@ const SUBMIT_BACKPRESSURE: Duration = Duration::from_secs(5);
 
 /// Polling granularity while waiting for ring space in `submit_pcm`.
 const SUBMIT_PARK: Duration = Duration::from_millis(2);
+
+/// The gain applied to **spoken replies** (the assistant's TTS) as they are queued,
+/// stored as `f32` bits. `1.0` = unchanged. The display lowers it during sleep hours
+/// (`set_reply_gain`, issue #211) so a late-night answer doesn't wake the room; timer
+/// bells and alarm announcements are queued with [`PlaybackSink::submit_pcm`] and are
+/// never attenuated.
+static REPLY_GAIN_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0_f32
+
+/// Set the spoken-reply gain (clamped to `[0, 1]`; NaN = 1). Applies to replies queued
+/// from now on.
+pub fn set_reply_gain(gain: f32) {
+    let g = if gain.is_nan() {
+        1.0
+    } else {
+        gain.clamp(0.0, 1.0)
+    };
+    REPLY_GAIN_BITS.store(g.to_bits(), Ordering::Relaxed);
+}
+
+/// The current spoken-reply gain (see [`set_reply_gain`]).
+pub fn reply_gain() -> f32 {
+    f32::from_bits(REPLY_GAIN_BITS.load(Ordering::Relaxed))
+}
 
 /// Describes the output stream that was actually opened.
 #[derive(Debug, Clone)]
@@ -111,9 +134,16 @@ impl PlaybackSink {
     /// (playback wedged, or a reply longer than `max_backpressure` of buffer) is the
     /// remainder dropped, with a warning.
     pub fn submit_pcm(&self, samples: &[i16], src_rate: u32) {
+        self.submit_pcm_scaled(samples, src_rate, 1.0);
+    }
+
+    /// [`submit_pcm`](Self::submit_pcm) with every sample scaled by `gain` (`1.0` =
+    /// unchanged). Used for spoken replies with [`reply_gain`].
+    pub fn submit_pcm_scaled(&self, samples: &[i16], src_rate: u32, gain: f32) {
         if samples.is_empty() {
             return;
         }
+        let gain = if gain.is_finite() { gain.max(0.0) } else { 1.0 };
         let mut st = self.inner.lock().unwrap();
         if st.resampler.as_ref().map(|(r, _)| *r) != Some(src_rate) {
             st.resampler = Some((src_rate, Resampler::new(src_rate, self.out_rate)));
@@ -127,7 +157,7 @@ impl PlaybackSink {
         } = &mut *st;
 
         in_f32.clear();
-        in_f32.extend(samples.iter().map(|&s| s as f32 / 32_768.0));
+        in_f32.extend(samples.iter().map(|&s| s as f32 / 32_768.0 * gain));
         out_f32.clear();
         let (_, r) = resampler.as_mut().expect("resampler set above");
         r.process(in_f32, out_f32);
@@ -376,6 +406,34 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaled_submit_attenuates_and_plain_submit_does_not() {
+        let (sink, mut cons) = PlaybackSink::for_test(16_000, 1, 1024);
+        sink.submit_pcm_scaled(&[16_384, -16_384], 16_000, 0.25);
+        sink.submit_pcm(&[16_384], 16_000);
+        let got: Vec<f32> = std::iter::from_fn(|| cons.try_pop()).collect();
+        assert_eq!(got.len(), 3);
+        assert!((got[0] - 0.125).abs() < 1e-6);
+        assert!((got[1] + 0.125).abs() < 1e-6);
+        assert!(
+            (got[2] - 0.5).abs() < 1e-6,
+            "bells/alarms stay at full volume"
+        );
+    }
+
+    #[test]
+    fn reply_gain_is_clamped_and_defaults_to_unity() {
+        // Global state: restore unity at the end so other tests are unaffected.
+        set_reply_gain(0.3);
+        assert!((reply_gain() - 0.3).abs() < 1e-6);
+        set_reply_gain(4.0);
+        assert_eq!(reply_gain(), 1.0);
+        set_reply_gain(-1.0);
+        assert_eq!(reply_gain(), 0.0);
+        set_reply_gain(f32::NAN);
+        assert_eq!(reply_gain(), 1.0);
+    }
 
     #[test]
     fn passthrough_mono_enqueues_same_samples() {
