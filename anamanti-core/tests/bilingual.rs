@@ -455,3 +455,63 @@ async fn the_morning_briefing_speaks_the_household_default_language() {
     assert_eq!(mocks.voices(), vec![Some(PT_VOICE.to_string())]);
     assert_eq!(*mocks.tts_langs.lock().unwrap(), vec![Some(Lang::PtBr)]);
 }
+
+/// The briefing asks the do-not-disturb spoken-push gate first (issue #213): skipped
+/// while the display is in DND (its own, or the household quiet time), spoken otherwise
+/// — including on an older display that never reported DND. It is never an `alert`, so
+/// nothing gets it past the gate.
+#[tokio::test]
+async fn the_morning_briefing_is_skipped_in_do_not_disturb() {
+    use anamanti_core::timer::briefing::{for_display, GATE_PRIORITY};
+    use anamanti_core::wyoming::protocol::{dnd::reason, DndState};
+    let (p, _seen, _memory) = pipeline(None, "unused");
+    let settings = p.settings();
+    let dnd = settings.dnd();
+    let now = 1_000_000;
+
+    // Never reported (an older display): spoken.
+    let text = for_display(settings.as_ref(), "dev-b", Lang::En, now).await;
+    assert!(text.unwrap().starts_with("Good "));
+
+    // In DND (sleep hours, a meeting, manual): skipped.
+    for why in [reason::SLEEP_HOURS, reason::MEETING, reason::MANUAL] {
+        dnd.report("dev-b", "Bedroom", DndState::on(why, None), now);
+        assert_eq!(
+            for_display(settings.as_ref(), "dev-b", Lang::En, now).await,
+            None,
+            "{why}"
+        );
+    }
+    // A DND with an end time: skipped until then, spoken after.
+    dnd.report(
+        "dev-b",
+        "Bedroom",
+        DndState::on(reason::MANUAL, Some(now + 5)),
+        now,
+    );
+    assert!(for_display(settings.as_ref(), "dev-b", Lang::En, now)
+        .await
+        .is_none());
+    assert!(for_display(settings.as_ref(), "dev-b", Lang::En, now + 5)
+        .await
+        .is_some());
+
+    // Out of DND: spoken again.
+    dnd.report("dev-b", "Bedroom", DndState::off(), now);
+    assert!(for_display(settings.as_ref(), "dev-b", Lang::En, now)
+        .await
+        .is_some());
+
+    // The household quiet time silences it too.
+    dnd.set_quiet_time(Some(30), now);
+    assert!(for_display(settings.as_ref(), "dev-b", Lang::En, now)
+        .await
+        .is_none());
+    dnd.set_quiet_time(None, now);
+    assert!(for_display(settings.as_ref(), "dev-b", Lang::En, now)
+        .await
+        .is_some());
+
+    // Only an `alert` passes DND, and the briefing never asks as one.
+    assert_ne!(GATE_PRIORITY, "alert");
+}

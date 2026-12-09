@@ -207,7 +207,8 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                 }
             }
             // device → orchestrator: an alarm was stopped and wants its morning briefing
-            // (issue #212): build the templated briefing and stream it back the same way.
+            // (issue #212): build the templated briefing and stream it back the same way —
+            // unless the display is in do-not-disturb (issue #213), when it is skipped.
             Some(ev) if ev.event_type == types::BRIEFING => {
                 let device_id = ev
                     .data
@@ -217,16 +218,33 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
                     .to_string();
                 // No turn precedes it, so it speaks the household's default language.
                 let lang = pipeline.default_lang();
-                let text =
-                    crate::timer::briefing::build(services.settings().as_ref(), &device_id, lang)
-                        .await;
-                log::info!(
-                    "[{}] briefing for {device_id:?} ({lang}): {text:?}",
-                    peer_str(peer.as_ref())
-                );
-                pipeline
-                    .announce_in(&mut device, connector, &text, Some(lang))
-                    .await?;
+                let now_ms = crate::clock::now_millis() as i64;
+                match crate::timer::briefing::for_display(
+                    services.settings().as_ref(),
+                    &device_id,
+                    lang,
+                    now_ms,
+                )
+                .await
+                {
+                    Some(text) => {
+                        log::info!(
+                            "[{}] briefing for {device_id:?} ({lang}): {text:?}",
+                            peer_str(peer.as_ref())
+                        );
+                        pipeline
+                            .announce_in(&mut device, connector, &text, Some(lang))
+                            .await?;
+                    }
+                    // A bare `audio-stop` ends the display's wait at once: no audio, so
+                    // it plays nothing.
+                    None => {
+                        let (_reader, writer) = device.split_mut();
+                        let _ =
+                            protocol::write_event(writer, &protocol::WyomingEvent::audio_stop(0))
+                                .await;
+                    }
+                }
             }
             // device → orchestrator: open the persistent proactive-notification
             // channel (Approach A). We register it and then hold the socket open,

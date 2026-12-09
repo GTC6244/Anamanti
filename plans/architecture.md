@@ -86,9 +86,10 @@ predictable memory use and no GC pauses under the 1 GB limit.
 - **Audio Playback** — `cpal`/`oboe` output stream that plays returned TTS audio
   frames. Symmetric with capture; keeps all audio in one layer. Spoken replies are queued
   with a **reply gain** (`audio::playback::reply_gain`, set from Dart by the FRB
-  `set_reply_gain`); the display lowers it to 0.35 during sleep hours (issue #211). Timer
-  bells and the alarm briefing use the plain `submit_pcm`, and alarm tones
-  `submit_pcm_scaled` with their own gentle-wake gain; none of them take the reply gain.
+  `set_reply_gain`); the display lowers it to 0.35 during sleep hours (issue #211). The alarm's
+  morning briefing takes the reply gain too. Timer bells and the "Time's up" use the plain
+  `submit_pcm`, and alarm tones `submit_pcm_scaled` with their own gentle-wake gain;
+  none of them take the reply gain.
 - **Camera proximity sensor** (Android) — the front camera doubles as a proximity
   sensor. A thin Kotlin `CameraBridge` shim (twin of the `AudioRecord` `MicBridge`)
   opens the camera via Camera2 at 176×144 / ~5 fps and pushes packed luma frames over
@@ -671,7 +672,8 @@ predictable memory use and no GC pauses under the 1 GB limit.
   music control's `alarm_start` / `alarm_stop` ("Play my music": Spotify resume or the
   radio on the household speakers, the tone after 10 s without it). After a stop an alarm
   with a briefing sends **`anamanti-briefing`** and plays the templated reply audio, like
-  `anamanti-speak`. Voice: the `set_alarm` / `list_alarms` / `cancel_alarm` /
+  `anamanti-speak` (at the reply gain). The Core asks `DndService::speech_gate` first and,
+  while the display is in DND, skips the briefing (a bare `audio-stop`, nothing spoken). Voice: the `set_alarm` / `list_alarms` / `cancel_alarm` /
   `skip_next_alarm` / `pause_alarms_until` tools, and the zero-model alarm fast path
   (`orchestrator/alarm.rs`) for "snooze" / "stop" while one rings.
 - **`anamanti-speak`** (device → Anamanti Core): a project-local frame (`data.text`)
@@ -916,7 +918,8 @@ mDNS + `instance_id` pin the voice path uses):
   fallback: until the Core sends `anamanti-quiet-time` (a Core older than #213 never
   does), the display holds non-`alert` banners itself while in DND. The wake word is **not** part of DND: it follows the display's own
   wake setting (#206), whose *Off during meetings* reads the same meeting signal
-  (`AssistantState.inMeeting`). **Spoken pushes** (spoken notifications, display-to-display
+  (`AssistantState.inMeeting`). **Spoken pushes** (the alarm's morning briefing — skipped
+  in DND, `timer::briefing::for_display`; later spoken notifications and display-to-display
   announcements — #214) must call `DndService::speech_gate(device_id, priority, lang, now)`
   first: `Busy { message }` carries a speakable refusal ("Office is in do-not-disturb.", en
   / pt-BR / fr-CA via `lang::phrases::dnd_busy`). Voice: the always-on `do_not_disturb` tool

@@ -60,6 +60,10 @@ Notes:
 - Settings files saved before a field existed: `sleepDarkOff` and `calendarMeetings` take
   the saved room's default; `wakeWordMode`, `idleScreen` and sleep hours take the global
   default (Always on, Photos, off).
+- Every `AppSettings` field takes part in `==`/`hashCode`: Settings skips a commit that
+  compares equal to the last one (`SettingsController._commitLocal`), so a field left out
+  is never saved or applied (this once hit *Calendar events are meetings*).
+  `test/app_settings_test.dart` fails if a saved field is left out.
 
 ## 3. Sleep hours (#211)
 
@@ -81,7 +85,7 @@ Notes:
   | Banners | held on the Core: sleep hours put the display in DND (§6); `alert` still shows |
   | Update banner | hidden |
   | Listening ring | hidden; a voice turn shows at the peek backlight |
-  | Spoken replies | played at `kSleepReplyGain` 0.35; timer bells and alarms are not lowered |
+  | Spoken replies | played at `kSleepReplyGain` 0.35 (the alarm's morning briefing too); timer bells and alarms are not lowered |
   | Audible cues | none exist (there is no wake chime), so nothing to mute |
   | Photo slideshow | paused while the screen is hidden (`photosHidden`) |
   | Wake word | only if its mode is *Off during sleep hours* (§4) |
@@ -172,7 +176,12 @@ Notes:
   Core speaks a templated briefing (time/date, weather, first 3 calendar items, the
   household's timer count, alarms still to come) in the household's `language.default`
   (en / pt-BR / fr-CA), not the language of the "stop". No LLM. Not after a snooze or a
-  30-min give-up. It is played at full volume and is not DND-gated.
+  30-min give-up. Before speaking, the Core asks the DND spoken-push gate
+  (`DndService::speech_gate`, §6, via `timer::briefing::for_display`): while the display is
+  in DND (its own, or the household quiet time) the briefing is **skipped** — the Core
+  answers with a bare `audio-stop`, so nothing plays and nothing is held for later. The
+  alarm itself has already rung. When it is spoken, it is played at the reply gain, so
+  0.35 during sleep hours (only reachable with DND turned off for the night).
 
 ## 6. Do not disturb (#213)
 
@@ -214,9 +223,11 @@ Notes:
   No real producer sends alerts yet (only the admin test notification).
 - **Timers:** the bell still rings; the spoken "Time's up" is skipped
   (`engine/dnd.rs::speaks_announcements`). Alarms have no spoken announcement and their
-  sound is unaffected; the optional morning briefing is not gated by DND.
+  sound is unaffected; the optional morning briefing is skipped (it goes through
+  `speech_gate`, below).
 - **Wake word:** untouched (its own setting, §4).
-- **Spoken-push gate** (no callers yet; for #214, spoken notifications, announcements):
+- **Spoken-push gate** (the alarm's morning briefing; later #214, spoken notifications,
+  announcements):
   `DndService::speech_gate(device_id, priority, lang, now_ms)` → `Allow` or
   `Busy { message, until_ms }` ("Office is in do-not-disturb.", localized via
   `lang::phrases::dnd_busy`). `alert` and displays that never reported are allowed.
@@ -236,7 +247,7 @@ Notes:
 
 | Situation | Result |
 |---|---|
-| Alarm rings during sleep hours + DND + mic paused in the dark | `alarmRinging` wakes the screen: sleep face and blackout end, the mic reopens, the backlight fades up (3 min, or the 10-min sunrise). Tone ramps up (gentle wake), no reply gain. The wake word listens if its mode is *Off during sleep hours* (still off for *Off* / a meeting / a muted mic). DND stays on: banners are still held, but a briefing after Stop is spoken. |
+| Alarm rings during sleep hours + DND + mic paused in the dark | `alarmRinging` wakes the screen: sleep face and blackout end, the mic reopens, the backlight fades up (3 min, or the 10-min sunrise). Tone ramps up (gentle wake), no reply gain. The wake word listens if its mode is *Off during sleep hours* (still off for *Off* / a meeting / a muted mic). DND stays on: banners are still held, and the morning briefing after Stop is skipped (the Core's `speech_gate`). |
 | `alert` banner at night (sleep hours, DND, dark) | Goes through the Core's hold, wakes the screen out of the sleep face (backlight fades up), so the mic reopens too. Other banners stay held. |
 | `info`/`reminder` banner at night | Held on the Core; one summary when sleep hours (DND) end. |
 | Touch during Blackout | Pointer-down: peek clock 10 s at 0.02, mic reopens (if paused). Hold 500 ms: a turn, shown at the peek backlight, ring hidden, reply at 0.35. Then back to Blackout. |
@@ -265,7 +276,7 @@ Notes:
 | `anamanti-alarms`, `anamanti-timers` | Core → display (timers channel) | the household lists |
 | `anamanti-alarm-actions`, `anamanti-timer-dismiss` | display → Core (timers) | snooze/stop, dismissals |
 | `anamanti-alarm-edit` → `anamanti-alarm-result` | display ↔ Core | Alarms screen edits |
-| `anamanti-briefing` | display → Core | morning briefing (answered with audio) |
+| `anamanti-briefing` | display → Core | morning briefing (answered with audio, or a bare `audio-stop` in DND) |
 
 **Display (Flutter)** — `anamanti-display/lib/`:
 
@@ -308,6 +319,3 @@ check at night"):
 - Reply gain 0.35 and the 3-min sunrise; gentle ramp, tones and briefings (pt-BR, fr-CA);
   "Play my music" with and without the Core.
 - DND end to end (held test notification, summary, alert, Core restart).
-- Suspected bug (found while writing this page, not yet fixed): `AppSettings.==` doesn't
-  compare `calendarMeetings`, so toggling only *Calendar events are meetings* may not be
-  saved or applied (`SettingsController._commitLocal` skips an "unchanged" commit).

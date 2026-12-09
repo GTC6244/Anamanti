@@ -1010,10 +1010,12 @@ Android toolchain again.
   `NotificationService` (`update_dnd`, `deliver_held*`, `requeue_undelivered`), which
   serializes it under its routing lock; the Core applies the household quiet time itself.
   An `alert` banner wakes the screen through `AssistantState.alertShowing`, like a ringing
-  alarm. **Anything that speaks on a display unprompted** (spoken
-  notifications, announcements from another display — #214) must first call
+  alarm. **Anything that speaks on a display unprompted** (the alarm's morning briefing,
+  `timer::briefing::for_display`; spoken notifications, announcements from another
+  display — #214) must first call
   `DndService::speech_gate(device_id, priority, lang, now)` and, on `Busy`, refuse with
-  its `message` (already localized). A new "stay quiet" input changes `resolveDnd`'s
+  its `message` (already localized) — or, with no one to answer (the briefing), skip
+  silently. A new "stay quiet" input changes `resolveDnd`'s
   inputs, never a feature's own check. DND never touches the wake word (that is #206's
   own setting).
 

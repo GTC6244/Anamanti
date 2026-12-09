@@ -135,7 +135,12 @@ off overnight.
    LLM; each source is bounded to 3 s and left out when off or slow. Like every spoken
    canned reply it comes from `lang::phrases` in en / pt-BR / fr-CA; with no turn behind
    it, it speaks the household's default language (`language.default`) with that
-   language's Piper voice (`Pipeline::announce_in`).
+   language's Piper voice (`Pipeline::announce_in`). It speaks unprompted, so the Core
+   first asks the do-not-disturb spoken-push gate (`DndService::speech_gate`, issue #213,
+   in `timer::briefing::for_display`): while the display is in DND (its own, or the
+   household quiet time) the briefing is skipped and the Core answers with a bare
+   `audio-stop` — the alarm still rang. The display plays it at the reply gain (lowered
+   during sleep hours), like any spoken reply.
 
 ### Design
 
@@ -162,7 +167,7 @@ off overnight.
   channel's `Outbound` can now carry several frames). Control round trips:
   `anamanti-alarm-edit` → `anamanti-alarm-result` (the Alarms screen) and the music
   control's `alarm_start` / `alarm_stop` actions. `anamanti-briefing` is answered with
-  audio like `anamanti-speak`.
+  audio like `anamanti-speak`, or with a bare `audio-stop` when the display is in DND.
 - **Voice.** Tools `set_alarm`, `list_alarms`, `cancel_alarm` (ids or label; a vague
   cancel of several asks which), `skip_next_alarm`, `pause_alarms_until` (a date; one-offs
   before it switch off). Snooze / stop of a **ringing** alarm is the zero-model **alarm
