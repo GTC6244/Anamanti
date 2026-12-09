@@ -2,7 +2,8 @@
 
 Status: **timers implemented 2026-12-05; alarms (issue #212) implemented 2026-12-09** — see
 [Alarms](#alarms-issue-212) below. Replaces the Phase-2 design in which each display
-owned its own timers and the Core only saw a per-turn summary.
+owned its own timers and the Core only saw a per-turn summary. How alarms interact with
+sleep hours, the wake word and do not disturb: [`DisplayModes.md`](./DisplayModes.md).
 
 ## Why
 
@@ -125,16 +126,23 @@ off overnight.
 6. **Gentle wake** (on by default): a tone starts at 12% volume and reaches full over
    45 s; a Spotify alarm starts at 10% Connect volume and steps back up to the listener's
    level (a snooze or stop before it gets there puts the listener's volume back). **Sunrise** (optional): from 10 minutes before the alarm the screen lifts out of
-   sleep hours and fades up (`kAlarmSunriseLead`, #211's sunrise ramp). The sound plays at
+   sleep hours and fades up over those 10 minutes (outside sleep hours it just wakes early) (`kAlarmSunriseLead`, #211's sunrise ramp). The sound plays at
    full volume during sleep hours (it doesn't use the reply gain).
 7. **Morning briefing** (optional, per alarm): after a stop the display asks the Core
    (`anamanti-briefing`) for a short **templated** briefing — the time and date, the
-   current weather (the System-1 weather line), the first three calendar items today, the
-   running timers, and the alarms still to come today (else this display's next alarm). No
+   current weather (the System-1 weather line), the first three calendar items today, how many
+   timers the household has running, and the alarms still to come today (else this display's next alarm). No
    LLM; each source is bounded to 3 s and left out when off or slow. Like every spoken
    canned reply it comes from `lang::phrases` in en / pt-BR / fr-CA; with no turn behind
    it, it speaks the household's default language (`language.default`) with that
-   language's Piper voice (`Pipeline::announce_in`).
+   language's Piper voice (`Pipeline::announce_in`). It speaks unprompted, so the Core
+   first asks the do-not-disturb spoken-push gate (`DndService::speech_gate_after_alarm`,
+   issue #213, in `timer::briefing::for_display`). A DND that is only the display's sleep
+   hours doesn't count (the alarm ended the night; a bedroom alarm is usually stopped
+   inside them). While the display is in a manual DND, a meeting or the household quiet
+   time the briefing is skipped and the Core answers with a bare `audio-stop` — the alarm
+   still rang. The display plays it at the reply gain (lowered
+   during sleep hours), like any spoken reply.
 
 ### Design
 
@@ -161,7 +169,7 @@ off overnight.
   channel's `Outbound` can now carry several frames). Control round trips:
   `anamanti-alarm-edit` → `anamanti-alarm-result` (the Alarms screen) and the music
   control's `alarm_start` / `alarm_stop` actions. `anamanti-briefing` is answered with
-  audio like `anamanti-speak`.
+  audio like `anamanti-speak`, or with a bare `audio-stop` when the display is in DND.
 - **Voice.** Tools `set_alarm`, `list_alarms`, `cancel_alarm` (ids or label; a vague
   cancel of several asks which), `skip_next_alarm`, `pause_alarms_until` (a date; one-offs
   before it switch off). Snooze / stop of a **ringing** alarm is the zero-model **alarm

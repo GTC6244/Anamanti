@@ -103,6 +103,9 @@ path + `show_camera`/`close_camera` → the `anamanti-camera` frame on the speak
 the device fetches the RTSP URL via `anamanti-get-camera-stream` and plays it through the
 **vendored, patched** `anamanti-display/third_party/video_player_android` in platform-view
 mode — see its `ANAMANTI_PATCHES.md` before upgrading `video_player`), and
+[`DisplayModes.md`](./plans/DisplayModes.md) (how the per-display modes fit together: the
+Room setting and its defaults, sleep hours, wake word / touch to talk, alarms and do not
+disturb, with a "what wins when" table), and
 [`TouchToTalkPlan.md`](./plans/TouchToTalkPlan.md) (touch to talk: a long-press / the mic
 button / a tap during a reply starts a turn through the same engine path as a wake
 detection, `wake: "touch"` on `audio-start`; the per-display wake-word switch that skips
@@ -966,8 +969,8 @@ Android toolchain again.
   field; Dart tests build events with `test/support/wake_word_events.dart`; outbound
   HTTP goes through `crate::http` (shared pool, mandatory timeout).
 - **Room mode + sleep hours (issue #211):** a display's room (`AppSettings.roomMode`,
-  sent as the optional `room_mode` on the notify hello; Core:
-  `NotificationService::devices_in_room`) and its sleep hours share **one** night window
+  sent as the optional `room_mode` on the notify hello; Core: `ConnectedDevice.room_mode`,
+  and `TimerService::display_room_seen` / `displays_in_room` for the alarm clock) and its sleep hours share **one** night window
   (`AppSettings.nightWindow`, also used by the covered-camera schedule). A feature that
   must stay quiet at night asks `AssistantController.inSleepHours` /
   `AssistantState.sleepActive`; a gentle wake-up calls
@@ -986,7 +989,7 @@ Android toolchain again.
   wake word goes through `Network::on_wake_word(WakeSource::…)` and `net::stamp_turn` —
   never a second turn path — so its `audio-start` differs only by `wake`. Whether the wake
   word listens is resolved once, in `AssistantState.wakeWordListening` (mode, meeting,
-  sleep hours, muted mic), and pushed to the engine by the controller; a feature that
+  sleep hours unless an alarm rings, muted mic, the Mute key), and pushed to the engine by the controller; a feature that
   needs the wake word quiet changes an input to that getter (e.g. the meeting signal,
   `AssistantState.inMeeting`, #213), never the engine flag directly. The same goes
   for closing the mic altogether: `AssistantState.micPaused` (= `lightsOut`: the "In
@@ -1007,10 +1010,14 @@ Android toolchain again.
   `NotificationService` (`update_dnd`, `deliver_held*`, `requeue_undelivered`), which
   serializes it under its routing lock; the Core applies the household quiet time itself.
   An `alert` banner wakes the screen through `AssistantState.alertShowing`, like a ringing
-  alarm. **Anything that speaks on a display unprompted** (spoken
-  notifications, announcements from another display — #214) must first call
+  alarm. **Anything that speaks on a display unprompted** (the alarm's morning briefing,
+  `timer::briefing::for_display`; spoken notifications, announcements from another
+  display — #214) must first call
   `DndService::speech_gate(device_id, priority, lang, now)` and, on `Busy`, refuse with
-  its `message` (already localized). A new "stay quiet" input changes `resolveDnd`'s
+  its `message` (already localized) — or, with no one to answer (the briefing), skip
+  silently. Speech that follows an alarm the listener just stopped (the briefing) uses
+  `speech_gate_after_alarm`, which also lets through a DND that is only sleep hours (the
+  alarm ended the night). A new "stay quiet" input changes `resolveDnd`'s
   inputs, never a feature's own check. DND never touches the wake word (that is #206's
   own setting).
 
@@ -1042,7 +1049,8 @@ Android toolchain again.
 - THINKING→SPEAKING: the Anamanti Core segments the LLM stream into sentences and
   synthesizes each with Piper as it forms (streaming TTS), coalesced into one
   device-facing audio stream; the device plays it via `cpal`/`oboe`.
-- Barge-in: wake-word scoring keeps running through THINKING/SPEAKING; a wake word
+- Barge-in: wake-word scoring keeps running through THINKING/SPEAKING (only while the
+  display's wake word is listening — with it off, issue #206, only a tap barges in); a wake word
   (or a touch, issue #206) flushes playback immediately + sends `anamanti-interrupt`
   (Anamanti Core aborts LLM+TTS) + starts a new turn. (AEC deferred — raise the wake-word threshold during
   SPEAKING to suppress self-triggers.)

@@ -804,6 +804,8 @@ class AppSettings {
     );
   }
 
+  // Every field must be in both [==] and [hashCode]: the settings screen drops a change
+  // that compares equal to what it last saved (`test/app_settings_test.dart` pins this).
   @override
   bool operator ==(Object other) =>
       other is AppSettings &&
@@ -817,6 +819,9 @@ class AppSettings {
       sleepStyle == other.sleepStyle &&
       sleepDarkOff == other.sleepDarkOff &&
       wakeWordMode == other.wakeWordMode &&
+      calendarMeetings == other.calendarMeetings &&
+      dndManual == other.dndManual &&
+      meetingManual == other.meetingManual &&
       wakeWord == other.wakeWord &&
       threshold == other.threshold &&
       activeThreshold == other.activeThreshold &&
@@ -919,6 +924,9 @@ class AppSettings {
         sleepStyle,
         sleepDarkOff,
         wakeWordMode,
+        calendarMeetings,
+        dndManual,
+        meetingManual,
       ),
     ),
   );

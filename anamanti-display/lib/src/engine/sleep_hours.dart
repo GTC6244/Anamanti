@@ -7,8 +7,9 @@
 //    lowest + an all-black screen) or shows a warm red clock ([SleepStyle.dimClock]);
 //  * camera motion is ignored — only a touch (a ~10 s very dim clock, [kSleepPeekFor])
 //    or a ringing alarm/timer lights the screen;
-//  * banners are held until sleep hours end, the listening ring is muted, and spoken
-//    replies play quieter ([kSleepReplyGain]);
+//  * the display is in do-not-disturb (issue #213: the Core holds banners and sends one
+//    summary when sleep hours end), the listening ring is muted, and spoken replies
+//    play quieter ([kSleepReplyGain]);
 //  * when they end (or an alarm rings) the backlight fades up over a few minutes
 //    ([SunriseRamp], [kSunriseDuration]) instead of jumping to full.
 //

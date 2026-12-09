@@ -282,7 +282,8 @@ pub mod types {
     /// device → orchestrator: speak the morning briefing after an alarm is stopped
     /// (data: `device_id`). The Core builds a short templated briefing (weather, the
     /// first calendar items, today's timers and alarms) and streams it back as audio on
-    /// the same socket, like [`SPEAK`].
+    /// the same socket, like [`SPEAK`] — or, while the display is in do-not-disturb for
+    /// anything but its sleep hours, just a bare `audio-stop` (nothing spoken).
     pub const BRIEFING: &str = "anamanti-briefing";
 
     /// device → orchestrator: synthesize `text` with Piper and stream the audio

@@ -51,9 +51,9 @@ const SUBMIT_PARK: Duration = Duration::from_millis(2);
 
 /// The gain applied to **spoken replies** (the assistant's TTS) as they are queued,
 /// stored as `f32` bits. `1.0` = unchanged. The display lowers it during sleep hours
-/// (`set_reply_gain`, issue #211) so a late-night answer doesn't wake the room; timer
-/// bells and alarm announcements are queued with [`PlaybackSink::submit_pcm`] and are
-/// never attenuated.
+/// (`set_reply_gain`, issue #211) so a late-night answer doesn't wake the room. The
+/// alarm's morning briefing takes it too; timer bells, the timer's "Time's up" and alarm
+/// tones are queued without it.
 static REPLY_GAIN_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0_f32
 
 /// Set the spoken-reply gain (clamped to `[0, 1]`; NaN = 1). Applies to replies queued

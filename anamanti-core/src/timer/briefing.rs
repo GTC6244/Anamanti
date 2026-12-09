@@ -9,6 +9,14 @@
 //! words come from [`crate::lang::phrases`] in en / pt-BR / fr-CA. No turn precedes a
 //! briefing, so it is spoken in the household's default language (`language.default`),
 //! with that language's Piper voice ([`crate::orchestrator::Pipeline::announce_in`]).
+//!
+//! **Do not disturb:** the briefing speaks unprompted, so [`for_display`] asks the
+//! spoken-push gate first, in its after-an-alarm form
+//! ([`crate::dnd::DndService::speech_gate_after_alarm`], issue #213). A DND that is only
+//! the display's sleep hours doesn't stop it: the alarm ended the night, and a bedroom
+//! alarm is usually stopped inside sleep hours. A manual DND, a meeting or the household
+//! quiet time skips it — the alarm itself still rang. Nothing is held for later, and no
+//! refusal is spoken (the only listener is the display that is in DND).
 
 use std::time::Duration;
 
@@ -16,6 +24,7 @@ use chrono::{DateTime, Local, TimeZone, Timelike};
 
 use super::TimerService;
 use crate::calendar::{CalEvent, TimeWindow};
+use crate::dnd::DndGate;
 use crate::lang::{phrases, Lang};
 use crate::settings::SharedSettings;
 use crate::weather::{ForecastWhen, WeatherReport};
@@ -27,7 +36,34 @@ pub const SOURCE_BUDGET: Duration = Duration::from_millis(3000);
 /// How many calendar items it reads out.
 pub const MAX_EVENTS: usize = 3;
 
+/// The priority the briefing asks the DND gate with: an ordinary spoken push, never an
+/// `alert`, so a manual DND, a meeting or the quiet time always silences it.
+pub const GATE_PRIORITY: &str = "info";
+
+/// The briefing to speak on display `device_id` after its alarm was stopped, or `None`
+/// when the display is in do-not-disturb at `now_ms` for anything but its sleep hours
+/// (the [`speech_gate_after_alarm`](crate::dnd::DndService::speech_gate_after_alarm)
+/// refused). Sources are only fetched when it will be spoken.
+pub async fn for_display(
+    settings: &SharedSettings,
+    device_id: &str,
+    lang: Lang,
+    now_ms: i64,
+) -> Option<String> {
+    match settings
+        .dnd()
+        .speech_gate_after_alarm(device_id, GATE_PRIORITY, lang, now_ms)
+    {
+        DndGate::Allow => Some(build(settings, device_id, lang).await),
+        DndGate::Busy { until_ms, .. } => {
+            log::info!("briefing for {device_id:?} skipped: do not disturb (until {until_ms:?})");
+            None
+        }
+    }
+}
+
 /// Gather the sources and compose the briefing for the display `device_id`, in `lang`.
+/// Doesn't check do-not-disturb — speak it through [`for_display`].
 pub async fn build(settings: &SharedSettings, device_id: &str, lang: Lang) -> String {
     let now = Local::now();
     let household = settings.household();
