@@ -8,6 +8,13 @@
 //    front of the display (and no turn is active), everything hides and only a
 //    large, dimmed, centered clock remains — a calm at-a-glance face. Someone
 //    approaching flips `userPresent` back and the full ambient screen returns.
+//  * **Clock face idle screen** (issue #211): when the idle screen is the clock
+//    (`AssistantState.clockIdle` — Settings → Display → Photos → Idle screen), the
+//    slideshow is blacked out and a large clock with the date and small status icons
+//    (temperature, the next calendar event if due soon, the next alarm) takes its place.
+//  * **Sleep hours** (issue #211): a top-most black layer (`AssistantState.sleepFace`)
+//    — fully black, or a warm red clock, or the brief very dim clock after a touch.
+//    The listening ring is muted and banners wait while sleep hours are on.
 //
 // The screen is driven by two [ChangeNotifier]s — [AssistantController] for the
 // voice turn (and proximity presence) and [SlideshowController] for the idle
@@ -18,6 +25,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'package:anamanti_display/src/engine/agenda_data.dart';
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
 import 'package:anamanti_display/src/engine/notification_controller.dart';
 import 'package:anamanti_display/src/engine/update_controller.dart';
@@ -136,6 +144,12 @@ class AmbientScreen extends StatelessWidget {
             // brightness always agree (equivalent to `!userPresent && !active &&
             // !modeActive`).
             final offMode = !state.screenAwake;
+            // Sleep hours (issue #211): what the top-most sleep layer shows, if anything.
+            final sleepFace = state.sleepFace;
+            final sleeping = sleepFace != SleepFace.none;
+            // The clock face is the idle screen (bedroom / clock-by-night).
+            final clockIdle = state.clockIdle;
+            final clockStatus = clockIdle ? _ClockStatus.of(state) : null;
             // The compact music control overlay rides the ambient screen when a track is
             // playing, no full music screen is up, no Core mode is up, no turn is active,
             // and someone is present.
@@ -149,7 +163,9 @@ class AmbientScreen extends StatelessWidget {
             // or follow-up listen fired, through end-of-speech). Shows the big glowing
             // blue ring, which reacts to the live mic level. Suppressed when the user
             // has turned the ring off in settings.
-            final listening = state.listening && listeningRingEnabled;
+            // Muted during sleep hours: no bright ring in a dark bedroom.
+            final listening =
+                state.listening && listeningRingEnabled && !state.sleepActive;
             // Timers: which of the two linked timer widgets shows is resolved in one
             // place by `effectiveTimerDisplay` ([TimerDisplayStyle]) — full screen while
             // idle, the compact chip row while a turn or any full-screen mode covers the
@@ -169,7 +185,16 @@ class AmbientScreen extends StatelessWidget {
             // screen-filling idle timers — and not in away mode. Partial overlays
             // (the compact music bar, the listening ring, banners) never block it.
             final fullScreenWidget = active || modeActive || fullTimersVisible;
-            final showSettings = touched && !fullScreenWidget && !offMode;
+            final showSettings =
+                touched && !fullScreenWidget && !offMode && !sleeping;
+            // The awake clock face (the clock idle screen while someone is here). Yields
+            // like the small idle clock does: to a turn, a mode, and the big timers.
+            final clockFaceVisible =
+                clockIdle &&
+                !offMode &&
+                !active &&
+                !modeActive &&
+                state.timers.isEmpty;
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -179,11 +204,15 @@ class AmbientScreen extends StatelessWidget {
                   fitPhotoWhole: fitPhotoWhole,
                 ),
 
-                // Away mode blacks out the slideshow so only the big clock remains.
+                // Away mode blacks out the slideshow so only the big clock remains; so
+                // does the clock idle screen (photos off).
                 IgnorePointer(
                   child: AnimatedContainer(
+                    key: const Key('photo-blackout'),
                     duration: const Duration(milliseconds: 500),
-                    color: Colors.black.withValues(alpha: offMode ? 1.0 : 0.0),
+                    color: Colors.black.withValues(
+                      alpha: offMode || clockIdle ? 1.0 : 0.0,
+                    ),
                   ),
                 ),
 
@@ -425,6 +454,7 @@ class AmbientScreen extends StatelessWidget {
                         opacity:
                             (active ||
                                 offMode ||
+                                clockIdle ||
                                 modeActive ||
                                 state.timers.isNotEmpty)
                             ? 0
@@ -474,7 +504,28 @@ class AmbientScreen extends StatelessWidget {
                     key: const Key('away-face'),
                     opacity: offMode ? 1 : 0,
                     duration: const Duration(milliseconds: 500),
-                    child: const Center(child: _AmbientClock(large: true)),
+                    child: Center(
+                      child: _AmbientClock(large: true, status: clockStatus),
+                    ),
+                  ),
+                ),
+
+                // Clock face idle screen (issue #211): the big clock with the date and
+                // the status icons, at full strength while someone is here.
+                IgnorePointer(
+                  child: AnimatedOpacity(
+                    key: const Key('clock-face'),
+                    opacity: clockFaceVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 400),
+                    child: clockIdle
+                        ? Center(
+                            child: _AmbientClock(
+                              large: true,
+                              alpha: 0.92,
+                              status: clockStatus,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
                   ),
                 ),
 
@@ -515,7 +566,8 @@ class AmbientScreen extends StatelessWidget {
                 // Proactive notification banner, top layer so it sits above the
                 // conversation and clock. Rebuilds independently on its own controller,
                 // and shows even in away mode (an alert should draw attention).
-                if (notifications != null)
+                // Held during sleep hours (the controller queues them; see main.dart).
+                if (notifications != null && !state.sleepActive)
                   ListenableBuilder(
                     listenable: notifications!,
                     builder: (context, _) {
@@ -535,7 +587,7 @@ class AmbientScreen extends StatelessWidget {
 
                 // Update banner, top-most. Rebuilds on its own controller; shows an
                 // "update available" prompt and the download/install progress.
-                if (updates != null)
+                if (updates != null && !state.sleepActive)
                   ListenableBuilder(
                     listenable: updates!,
                     builder: (context, _) {
@@ -588,6 +640,65 @@ class AmbientScreen extends StatelessWidget {
                           onDismiss: assistant.dismissTimer,
                         ),
                       ),
+                    ),
+                  ),
+                ),
+
+                // Sleep hours (issue #211), above everything: fully black, the warm red
+                // clock, or — after a touch — the very dim clock that fades back. It takes
+                // touches (so a tap in the dark can't press anything underneath); the app
+                // shell still sees them and starts the peek. The peek also shows a dim
+                // settings button, so sleep hours (or wrong night hours) can always be
+                // changed without waiting for morning.
+                IgnorePointer(
+                  ignoring: !sleeping,
+                  child: AnimatedOpacity(
+                    key: const Key('sleep-overlay'),
+                    opacity: sleeping ? 1 : 0,
+                    duration: const Duration(milliseconds: 800),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        AbsorbPointer(
+                          child: ColoredBox(
+                            color: Colors.black,
+                            child: AnimatedOpacity(
+                              key: const Key('sleep-clock'),
+                              opacity:
+                                  sleepFace == SleepFace.dimClock ||
+                                      sleepFace == SleepFace.peek
+                                  ? 1
+                                  : 0,
+                              duration: const Duration(milliseconds: 1200),
+                              child: Center(
+                                child: _AmbientClock(
+                                  large: true,
+                                  color: kSleepClockColor,
+                                  alpha: sleepFace == SleepFace.peek
+                                      ? 0.55
+                                      : 0.35,
+                                  showDate: false,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (onOpenSettings != null &&
+                            sleepFace == SleepFace.peek)
+                          Positioned(
+                            left: 12,
+                            top: 10,
+                            child: IconButton(
+                              key: const Key('sleep-open-settings'),
+                              tooltip: 'Settings',
+                              onPressed: onOpenSettings,
+                              icon: Icon(
+                                Icons.settings,
+                                color: kSleepClockColor.withValues(alpha: 0.55),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -644,14 +755,51 @@ class _TouchRevealState extends State<_TouchReveal> {
   }
 }
 
-/// A minimal ticking clock for the idle screen. In [large] mode it renders as the
-/// big, dimmed, centered away-mode face (time only); otherwise it's the small
-/// bottom-left idle clock (time + the weather chip).
-class _AmbientClock extends StatefulWidget {
-  const _AmbientClock({this.large = false, this.weather});
+/// The warm red used for the clock during sleep hours (gentle on night vision).
+const Color kSleepClockColor = Color(0xFFFF3D1F);
 
-  /// Render the large centered away-mode variant (dimmed, time only).
+/// What the clock face's status row shows; each slot is hidden when empty.
+class _ClockStatus {
+  const _ClockStatus({this.weather, this.nextEvent, this.nextAlarm});
+
+  factory _ClockStatus.of(AssistantState state) => _ClockStatus(
+    weather: state.weatherCurrent,
+    nextEvent: state.nextEvent,
+    nextAlarm: state.nextAlarm,
+  );
+
+  final WeatherData? weather;
+  final AgendaEvent? nextEvent;
+  final DateTime? nextAlarm;
+}
+
+/// A minimal ticking clock for the idle screen. In [large] mode it renders as the
+/// big centered face (the dimmed away-mode clock, the clock idle screen, or the sleep
+/// clock) — time, date unless [showDate] is off, and the [status] row when given;
+/// otherwise it's the small bottom-left idle clock (time + the weather chip).
+class _AmbientClock extends StatefulWidget {
+  const _AmbientClock({
+    this.large = false,
+    this.weather,
+    this.status,
+    this.color = Colors.white,
+    this.alpha = 0.5,
+    this.showDate = true,
+  });
+
+  /// Render the large centered variant.
   final bool large;
+
+  /// The large variant's status icons (temperature, next event, next alarm), or null
+  /// for none (the classic away face).
+  final _ClockStatus? status;
+
+  /// The large variant's text colour and opacity (white at 0.5 = the away face).
+  final Color color;
+  final double alpha;
+
+  /// Whether the large variant shows the date under the time.
+  final bool showDate;
 
   /// Current ambient conditions for the small icon + temperature beside the time
   /// (idle variant only). `null` hides the indicator (weather off / not yet fetched).
@@ -698,8 +846,13 @@ class _AmbientClockState extends State<_AmbientClock> {
       builder: (context, snap) {
         final now = snap.data ?? DateTime.now();
         if (widget.large) {
-          // Away-mode face: big and dimmed. FittedBox guards the widest times
-          // ("12:00 PM") against overflow on the 8-inch panel.
+          // The big face. FittedBox guards the widest times ("12:00 PM") against
+          // overflow on the 8-inch panel.
+          final ink = widget.color.withValues(alpha: widget.alpha);
+          final status = widget.status;
+          final statusItems = status == null
+              ? const <Widget>[]
+              : _statusItems(status, now, ink);
           return FittedBox(
             fit: BoxFit.scaleDown,
             child: Padding(
@@ -710,21 +863,36 @@ class _AmbientClockState extends State<_AmbientClock> {
                   Text(
                     _fmt(now),
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.5),
+                      color: ink,
                       fontSize: 168,
                       fontWeight: FontWeight.w200,
                       letterSpacing: 2.0,
                     ),
                   ),
-                  Text(
-                    _fmtDate(now),
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.5),
-                      fontSize: 48,
-                      fontWeight: FontWeight.w200,
-                      letterSpacing: 2.0,
+                  if (widget.showDate)
+                    Text(
+                      _fmtDate(now),
+                      style: TextStyle(
+                        color: ink,
+                        fontSize: 48,
+                        fontWeight: FontWeight.w200,
+                        letterSpacing: 2.0,
+                      ),
                     ),
-                  ),
+                  if (statusItems.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 20),
+                      child: Row(
+                        key: const Key('clock-status'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < statusItems.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 36),
+                            statusItems[i],
+                          ],
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -764,6 +932,50 @@ class _AmbientClockState extends State<_AmbientClock> {
         );
       },
     );
+  }
+
+  /// The clock face's status icons: the next alarm, the current temperature, and the
+  /// next calendar event if it starts soon. Empty slots are left out.
+  List<Widget> _statusItems(_ClockStatus status, DateTime now, Color ink) {
+    final style = TextStyle(
+      color: ink,
+      fontSize: 34,
+      fontWeight: FontWeight.w300,
+    );
+    Widget item(Key key, IconData icon, String text) => Row(
+      key: key,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 34, color: ink),
+        const SizedBox(width: 10),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Text(text, style: style, overflow: TextOverflow.ellipsis),
+        ),
+      ],
+    );
+    final alarm = status.nextAlarm;
+    final weather = status.weather;
+    final event = status.nextEvent;
+    return [
+      if (alarm != null && alarm.isAfter(now))
+        item(const Key('clock-status-alarm'), Icons.alarm, _fmt(alarm)),
+      if (weather != null)
+        item(
+          const Key('clock-status-weather'),
+          weatherIcon(
+            weather.current.weatherCode,
+            isDay: weather.current.isDay,
+          ),
+          '${weather.current.temp}${weather.unitSuffix}',
+        ),
+      if (event != null && event.isSoon(now))
+        item(
+          const Key('clock-status-event'),
+          Icons.event,
+          '${_fmt(event.start)} ${event.title}',
+        ),
+    ];
   }
 
   /// The small weather indicator beside the time: a condition icon + current

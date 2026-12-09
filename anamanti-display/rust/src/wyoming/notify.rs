@@ -56,22 +56,24 @@ impl Notification {
 /// Run the persistent notify channel until `running` is cleared or the consumer goes
 /// away (see [`push_channel::run`]). Each decoded notification is handed to
 /// `on_notification`.
+#[allow(clippy::too_many_arguments)]
 pub async fn run<F>(
     cache: &EndpointCache,
     discovery_timeout: Duration,
     orchestrator_key: Option<String>,
     device_id: String,
     device_name: String,
+    room_mode: String,
     running: Arc<AtomicBool>,
     on_notification: F,
 ) where
     F: FnMut(Notification) -> bool,
 {
     // `instance_id` is left empty — the orchestrator only needs the role + device id +
-    // friendly name.
+    // friendly name, plus this display's room mode (optional; e.g. "bedroom").
     let channel = Channel {
         label: "notify",
-        hello: WyomingEvent::hello(device_id, "", device_name),
+        hello: WyomingEvent::hello(device_id, "", device_name).with_room_mode(&room_mode),
         outbound: None,
     };
     push_channel::run(

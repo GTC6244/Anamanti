@@ -434,6 +434,26 @@ forget the one-sample clusters. Code options, highest impact first:
 - [ ] Persist a last-known copy of Anamanti Core settings on the device for display
       while the Mac is offline.
 
+## 6b-bedroom. Bedroom mode: clock face + sleep hours (issue #211, built 2026-12-09)
+
+Room mode (Kitchen/Office/Bedroom, sent as `room_mode` on the notify hello), the clock
+face idle screen (time, date, temperature, next event within 3 h via the new
+`anamanti-agenda` push, next-alarm slot), and per-display sleep hours (blackout / dim red
+clock, motion ignored, 10 s touch peek, held banners, muted ring, reply gain 0.35,
+3-minute sunrise). See `DisplayUI.md` §5 and the Plan.MD decision row.
+
+- [ ] **Verify darkness on the Echo Show**: the app keeps `FLAG_KEEP_SCREEN_ON` (the mic
+      dies if the screen sleeps), so blackout is window brightness `0.0`
+      (`BRIGHTNESS_OVERRIDE_OFF`) + an all-black frame. In a pitch-dark room, check with
+      a phone camera at night exposure whether the LCD backlight still glows, and read
+      `/sys/class/backlight/*/brightness` during blackout. If it still glows, the next
+      step is a mic foreground service so the screen can really switch off.
+- [ ] Check the reply gain (0.35) and the 3-minute sunrise feel right in a bedroom.
+- [ ] Alarm clock (#212) fills `AssistantController.setNextAlarm` and calls
+      `ScreenBrightnessController.startSunrise`; DND (#213) reads
+      `AssistantController.inSleepHours`; the Core finds the bedroom display with
+      `NotificationService::devices_in_room("bedroom")`.
+
 ## 6a. Proactive notifications (Approach A — shipped visual-only 2026-09-23)
 
 The Anamanti Core can push visual notifications to the display over a persistent,

@@ -948,6 +948,16 @@ Android toolchain again.
   on a `WakeWordEvent` rides the existing `recipe_action` carrier rather than a new FRB
   field; Dart tests build events with `test/support/wake_word_events.dart`; outbound
   HTTP goes through `crate::http` (shared pool, mandatory timeout).
+- **Room mode + sleep hours (issue #211):** a display's room (`AppSettings.roomMode`,
+  sent as the optional `room_mode` on the notify hello; Core:
+  `NotificationService::devices_in_room`) and its sleep hours share **one** night window
+  (`AppSettings.nightWindow`, also used by the covered-camera schedule). A feature that
+  must stay quiet at night asks `AssistantController.inSleepHours` /
+  `AssistantState.sleepActive`; a gentle wake-up calls
+  `ScreenBrightnessController.startSunrise()`. Never re-derive "is it night" or re-light
+  the screen from camera presence during sleep hours — `effectivePresent` and
+  `sleepFace` already resolve it. The screen never truly sleeps (`FLAG_KEEP_SCREEN_ON`
+  keeps the mic alive), so "dark" means the lowest backlight + a black frame.
 
 ## Working agreements for agents
 

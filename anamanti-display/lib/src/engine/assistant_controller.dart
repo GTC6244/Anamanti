@@ -22,11 +22,14 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'package:anamanti_display/src/engine/agenda_data.dart';
 import 'package:anamanti_display/src/engine/camera_session.dart';
 import 'package:anamanti_display/src/engine/recipe_data.dart';
 import 'package:anamanti_display/src/engine/place_data.dart';
 import 'package:anamanti_display/src/engine/music_data.dart';
 import 'package:anamanti_display/src/engine/night_schedule.dart';
+import 'package:anamanti_display/src/engine/room_mode.dart';
+import 'package:anamanti_display/src/engine/sleep_hours.dart';
 import 'package:anamanti_display/src/engine/weather_data.dart';
 import 'package:anamanti_display/src/rust/api/engine.dart';
 import 'package:anamanti_display/src/rust/api/settings.dart' show CameraStream;
@@ -173,6 +176,23 @@ enum TimerDisplayStyle {
   static const defaultStyle = TimerDisplayStyle.fullscreen;
 }
 
+/// What sleep hours put on the idle screen (issue #211), resolved in one place by
+/// [AssistantState.sleepFace]. [none] whenever sleep hours aren't active or something
+/// the user started (a voice turn, a mode) or a ringing alarm/timer is on screen.
+enum SleepFace {
+  /// Sleep hours don't change the screen right now.
+  none,
+
+  /// Fully black (lowest backlight, nothing drawn).
+  blackout,
+
+  /// A warm red clock at the lowest backlight.
+  dimClock,
+
+  /// The brief very dim clock after a touch ([kSleepPeekFor]).
+  peek,
+}
+
 /// Where the current voice turn is, from the UI's point of view.
 enum TurnPhase {
   /// No active turn — the ambient/idle screen (slideshow) is showing.
@@ -270,6 +290,12 @@ class AssistantState {
     this.cameraCovered = false,
     this.coveredMode = CoveredCameraMode.clock,
     this.scheduledNight = false,
+    this.sleepHoursEnabled = false,
+    this.sleepStyle = SleepStyle.defaultStyle,
+    this.sleepPeek = false,
+    this.idleScreen = IdleScreen.photos,
+    this.nextEvent,
+    this.nextAlarm,
     this.followUp = false,
     this.recipe,
     this.weather,
@@ -397,6 +423,57 @@ class AssistantState {
   /// while the camera is covered in [CoveredCameraMode.schedule].
   final bool scheduledNight;
 
+  /// Whether this display has sleep hours turned on (Settings → Display → Night).
+  final bool sleepHoursEnabled;
+
+  /// What the screen shows during sleep hours.
+  final SleepStyle sleepStyle;
+
+  /// Whether a touch during sleep hours is showing the brief very dim clock.
+  final bool sleepPeek;
+
+  /// What the idle screen shows (photos / clock face / photos by day, clock by night).
+  final IdleScreen idleScreen;
+
+  /// The household's next calendar event (from the Core's agenda push), or `null`. The
+  /// clock face shows it only while it [AgendaEvent.isSoon].
+  final AgendaEvent? nextEvent;
+
+  /// When the next alarm on this display rings, for the clock face's alarm slot, or
+  /// `null` (hidden). Filled in by the alarm clock (#212) via
+  /// [AssistantController.setNextAlarm].
+  final DateTime? nextAlarm;
+
+  /// Whether sleep hours are in effect right now: turned on, and inside the night
+  /// window. The reusable "is it sleep hours?" answer (do-not-disturb, #213, reads it
+  /// through [AssistantController.inSleepHours]).
+  bool get sleepActive => sleepHoursEnabled && scheduledNight;
+
+  /// Whether a timer/alarm is ringing on this display (a finished timer). A ringing
+  /// alarm always lights the screen, also during sleep hours.
+  bool get alarmRinging => timers.any((t) => t.finished);
+
+  /// Whether the idle screen is the clock face right now ([idleScreen] resolved against
+  /// the night window).
+  bool get clockIdle => idleScreen.showsClock(night: scheduledNight);
+
+  /// Whether the photo slideshow is fully hidden — by the clock face idle screen or a
+  /// sleep-hours face — so the app shell pauses its auto-advance (no photo downloads
+  /// nobody sees).
+  bool get photosHidden => clockIdle || sleepFace != SleepFace.none;
+
+  /// What sleep hours put on screen — the single source of truth for the sleep overlay
+  /// in [AmbientScreen] and the sleep backlight in the app shell. Nothing while sleep
+  /// hours are off, or while the screen is awake for a reason that survives sleep hours
+  /// (a voice turn, a mode, a ringing alarm — camera motion never counts then).
+  SleepFace get sleepFace {
+    if (!sleepActive || screenAwake) return SleepFace.none;
+    if (sleepPeek) return SleepFace.peek;
+    return sleepStyle == SleepStyle.dimClock
+        ? SleepFace.dimClock
+        : SleepFace.blackout;
+  }
+
   /// The covered camera is being overridden by the day/night schedule.
   bool get _scheduleOverrides =>
       cameraCovered && coveredMode == CoveredCameraMode.schedule;
@@ -404,9 +481,13 @@ class AssistantState {
   /// Presence as the screen should treat it: the camera's [userPresent], except that a
   /// covered camera on the day/night schedule counts as "someone's here" by day (the
   /// camera can't see anyone, so the screen stays awake) and defers to [userPresent]
-  /// (voice/touch activity) at night.
-  bool get effectivePresent =>
-      userPresent || (_scheduleOverrides && !scheduledNight);
+  /// (voice/touch activity) at night. During sleep hours nobody counts as present:
+  /// rolling over or a partner getting up must not light the screen (a touch shows
+  /// [sleepPeek] instead).
+  bool get effectivePresent {
+    if (sleepActive) return false;
+    return userPresent || (_scheduleOverrides && !scheduledNight);
+  }
 
   /// Whether the room should be treated as dark for night dimming: the lux sensor's
   /// [roomDark], or — for a covered camera on the schedule — the night window.
@@ -556,7 +637,8 @@ class AssistantState {
   /// The single source of truth for which timer widget shows ([TimerDisplayStyle]).
   TimerDisplayStyle? get effectiveTimerDisplay {
     if (timers.isEmpty || !screenAwake) return null;
-    final covered = (displayActive && !timerSpotlight) ||
+    final covered =
+        (displayActive && !timerSpotlight) ||
         recipeActive ||
         weatherActive ||
         placeActive ||
@@ -590,9 +672,11 @@ class AssistantState {
   /// ([AmbientScreen]) and driving the backlight ([ScreenBrightnessController]): a
   /// wake from *any* of these causes must brighten the screen to full, not just a
   /// camera-presence flip. (Historically the backlight tracked only [userPresent],
-  /// so a turn/mode that woke the display left the backlight stuck dim.)
+  /// so a turn/mode that woke the display left the backlight stuck dim.) A ringing
+  /// alarm/timer ([alarmRinging]) also wakes it, so the ringing timer is on screen.
   bool get screenAwake =>
       effectivePresent ||
+      alarmRinging ||
       displayActive ||
       recipeActive ||
       weatherActive ||
@@ -627,6 +711,14 @@ class AssistantState {
     bool? cameraCovered,
     CoveredCameraMode? coveredMode,
     bool? scheduledNight,
+    bool? sleepHoursEnabled,
+    SleepStyle? sleepStyle,
+    bool? sleepPeek,
+    IdleScreen? idleScreen,
+    AgendaEvent? nextEvent,
+    bool clearNextEvent = false,
+    DateTime? nextAlarm,
+    bool clearNextAlarm = false,
     bool? followUp,
     RecipeData? recipe,
     bool clearRecipe = false,
@@ -677,6 +769,12 @@ class AssistantState {
       cameraCovered: cameraCovered ?? this.cameraCovered,
       coveredMode: coveredMode ?? this.coveredMode,
       scheduledNight: scheduledNight ?? this.scheduledNight,
+      sleepHoursEnabled: sleepHoursEnabled ?? this.sleepHoursEnabled,
+      sleepStyle: sleepStyle ?? this.sleepStyle,
+      sleepPeek: sleepPeek ?? this.sleepPeek,
+      idleScreen: idleScreen ?? this.idleScreen,
+      nextEvent: clearNextEvent ? null : (nextEvent ?? this.nextEvent),
+      nextAlarm: clearNextAlarm ? null : (nextAlarm ?? this.nextAlarm),
       followUp: followUp ?? this.followUp,
       recipe: clearRecipe ? null : (recipe ?? this.recipe),
       weather: clearWeather ? null : (weather ?? this.weather),
@@ -715,6 +813,7 @@ class AssistantController extends ChangeNotifier {
     Duration weatherAutoClose = const Duration(seconds: 60),
     Duration placeAutoClose = const Duration(minutes: 5),
     Duration cameraAutoClose = const Duration(seconds: 60),
+    Duration sleepPeekFor = kSleepPeekFor,
     RecipeContextSink? setRecipeContext,
     WeatherContextSink? setWeatherContext,
     PlaceContextSink? setPlaceContext,
@@ -731,6 +830,7 @@ class AssistantController extends ChangeNotifier {
        _weatherAutoClose = weatherAutoClose,
        _placeAutoClose = placeAutoClose,
        _cameraAutoClose = cameraAutoClose,
+       _sleepPeekFor = sleepPeekFor,
        _setRecipeContext = setRecipeContext,
        _setWeatherContext = setWeatherContext,
        _setPlaceContext = setPlaceContext,
@@ -842,6 +942,9 @@ class AssistantController extends ChangeNotifier {
   /// full-screen widget replaces it.
   final Duration _cameraAutoClose;
   Timer? _cameraAutoCloseTimer;
+
+  /// How long a touch during sleep hours shows the dim clock ([kSleepPeekFor]).
+  final Duration _sleepPeekFor;
 
   /// Monotonic open counter for [CameraSession.seq] (drops stale stream fetches).
   int _cameraSeq = 0;
@@ -1166,6 +1269,7 @@ class AssistantController extends ChangeNotifier {
             scheduledNight: _nightWindow.isNight(_clock()),
           ),
         );
+        if (!_state.sleepActive) _endSleepPeek();
       case WakeWordEventKind.showRecipe:
         // The orchestrator pushed a parsed recipe; open recipe mode on the Overview
         // tab. A payload that fails to parse is ignored (recipe stays as it was)
@@ -1822,36 +1926,122 @@ class AssistantController extends ChangeNotifier {
     return music.withVolume(pending);
   }
 
-  /// Mirror the latest global font scale (from [AppSettings.fontScale]) after the app
-  /// shell applies a voice adjustment, and re-push the font context so the next turn
-  /// reports the new value (and whether it is now at the min/max bound).
   /// Live-apply the "when the camera is covered" setting: [mode] and the daily night
-  /// [window]. In [CoveredCameraMode.schedule] a once-a-minute tick keeps
-  /// [AssistantState.scheduledNight] current so the screen dims/wakes at the window's
-  /// edges even with no engine events. Safe to call any time (no engine restart).
+  /// [window] (also the window for sleep hours and the clock-by-night idle screen). A
+  /// once-a-minute tick keeps [AssistantState.scheduledNight] current while anything
+  /// depends on it, so the screen changes at the window's edges even with no engine
+  /// events. Safe to call any time (no engine restart).
   void updateCoveredCamera(CoveredCameraMode mode, NightWindow window) {
     _nightWindow = window;
-    _nightTick?.cancel();
-    _nightTick = null;
-    if (mode == CoveredCameraMode.schedule) {
-      _nightTick = Timer.periodic(const Duration(minutes: 1), (_) {
-        final night = _nightWindow.isNight(_clock());
-        if (night != _state.scheduledNight) {
-          _emit(_state.copyWith(scheduledNight: night));
-        }
-      });
-    }
     _emit(
       _state.copyWith(
         coveredMode: mode,
         scheduledNight: window.isNight(_clock()),
       ),
     );
+    _syncNightTick();
+  }
+
+  /// Live-apply this display's sleep hours (issue #211) and idle screen. Sleep hours use
+  /// the same night window as [updateCoveredCamera] (call that first with the window).
+  /// Safe to call any time (no engine restart).
+  void updateSleepSettings({
+    required bool enabled,
+    required SleepStyle style,
+    required IdleScreen idleScreen,
+  }) {
+    _emit(
+      _state.copyWith(
+        sleepHoursEnabled: enabled,
+        sleepStyle: style,
+        idleScreen: idleScreen,
+        scheduledNight: _nightWindow.isNight(_clock()),
+        sleepPeek: enabled ? null : false,
+      ),
+    );
+    if (!_state.sleepActive) _endSleepPeek();
+    _syncNightTick();
+  }
+
+  /// Whether this display is in its sleep hours right now — the reusable check for
+  /// features that should stay quiet at night (do-not-disturb, #213).
+  bool get inSleepHours => _state.sleepActive;
+
+  /// A touch on the screen. During sleep hours (with nothing else on screen) it shows the
+  /// very dim clock for [kSleepPeekFor], re-armed by each touch; it always also counts as
+  /// user activity ([noteUserActivity]).
+  void noteTouch() {
+    noteUserActivity();
+    if (!_state.sleepActive) return;
+    _sleepPeekTimer?.cancel();
+    _sleepPeekTimer = Timer(_sleepPeekFor, _endSleepPeek);
+    if (!_state.sleepPeek) _emit(_state.copyWith(sleepPeek: true));
+  }
+
+  void _endSleepPeek() {
+    _sleepPeekTimer?.cancel();
+    _sleepPeekTimer = null;
+    if (_state.sleepPeek) _emit(_state.copyWith(sleepPeek: false));
+  }
+
+  /// Fold the Core's agenda push (the next calendar event, `{"title","start_ms"}` JSON;
+  /// empty = nothing coming up) into the clock face's next-event slot.
+  void applyAgendaPush(String json) {
+    final next = AgendaEvent.tryParse(json);
+    if (next == _state.nextEvent) return;
+    _emit(
+      next == null
+          ? _state.copyWith(clearNextEvent: true)
+          : _state.copyWith(nextEvent: next),
+    );
+  }
+
+  /// Set (or clear, with `null`) when this display's next alarm rings, for the clock
+  /// face's alarm slot. The hook the alarm clock (#212) fills in.
+  void setNextAlarm(DateTime? at) {
+    if (at == _state.nextAlarm) return;
+    _emit(
+      at == null
+          ? _state.copyWith(clearNextAlarm: true)
+          : _state.copyWith(nextAlarm: at),
+    );
+  }
+
+  /// Keep [AssistantState.scheduledNight] current with a once-a-minute tick while
+  /// anything depends on the night window: a covered camera on the schedule, sleep
+  /// hours, or the "photos by day, clock by night" idle screen. Leaving sleep hours also
+  /// ends a touch peek.
+  void _syncNightTick() {
+    final needed =
+        _state.coveredMode == CoveredCameraMode.schedule ||
+        _state.sleepHoursEnabled ||
+        _state.idleScreen == IdleScreen.photosByDayClockByNight;
+    if (!needed) {
+      _nightTick?.cancel();
+      _nightTick = null;
+      return;
+    }
+    _nightTick ??= Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _onNightTick(),
+    );
+  }
+
+  void _onNightTick() {
+    final night = _nightWindow.isNight(_clock());
+    if (night != _state.scheduledNight) {
+      _emit(_state.copyWith(scheduledNight: night));
+    }
+    if (!_state.sleepActive) _endSleepPeek();
   }
 
   NightWindow _nightWindow = const NightWindow();
   Timer? _nightTick;
+  Timer? _sleepPeekTimer;
 
+  /// Mirror the latest global font scale (from [AppSettings.fontScale]) after the app
+  /// shell applies a voice adjustment, and re-push the font context so the next turn
+  /// reports the new value (and whether it is now at the min/max bound).
   void updateFontScale(double scale) {
     _fontScale = scale;
     _pushFontContext();
@@ -2117,6 +2307,7 @@ class AssistantController extends ChangeNotifier {
   @override
   void dispose() {
     _nightTick?.cancel();
+    _sleepPeekTimer?.cancel();
     _disposed = true;
     _reconnectTimer?.cancel();
     _offlinePollTimer?.cancel();

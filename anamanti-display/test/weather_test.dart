@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
+import 'package:anamanti_display/src/engine/weather_channel_controller.dart';
 import 'package:anamanti_display/src/engine/weather_data.dart';
 import 'package:anamanti_display/src/rust/api/engine.dart';
 import 'package:anamanti_display/src/ui/seven_day_view.dart';
@@ -102,7 +103,8 @@ WakeWordEvent _ev(
   weatherJson: weatherJson,
   placeJson: '',
   recipeAction: '',
-  enrollJson: '',);
+  enrollJson: '',
+);
 
 void main() {
   group('WeatherData.tryParse', () {
@@ -433,5 +435,57 @@ void main() {
     );
 
     expect(find.text('No forecast available'), findsOneWidget);
+  });
+
+  group('WeatherChannelController', () {
+    WeatherConfig config() => WeatherConfig(
+      orchestratorKey: '',
+      discoveryTimeoutSecs: BigInt.zero,
+      deviceId: 'dev',
+      deviceName: 'Bedroom',
+    );
+
+    test(
+      'routes weather reports and agenda pushes to their callbacks',
+      () async {
+        final pushes = StreamController<WeatherPush>();
+        final reports = <String>[];
+        final agendas = <String>[];
+        final c = WeatherChannelController(
+          config: config(),
+          onReport: reports.add,
+          onAgenda: agendas.add,
+          startChannel: (_) => pushes.stream,
+        )..start();
+        pushes
+          ..add(const WeatherPush(kind: 'weather', reportJson: '{"w":1}'))
+          ..add(const WeatherPush(kind: 'agenda', reportJson: '{"title":"x"}'))
+          ..add(const WeatherPush(kind: 'agenda', reportJson: ''));
+        await Future<void>.delayed(Duration.zero);
+        expect(reports, ['{"w":1}']);
+        expect(agendas, ['{"title":"x"}', '']);
+        c.dispose();
+        await pushes.close();
+      },
+    );
+
+    test('agenda pushes are dropped without an onAgenda callback', () async {
+      final pushes = StreamController<WeatherPush>();
+      final reports = <String>[];
+      final c = WeatherChannelController(
+        config: config(),
+        onReport: reports.add,
+        startChannel: (_) => pushes.stream,
+      )..start();
+      pushes
+        ..add(const WeatherPush(kind: 'agenda', reportJson: '{"title":"x"}'))
+        ..add(const WeatherPush(kind: 'weather', reportJson: '{"w":2}'));
+      await Future<void>.delayed(Duration.zero);
+      expect(reports, [
+        '{"w":2}',
+      ], reason: 'an agenda is never read as weather');
+      c.dispose();
+      await pushes.close();
+    });
   });
 }

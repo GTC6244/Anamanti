@@ -3304,6 +3304,12 @@ impl SharedSettings {
         self.factory.calendar.is_some()
     }
 
+    /// The web-calendar source (prebuilt once at boot), or `None` when no subscription
+    /// is configured. Shared with the ambient agenda push (the clock face's next event).
+    pub fn calendar_source(&self) -> Option<Arc<dyn CalendarSource>> {
+        self.factory.calendar.clone()
+    }
+
     /// The shared Home Assistant hub, or `None` when HA isn't configured. The same
     /// instance the `home_control` tool uses, so the fast path shares its catalog cache.
     pub fn home_assistant(&self) -> Option<Arc<crate::home_assistant::HomeAssistant>> {

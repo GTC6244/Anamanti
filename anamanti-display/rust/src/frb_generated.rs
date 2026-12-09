@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2078957148;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1257146932;
 
 // Section: executor
 
@@ -1778,6 +1778,38 @@ fn wire__crate__api__engine__set_recipe_context_impl(
         },
     )
 }
+fn wire__crate__api__engine__set_reply_gain_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_reply_gain",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_gain = <f32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Result::<_, ()>::Ok({
+                    crate::api::engine::set_reply_gain(api_gain);
+                })?;
+                Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__wakeword__set_wake_test_mode_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -3059,11 +3091,13 @@ impl SseDecode for crate::api::engine::NotifyConfig {
         let mut var_discoveryTimeoutSecs = <u64>::sse_decode(deserializer);
         let mut var_deviceId = <String>::sse_decode(deserializer);
         let mut var_deviceName = <String>::sse_decode(deserializer);
+        let mut var_roomMode = <String>::sse_decode(deserializer);
         return crate::api::engine::NotifyConfig {
             orchestrator_key: var_orchestratorKey,
             discovery_timeout_secs: var_discoveryTimeoutSecs,
             device_id: var_deviceId,
             device_name: var_deviceName,
+            room_mode: var_roomMode,
         };
     }
 }
@@ -3552,8 +3586,10 @@ impl SseDecode for crate::api::engine::WeatherConfig {
 impl SseDecode for crate::api::engine::WeatherPush {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_kind = <String>::sse_decode(deserializer);
         let mut var_reportJson = <String>::sse_decode(deserializer);
         return crate::api::engine::WeatherPush {
+            kind: var_kind,
             report_json: var_reportJson,
         };
     }
@@ -3620,52 +3656,52 @@ fn pde_ffi_dispatcher_primary_impl(
         38 => {
             wire__crate__api__settings__play_speaker_clips_impl(port, ptr, rust_vec_len, data_len)
         }
-        48 => wire__crate__api__engine__start_music_channel_impl(port, ptr, rust_vec_len, data_len),
-        49 => {
+        49 => wire__crate__api__engine__start_music_channel_impl(port, ptr, rust_vec_len, data_len),
+        50 => {
             wire__crate__api__engine__start_notify_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        50 => {
+        51 => {
             wire__crate__api__engine__start_sample_recording_impl(port, ptr, rust_vec_len, data_len)
         }
-        52 => {
+        53 => {
             wire__crate__api__engine__start_wake_word_engine_impl(port, ptr, rust_vec_len, data_len)
         }
-        53 => {
+        54 => {
             wire__crate__api__engine__start_wakeword_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        54 => {
+        55 => {
             wire__crate__api__engine__start_weather_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        55 => wire__crate__api__engine__stop_music_channel_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__engine__stop_notify_channel_impl(port, ptr, rust_vec_len, data_len),
-        57 => {
+        56 => wire__crate__api__engine__stop_music_channel_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__engine__stop_notify_channel_impl(port, ptr, rust_vec_len, data_len),
+        58 => {
             wire__crate__api__engine__stop_sample_recording_impl(port, ptr, rust_vec_len, data_len)
         }
-        58 => {
+        59 => {
             wire__crate__api__engine__stop_wake_word_engine_impl(port, ptr, rust_vec_len, data_len)
         }
-        59 => {
+        60 => {
             wire__crate__api__engine__stop_wakeword_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        60 => {
+        61 => {
             wire__crate__api__engine__stop_weather_channel_impl(port, ptr, rust_vec_len, data_len)
         }
-        62 => wire__crate__api__settings__update_orchestrator_settings_impl(
+        63 => wire__crate__api__settings__update_orchestrator_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        63 => wire__crate__api__engine__wake_trace_tail_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__wakeword__wakeword_call_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__wakeword__wakeword_download_model_impl(
+        64 => wire__crate__api__engine__wake_trace_tail_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__wakeword__wakeword_call_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__wakeword__wakeword_download_model_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        66 => wire__crate__api__wakeword__wakeword_preview_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__wakeword__wakeword_upload_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__wakeword__wakeword_preview_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__wakeword__wakeword_upload_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3694,10 +3730,11 @@ fn pde_ffi_dispatcher_sync_impl(
         43 => wire__crate__api__engine__set_music_context_impl(ptr, rust_vec_len, data_len),
         44 => wire__crate__api__engine__set_place_context_impl(ptr, rust_vec_len, data_len),
         45 => wire__crate__api__engine__set_recipe_context_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__wakeword__set_wake_test_mode_impl(ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__engine__set_weather_context_impl(ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__engine__start_wake_trace_impl(ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__engine__update_diagnostics_tuning_impl(ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__engine__set_reply_gain_impl(ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__wakeword__set_wake_test_mode_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__engine__set_weather_context_impl(ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__engine__start_wake_trace_impl(ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__engine__update_diagnostics_tuning_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3937,6 +3974,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::engine::NotifyConfig {
             self.discovery_timeout_secs.into_into_dart().into_dart(),
             self.device_id.into_into_dart().into_dart(),
             self.device_name.into_into_dart().into_dart(),
+            self.room_mode.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4428,7 +4466,11 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::engine::WeatherConfig>
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::engine::WeatherPush {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [self.report_json.into_into_dart().into_dart()].into_dart()
+        [
+            self.kind.into_into_dart().into_dart(),
+            self.report_json.into_into_dart().into_dart(),
+        ]
+        .into_dart()
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
@@ -4777,6 +4819,7 @@ impl SseEncode for crate::api::engine::NotifyConfig {
         <u64>::sse_encode(self.discovery_timeout_secs, serializer);
         <String>::sse_encode(self.device_id, serializer);
         <String>::sse_encode(self.device_name, serializer);
+        <String>::sse_encode(self.room_mode, serializer);
     }
 }
 
@@ -5116,6 +5159,7 @@ impl SseEncode for crate::api::engine::WeatherConfig {
 impl SseEncode for crate::api::engine::WeatherPush {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.kind, serializer);
         <String>::sse_encode(self.report_json, serializer);
     }
 }

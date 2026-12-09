@@ -16,6 +16,20 @@ void main() {
       );
     });
 
+    test('notes the sleep face during sleep hours', () {
+      const state = AssistantState(
+        userPresent: false,
+        online: true,
+        sleepHoursEnabled: true,
+        scheduledNight: true,
+      );
+      expect(
+        wakeTraceStateLine(state, dark: true, brightness: 0),
+        'state phase=idle awake=false present=false dark=true '
+        'brightness=0.00 online=true sleep=blackout',
+      );
+    });
+
     test('changes when the screen wakes, so the change gets logged', () {
       const away = AssistantState(userPresent: false);
       const near = AssistantState(userPresent: true);

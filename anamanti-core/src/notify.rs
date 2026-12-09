@@ -80,8 +80,19 @@ impl<M> ChannelRegistry<M> {
         meta: M,
         initial: Option<WyomingEvent>,
     ) -> (u64, mpsc::UnboundedReceiver<WyomingEvent>) {
+        self.register_with(meta, initial)
+    }
+
+    /// [`register`](Self::register) with any number of initial frames, queued in order
+    /// before the channel becomes visible to [`broadcast`](Self::broadcast) (e.g. the
+    /// ambient channel's last weather report *and* last agenda).
+    pub fn register_with(
+        &self,
+        meta: M,
+        initial: impl IntoIterator<Item = WyomingEvent>,
+    ) -> (u64, mpsc::UnboundedReceiver<WyomingEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        if let Some(ev) = initial {
+        for ev in initial {
             let _ = tx.send(ev);
         }
         let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
@@ -138,13 +149,18 @@ impl<M> ChannelRegistry<M> {
 }
 
 /// A connected display's identity, for the config page's "Connected devices" list.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ConnectedDevice {
     /// The stable `device_id` the display announced (MAC-derived, e.g.
     /// `anamanti-140ac5942aca`).
     pub device_id: String,
     /// The human-friendly name the display announced (may be empty).
     pub name: String,
+    /// The display's **room mode** (`"kitchen"` / `"office"` / `"bedroom"`) from the
+    /// optional `room_mode` field of its notify `anamanti-hello`; empty for a display
+    /// that predates the field. Lets Core features pick a room's display (e.g. the
+    /// bedroom display for an alarm).
+    pub room_mode: String,
 }
 
 /// Registry of connected notify channels. Cheap to share behind an `Arc`; construct
@@ -172,13 +188,36 @@ impl NotificationService {
         device_id: &str,
         name: &str,
     ) -> (u64, mpsc::UnboundedReceiver<WyomingEvent>) {
+        self.register_in_room(device_id, name, "")
+    }
+
+    /// [`register`](Self::register), also recording the display's announced room mode
+    /// (empty = not announced).
+    pub fn register_in_room(
+        &self,
+        device_id: &str,
+        name: &str,
+        room_mode: &str,
+    ) -> (u64, mpsc::UnboundedReceiver<WyomingEvent>) {
         self.channels.register(
             ConnectedDevice {
                 device_id: device_id.to_string(),
                 name: name.to_string(),
+                room_mode: room_mode.trim().to_ascii_lowercase(),
             },
             None,
         )
+    }
+
+    /// The connected displays whose room mode is `room_mode` (case-insensitive), in
+    /// [`connected_devices`](Self::connected_devices) order — e.g. `"bedroom"` to find
+    /// where a wake-up alarm should ring.
+    pub fn devices_in_room(&self, room_mode: &str) -> Vec<ConnectedDevice> {
+        let want = room_mode.trim().to_ascii_lowercase();
+        self.connected_devices()
+            .into_iter()
+            .filter(|d| d.room_mode == want)
+            .collect()
     }
 
     /// Drop a channel from the registry (its task is ending / the device closed).
@@ -259,11 +298,13 @@ mod tests {
             vec![
                 ConnectedDevice {
                     device_id: "dev-b".into(),
-                    name: "Bedroom".into()
+                    name: "Bedroom".into(),
+                    ..Default::default()
                 },
                 ConnectedDevice {
                     device_id: "dev-a".into(),
-                    name: "Kitchen".into()
+                    name: "Kitchen".into(),
+                    ..Default::default()
                 },
             ]
         );
@@ -294,6 +335,34 @@ mod tests {
         drop(rx);
         assert_eq!(reg.broadcast(&WyomingEvent::audio_stop(0)), 0);
         assert!(reg.is_empty(), "dead channel pruned on broadcast");
+    }
+
+    #[test]
+    fn records_room_mode_and_finds_a_rooms_displays() {
+        let svc = NotificationService::new();
+        let (_k, _rk) = svc.register("dev-k", "Kitchen");
+        let (_b, _rb) = svc.register_in_room("dev-b", "Main bedroom", " Bedroom ");
+        let (_o, _ro) = svc.register_in_room("dev-o", "Study", "office");
+        let bedroom = svc.devices_in_room("bedroom");
+        assert_eq!(bedroom.len(), 1);
+        assert_eq!(bedroom[0].device_id, "dev-b");
+        assert_eq!(bedroom[0].room_mode, "bedroom");
+        // A display that predates the field reports no room.
+        let kitchen = svc
+            .connected_devices()
+            .into_iter()
+            .find(|d| d.device_id == "dev-k")
+            .unwrap();
+        assert_eq!(kitchen.room_mode, "");
+        assert!(svc.devices_in_room("kitchen").is_empty());
+    }
+
+    #[test]
+    fn registry_queues_several_initial_frames_in_order() {
+        let reg: ChannelRegistry<()> = ChannelRegistry::new();
+        let (_id, mut rx) = reg.register_with((), [note().to_event(), WyomingEvent::agenda(None)]);
+        assert_eq!(rx.try_recv().unwrap().event_type, types::ANAMANTI_NOTIFY);
+        assert_eq!(rx.try_recv().unwrap().event_type, types::ANAMANTI_AGENDA);
     }
 
     #[test]

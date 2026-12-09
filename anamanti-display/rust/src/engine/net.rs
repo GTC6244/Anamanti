@@ -477,7 +477,8 @@ async fn run_turn_task(
     };
     let on_audio = |pcm: &[i16], rate: u32| {
         if let Some(pb) = playback.as_ref() {
-            pb.submit_pcm(pcm, rate);
+            // Spoken replies follow the reply gain (lowered during sleep hours).
+            pb.submit_pcm_scaled(pcm, rate, crate::audio::playback::reply_gain());
         }
     };
 

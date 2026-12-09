@@ -741,6 +741,15 @@ pub fn note_user_activity() {
     crate::camera::bridge::note_activity();
 }
 
+/// Set the volume of the assistant's **spoken replies** (`gain` in `[0, 1]`, `1.0` =
+/// normal). The display lowers it during sleep hours (issue #211) so a late-night
+/// answer is quiet; timer bells and alarms are unaffected. Applies to replies queued
+/// from now on; a harmless no-op when no engine is running.
+#[frb(sync)]
+pub fn set_reply_gain(gain: f32) {
+    crate::audio::playback::set_reply_gain(gain);
+}
+
 /// Start the always-on wake-word trace, writing to `dir` (`engine/wake_trace.rs`).
 /// Call once at boot, before the engine starts. Later calls do nothing.
 #[frb(sync)]
@@ -1047,6 +1056,10 @@ pub struct NotifyConfig {
     /// A human-friendly label for this display (e.g. "Kitchen"), sent alongside
     /// `device_id` in the `anamanti-hello` frame so the Core can name it (may be empty).
     pub device_name: String,
+    /// This display's room mode (`"kitchen"` / `"office"` / `"bedroom"`), sent as the
+    /// optional `room_mode` of the notify `anamanti-hello` so the Core can find a room's
+    /// display (empty = not sent).
+    pub room_mode: String,
 }
 
 /// One proactive notification pushed from the orchestrator, streamed to Flutter.
@@ -1169,6 +1182,7 @@ pub fn start_notify_channel(
         discovery_timeout_secs,
         device_id,
         device_name,
+        room_mode,
     } = config;
     // Remember this display's id for the per-turn `audio-start` + music-control stamps.
     crate::engine::set_device_id(&device_id);
@@ -1214,6 +1228,7 @@ pub fn start_notify_channel(
                 key,
                 device_id,
                 device_name,
+                room_mode,
                 running,
                 move |note| {
                     sink.add(NotifyEvent {
@@ -1261,12 +1276,15 @@ pub struct WeatherConfig {
     pub device_name: String,
 }
 
-/// One ambient current-conditions push from the orchestrator, streamed to Flutter.
-/// `report_json` is the serialized weather report (location_label, units, current{…},
-/// daily[]); the UI decodes it for the clock indicator (and refreshes the full screen
-/// if it's open). Flat struct so the FRB boundary stays dependency-free.
+/// One ambient push from the orchestrator, streamed to Flutter. For `kind ==
+/// "weather"`, `report_json` is the serialized weather report (location_label, units,
+/// current{…}, daily[]); the UI decodes it for the clock indicator (and refreshes the
+/// full screen if it's open). For `kind == "agenda"` it is the household's next
+/// calendar event as `{"title","start_ms"}` JSON, or empty for "nothing coming up" (the
+/// clock face's next-event slot). Flat struct so the FRB boundary stays dependency-free.
 #[derive(Clone)]
 pub struct WeatherPush {
+    pub kind: String,
     pub report_json: String,
 }
 
@@ -1299,7 +1317,17 @@ pub fn start_weather_channel(
                 device_id,
                 device_name,
                 running,
-                move |report_json| sink.add(WeatherPush { report_json }).is_ok(),
+                move |push| {
+                    let (kind, report_json) = match push {
+                        crate::wyoming::weather::AmbientPush::Weather(j) => ("weather", j),
+                        crate::wyoming::weather::AmbientPush::Agenda(j) => ("agenda", j),
+                    };
+                    sink.add(WeatherPush {
+                        kind: kind.to_string(),
+                        report_json,
+                    })
+                    .is_ok()
+                },
             )
             .await
         },

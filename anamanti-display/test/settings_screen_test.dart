@@ -16,6 +16,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anamanti_display/src/engine/night_schedule.dart';
+import 'package:anamanti_display/src/engine/room_mode.dart';
+import 'package:anamanti_display/src/engine/sleep_hours.dart';
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
 import 'package:anamanti_display/src/rust/api/engine.dart';
 import 'package:anamanti_display/src/settings/app_settings.dart';
@@ -502,6 +504,86 @@ void main() {
           .onPressed,
       isNotNull,
     );
+  });
+
+  testWidgets('room: Bedroom turns on the clock face and sleep hours', (
+    tester,
+  ) async {
+    final h = _Harness();
+    await h.pump(tester);
+
+    await open(tester, 'device', 'connection');
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const Key('settings-room-kitchen')))
+          .selected,
+      isTrue,
+    );
+    await tester.ensureVisible(find.byKey(const Key('settings-room-bedroom')));
+    await tester.tap(find.byKey(const Key('settings-room-bedroom')));
+    await settle(tester);
+    expect(h.last!.roomMode, RoomMode.bedroom);
+    expect(h.last!.idleScreen, IdleScreen.clock);
+    expect(h.last!.sleepHoursEnabled, isTrue);
+    expect(h.store.value.roomMode, RoomMode.bedroom);
+  });
+
+  testWidgets('sleep hours: switch, style and the shared night hours', (
+    tester,
+  ) async {
+    final h = _Harness();
+    await h.pump(tester);
+
+    await open(tester, 'display', 'night');
+    // Off by default: the style can't be picked and the hours stay locked (Clock mode).
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const Key('settings-sleep-dimClock')))
+          .onSelected,
+      isNull,
+    );
+    await tester.ensureVisible(find.byKey(const Key('settings-sleep-hours')));
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('settings-sleep-hours')),
+        matching: find.byType(Switch),
+      ),
+    );
+    await settle(tester);
+    expect(h.last!.sleepHoursEnabled, isTrue);
+    // Sleep hours use the night hours, so they become editable.
+    expect(
+      tester
+          .widget<TextButton>(find.byKey(const Key('settings-night-start')))
+          .onPressed,
+      isNotNull,
+    );
+    await tester.tap(find.byKey(const Key('settings-sleep-dimClock')));
+    await settle(tester);
+    expect(h.last!.sleepStyle, SleepStyle.dimClock);
+  });
+
+  testWidgets('idle screen: clock / photos by day, clock by night', (
+    tester,
+  ) async {
+    final h = _Harness();
+    await h.pump(tester);
+
+    await open(tester, 'display', 'photos');
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const Key('settings-idle-photos')))
+          .selected,
+      isTrue,
+    );
+    await tester.tap(find.byKey(const Key('settings-idle-clock')));
+    await settle(tester);
+    expect(h.last!.idleScreen, IdleScreen.clock);
+    await tester.tap(
+      find.byKey(const Key('settings-idle-photosByDayClockByNight')),
+    );
+    await settle(tester);
+    expect(h.last!.idleScreen, IdleScreen.photosByDayClockByNight);
   });
 
   testWidgets('an off-preset dim delay shows the nearest preset', (

@@ -1,7 +1,8 @@
 // Settings → Display: what the screen looks like. Screen (dim delay, font size, the
-// listening ring), Night (night dimming via the camera light sensor + what a covered
-// camera means) and Photos (the idle slideshow source + Google linking + how often
-// the background photo changes).
+// listening ring), Night (night dimming via the camera light sensor, sleep hours, what
+// a covered camera means, and the night hours they share) and Photos (the idle screen —
+// photos or a clock — the slideshow source + Google linking + how often the background
+// photo changes).
 
 import 'dart:math' as math;
 
@@ -12,6 +13,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'package:anamanti_display/src/engine/assistant_controller.dart';
 import 'package:anamanti_display/src/engine/night_schedule.dart';
+import 'package:anamanti_display/src/engine/room_mode.dart';
+import 'package:anamanti_display/src/engine/sleep_hours.dart';
 import 'package:anamanti_display/src/settings/app_settings.dart';
 import 'package:anamanti_display/src/settings/orchestrator_client.dart';
 import 'package:anamanti_display/src/slideshow/ambient_photos.dart';
@@ -266,7 +269,12 @@ class DisplayNightTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = controller;
     final s = c.settings;
-    final schedule = s.coveredCameraMode == CoveredCameraMode.schedule;
+    // The night hours are used by the covered-camera schedule, sleep hours and the
+    // clock-by-night idle screen; the times are editable whenever one of them is on.
+    final usesNightHours =
+        s.coveredCameraMode == CoveredCameraMode.schedule ||
+        s.sleepHoursEnabled ||
+        s.idleScreen == IdleScreen.photosByDayClockByNight;
     return SettingsTabBody(
       left: [
         const SettingsHeader(
@@ -286,6 +294,42 @@ class DisplayNightTab extends StatelessWidget {
           onChanged: (v) => c.updateLocal(s.copyWith(nightDimEnabled: v)),
         ),
         _NightDarknessRow(controller: c, assistant: assistant),
+        const SettingsHeader(
+          'Sleep hours',
+          caption: 'For a bedroom: no light at night unless you touch it.',
+        ),
+        SettingsSwitch(
+          key: const Key('settings-sleep-hours'),
+          icon: Icons.nightlight_round,
+          title: 'Sleep hours',
+          info:
+              'During the night hours the screen goes dark and ignores movement in '
+              'the room — only a touch (a dim clock for a few seconds) or a ringing '
+              'alarm lights it. Notifications wait until morning and the assistant '
+              'answers more quietly. At the end the screen brightens slowly.',
+          value: s.sleepHoursEnabled,
+          onChanged: (v) => c.updateLocal(s.copyWith(sleepHoursEnabled: v)),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+          child: Wrap(
+            key: const Key('settings-sleep-style'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final style in SleepStyle.values)
+                ChoiceChip(
+                  key: Key('settings-sleep-${style.name}'),
+                  label: Text(style.label),
+                  selected: style == s.sleepStyle,
+                  showCheckmark: false,
+                  onSelected: s.sleepHoursEnabled
+                      ? (_) => c.updateLocal(s.copyWith(sleepStyle: style))
+                      : null,
+                ),
+            ],
+          ),
+        ),
       ],
       right: [
         const SettingsHeader(
@@ -327,7 +371,7 @@ class DisplayNightTab extends StatelessWidget {
             children: [
               TextButton(
                 key: const Key('settings-night-start'),
-                onPressed: schedule
+                onPressed: usesNightHours
                     ? () => _pickTime(
                         context,
                         s.nightStartMinutes,
@@ -339,7 +383,7 @@ class DisplayNightTab extends StatelessWidget {
               const Text('–'),
               TextButton(
                 key: const Key('settings-night-end'),
-                onPressed: schedule
+                onPressed: usesNightHours
                     ? () => _pickTime(
                         context,
                         s.nightEndMinutes,
@@ -461,6 +505,29 @@ class _DisplayPhotosTabState extends State<DisplayPhotosTab> {
     final source = s.photoSource;
     return SettingsTabBody(
       left: [
+        const SettingsHeader(
+          'Idle screen',
+          caption: 'What shows when nobody is talking to the display.',
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          child: Wrap(
+            key: const Key('settings-idle-screen'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final idle in IdleScreen.values)
+                ChoiceChip(
+                  key: Key('settings-idle-${idle.name}'),
+                  label: Text(idle.label),
+                  selected: idle == s.idleScreen,
+                  showCheckmark: false,
+                  onSelected: (_) =>
+                      _c.updateLocal(s.copyWith(idleScreen: idle)),
+                ),
+            ],
+          ),
+        ),
         const SettingsHeader('Idle photos'),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),

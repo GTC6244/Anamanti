@@ -214,17 +214,20 @@ async fn handle_connection(stream: TcpStream, services: &AppServices) -> Result<
             Some(ev) if ev.event_type == types::ANAMANTI_HELLO => {
                 let device_id = ev.hello_device_id().unwrap_or_default().to_string();
                 let device_name = ev.hello_name().unwrap_or_default().to_string();
+                // Optional (newer displays): the display's room mode, recorded on its
+                // notify channel so Core features can find e.g. the bedroom display.
+                let room_mode = ev.hello_room_mode().unwrap_or_default().to_string();
                 // The persistent channel serves proactive notifications (`role=notify`,
                 // the default), the ambient weather push (`role=weather`), or the music
                 // now-playing push (`role=music`); the write pump below is identical for
                 // all three — it just drains whichever service's receiver.
                 let channel = PushChannel::for_role(ev.hello_role(), services);
                 log::info!(
-                    "[{}] {} channel opened (device_id={device_id:?}, name={device_name:?})",
+                    "[{}] {} channel opened (device_id={device_id:?}, name={device_name:?}, room={room_mode:?})",
                     peer_str(peer.as_ref()),
                     channel.label(),
                 );
-                let (conn_id, mut rx) = channel.register(&device_id, &device_name);
+                let (conn_id, mut rx) = channel.register(&device_id, &device_name, &room_mode);
                 let (reader, writer) = device.split_mut();
                 // The timers channel carries the household timer list down to the
                 // display (sent now, then on every change) and the display's "Cancel
@@ -360,12 +363,13 @@ impl<'a> PushChannel<'a> {
         &self,
         device_id: &str,
         name: &str,
+        room_mode: &str,
     ) -> (
         u64,
         tokio::sync::mpsc::UnboundedReceiver<protocol::WyomingEvent>,
     ) {
         match self {
-            PushChannel::Notify(svc) => svc.register(device_id, name),
+            PushChannel::Notify(svc) => svc.register_in_room(device_id, name, room_mode),
             PushChannel::Weather(svc) => svc.register(),
             PushChannel::Music(svc) => svc.register(device_id, name),
             PushChannel::WakeWord(Some(studio)) => studio.register(),

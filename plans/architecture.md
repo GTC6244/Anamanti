@@ -84,7 +84,10 @@ predictable memory use and no GC pauses under the 1 GB limit.
 - **mDNS Resolver** — browses `_wyoming._tcp`, resolves host/port, caches the
   last-known endpoint for fast reconnect.
 - **Audio Playback** — `cpal`/`oboe` output stream that plays returned TTS audio
-  frames. Symmetric with capture; keeps all audio in one layer.
+  frames. Symmetric with capture; keeps all audio in one layer. Spoken replies are queued
+  with a **reply gain** (`audio::playback::reply_gain`, set from Dart by the FRB
+  `set_reply_gain`); the display lowers it to 0.35 during sleep hours (issue #211). Timer
+  bells and alarm announcements use the plain `submit_pcm` and are never lowered.
 - **Camera proximity sensor** (Android) — the front camera doubles as a proximity
   sensor. A thin Kotlin `CameraBridge` shim (twin of the `AudioRecord` `MicBridge`)
   opens the camera via Camera2 at 176×144 / ~5 fps and pushes packed luma frames over
@@ -817,6 +820,10 @@ mDNS + `instance_id` pin the voice path uses):
   the device's Settings screen. The Core stores both per connection and lists the connected
   displays (id + name) on the config page's **Notify** tab (`GET /notifications/status.json`
   → `devices[]`). (Older devices that predate the field simply send no `name`.)
+  Newer displays add an optional **`data.room_mode`** (`kitchen`|`office`|`bedroom`, the
+  display's Settings → Device → Room; issue #211). It is omitted when empty, so an older
+  Core sees the same frame; the Core records it on `ConnectedDevice.room_mode` (empty for
+  older displays) and `NotificationService::devices_in_room` finds e.g. the bedroom display.
 - **`anamanti-notify`** (Anamanti Core → device): a proactive notification
   (`data.id`, `data.priority` = `info`|`reminder`|`alert`, `data.title`, `data.body`).
   The device decodes it to a `NotifyEvent` on a dedicated FRB stream; Flutter's
@@ -843,7 +850,12 @@ mDNS + `instance_id` pin the voice path uses):
   the server registers with the `WeatherService` instead of the notify registry. The Core
   then pushes `anamanti-weather` `current` frames down it on a timer; the device surfaces
   them as a `WeatherPush` FRB stream that refreshes the clock's weather indicator. Same
-  dialer/backoff/pin model as notify — see `WeatherPlan.md`.
+  dialer/backoff/pin model as notify — see `WeatherPlan.md`. The same ambient channel
+  also carries **`anamanti-agenda`** (`data.next` = `{title, start_ms}` or `null`): when a
+  web calendar is configured, a Core task (`weather::service::spawn_agenda_periodic`,
+  every 5 min) pushes the next timed event starting within 3 h for the display's clock
+  face; it is replayed to a newly connected channel after the last weather report. The
+  device hands it to Dart as a `WeatherPush` with `kind = "agenda"`.
 - The **music now-playing push** reuses the same design again: the device opens a *fourth*
   long-lived connection (`rust/src/wyoming/music.rs`, started by `start_music_channel`)
   with `anamanti-hello` `data.role="music"`, which the server registers with the

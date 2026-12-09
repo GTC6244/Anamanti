@@ -32,10 +32,11 @@ events; nothing here touches audio buffers or sockets directly.
 | **Overlays (timers)** | `FullScreenTimersView` (idle) + `CompactTimersOverlay` (in-turn / over a mode) — linked by `TimerDisplayStyle` |
 | **Overlays (music)** | `MusicControlOverlay` — compact transport bar while a track plays (or `NowPlayingView` full screen, per this display's music display style) |
 | **Overlays (away/off)** | away-mode blackout + large centered `_AmbientClock`, backlight dim |
+| **Clock face / sleep hours** (issue #211) | clock-face idle screen (large `_AmbientClock` + date + status icons), sleep overlay (blackout / dim red clock / touch peek) |
 | **Banners** | `NotificationBanner` (proactive push from Core), `UpdateBanner` (in-app updater, selfUpdate flavor) |
 | **Conversation UI** | `ConversationView` (user + assistant bubbles) |
 | **Full-screen views** (pushed by Core) | `RecipeView`, `WeatherView`, `SevenDayView`, `PlaceView`, `CameraView`, `NowPlayingView`, `NextUpView` |
-| **Settings (route)** | `SettingsScreen`: a side rail of six sections — Assistant (Brain · Capabilities) / Listening (Wake word · Microphone · End of speech) / Audio Diagnostics / Display (Screen · Photos) / Household / Device (Connection · Updates · Maintenance) — plus `AudioDiagnosticsView` |
+| **Settings (route)** | `SettingsScreen`: a side rail of six sections — Assistant (Brain · Capabilities) / Listening (Wake word · Microphone · End of speech) / Audio Diagnostics / Display (Screen · Night · Photos) / Household / Device (Connection · Updates · Maintenance) — plus `AudioDiagnosticsView` |
 | **People / enrollment** (pushed from Settings → Household → People) | `PeopleScreen`, `SpeakerEnrollScreen` |
 | **Memory** (pushed from Settings → Household → Memory) | `MemoryScreen` (tabs: Facts / Conversations / Keywords) |
 | **Link a phone** (pushed from Settings → Household → Link a phone) | `PairPhoneScreen` (name + 4-char AppSaid pairing code) |
@@ -50,8 +51,11 @@ events; nothing here touches audio buffers or sockets directly.
   bars). Owns the long-lived state: `AppSettings`, `AssistantController`,
   `SlideshowController`, `NotificationController`, `WeatherChannelController`,
   `ScreenBrightnessController`, and the `OrchestratorClient`. A translucent
-  `Listener` reports every touch as user activity (resets the dim countdown /
-  brightens the screen).
+  `Listener` reports every touch to `AssistantController.noteTouch` — user activity
+  (resets the dim countdown / brightens the screen), or during sleep hours the brief
+  dim "peek" clock. Its assistant listener also drives the sleep-hours side effects:
+  the backlight override (`sleepBacklightFor`), holding banners
+  (`NotificationController.setHeld`) and the quieter reply voice (`setReplyGain`).
 - Before the engine config resolves it shows a bare black `Scaffold` +
   `SlideshowView` (screen is never blank); once the assistant controller exists it
   swaps to `AmbientScreen`. Opens `SettingsScreen` via a `MaterialPageRoute` — the
@@ -78,8 +82,9 @@ events; nothing here touches audio buffers or sockets directly.
 ### Z-order (bottom → top)
 
 1. `SlideshowView` — idle imagery, always cycling underneath.
-2. Away-mode blackout — `IgnorePointer` + `AnimatedContainer` (500 ms) fading to
-   opaque black in off mode so only the big clock shows.
+2. Away-mode blackout — `IgnorePointer` + `AnimatedContainer` (500 ms, key
+   `photo-blackout`) fading to opaque black in off mode so only the big clock shows,
+   and also whenever the clock face is the idle screen (`state.clockIdle`, photos off).
 3. Dim scrim — `IgnorePointer` + `AnimatedContainer` (400 ms), alpha 0.55 during
    an active turn / 0.15 otherwise; pointer-transparent so idle swipes reach the
    slideshow.
@@ -110,19 +115,35 @@ events; nothing here touches audio buffers or sockets directly.
     style to full screen (other displays keep theirs).
 10. Idle clock (`_AmbientClock`, small) — the left child of the bottom strip;
     hidden during a turn, off mode, any full-screen mode, or when timers exist.
-11. Away-mode face (`_AmbientClock`, large) — centered dimmed clock, 500 ms fade.
+11. Away-mode face (`_AmbientClock`, large, key `away-face`) — centered dimmed clock,
+    500 ms fade. With the clock idle screen it also carries the status row.
+11a. **Clock face** (`_AmbientClock`, large, alpha 0.92, key `clock-face`) — the clock
+    idle screen while someone is here (`state.clockIdle`): time, date, and a status row
+    (key `clock-status`) with the next alarm (`clock-status-alarm`, from
+    `state.nextAlarm`, filled by the alarm clock #212), the current temperature
+    (`clock-status-weather`, the ambient weather push) and the next calendar event if it
+    starts within 3 h (`clock-status-event`, the Core's `anamanti-agenda` push). Empty
+    slots are hidden. Yields to a turn, a mode and the big timers; replaces the small
+    idle clock (item 10).
 12. `StatusIndicator` — `Positioned(right: 20, top: 18)`; hidden in away mode.
 13. Settings gear `IconButton` — `Positioned(left: 12, top: 10)`, key
     `open-settings`; **hidden by default** — shown only for 5 s after a touch, and only
     when no full-screen widget is displayed and not in away mode (see §2).
 14. `NotificationBanner` — shows even in away mode.
 15. `UpdateBanner` — in-app updater prompt/progress (selfUpdate flavor).
-16. `CompactTimersOverlay` — top-center chip row, the **top-most
-    layer** so a running timer always has z-order precedence over every other overlay
-    and banner. Shown (`effectiveTimerDisplay == TimerDisplayStyle.compact`) whenever timers run and the big
+16. `CompactTimersOverlay` — top-center chip row, above every other overlay
+    and banner (only the sleep overlay is higher). Shown (`effectiveTimerDisplay == TimerDisplayStyle.compact`) whenever timers run and the big
     screen-filling presentation is hidden — i.e. while a turn is active **or** any
     full-screen mode (recipe/weather/place/music) is up — so the timer stays glanceable
     instead of hiding behind those views; suppressed in away mode.
+17. **Sleep overlay** (key `sleep-overlay`, 800 ms fade) — the top-most layer while
+    `state.sleepFace != SleepFace.none` (sleep hours, nothing the user started on
+    screen, no alarm ringing). Opaque black and touch-absorbing; inside it the warm red
+    `_AmbientClock` (key `sleep-clock`, `kSleepClockColor`, time only) shows for the
+    **Dim red clock** style (alpha 0.35) and for the 10 s touch **peek** (alpha 0.55),
+    fading back to black after. The peek also shows a dim red settings button
+    (key `sleep-open-settings`, top-left → `onOpenSettings`), so Settings stay
+    reachable all night (e.g. to fix wrong night hours). See §5.
 
 ---
 
@@ -143,7 +164,10 @@ events; nothing here touches audio buffers or sockets directly.
   clamped 3 s…10 min), set on Settings → Display → Photos ("Change photo every") and
   applied live via `setInterval` (restarts the timer; no engine restart).
   Silently falls back to `LocalPhotoSource` if the configured source throws or
-  returns empty.
+  returns empty. **Paused** (`setPaused`) while the photos are fully hidden —
+  `AssistantState.photosHidden`: the clock face idle screen or a sleep-hours face
+  (issue #211) — so a bedroom display doesn't download/decode photos nobody sees; the
+  app shell sets it from `_applyBrightness` on every state emit.
 
 **`PhotoSource` backends** — `lib/src/slideshow/photo_source.dart`
 - `LocalPhotoSource` — always-available offline fallback: 5 curated ambient
@@ -410,6 +434,22 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   voice turn wakes it at 0.15). Resolved by `effectivePresent` / `effectiveRoomDark`,
   which feed `screenAwake` and the backlight.
 
+- **Sleep hours** (issue #211; Settings → Display → Night → Sleep hours, per display,
+  over the same Night hours window, whether or not the camera is covered):
+  `AssistantState.sleepActive` → `effectivePresent` is false (camera motion never wakes
+  the screen) and `sleepFace` picks the top-most sleep overlay — **Blackout** (default:
+  `kSleepDarkBrightness` 0.0 = the panel's lowest backlight + all black) or **Dim red
+  clock** (same backlight, warm red time). A touch shows the **peek** clock for 10 s at
+  `kSleepPeekBrightness` (0.02), with a dim settings button (the normal one is hidden
+  while the screen sleeps); a voice turn / mode shows normally at that same dim
+  backlight with the listening ring muted; a ringing timer/alarm (`alarmRinging`) lifts
+  the override. Banners are held (`NotificationController.setHeld`, shown one by one
+  afterwards) and the reply voice plays at `kSleepReplyGain` (0.35; bells/alarms are not
+  lowered). Leaving sleep hours — or `ScreenBrightnessController.startSunrise()`, the
+  hook for #212 alarms — fades the backlight up over `kSunriseDuration` (3 min).
+  `FLAG_KEEP_SCREEN_ON` stays set (a sleeping screen would lose the mic), so "off" is
+  the lowest backlight with a black frame.
+
 ---
 
 ## 6. Banners
@@ -424,7 +464,9 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   `NotificationController` (`lib/src/engine/notification_controller.dart`):
   subscribes to `startNotifyChannel(config)`, auto-dismisses after 20 s or on tap;
   a `ChangeNotifier` independent of the voice-turn lifecycle. Shows even in away
-  mode. Design: `architecture.md §4`; follow-ups: `TODO.md §6a`.
+  mode, but **not during sleep hours**: `setHeld(true)` queues new pushes (newest 10,
+  a banner already up goes back in the queue) and they show one after another once
+  sleep hours end. Design: `architecture.md §4`; follow-ups: `TODO.md §6a`.
 
 **`UpdateBanner`** — `lib/src/ui/update_banner.dart`
 - Top-center card (same styling as `NotificationBanner`, blue `system_update_alt`
@@ -665,8 +707,13 @@ and `settings_controller.dart`). Layout and rationale:
     engine runs. *When the camera is covered*: chips Clock mode / Day & night times
     (`settings-covered-clock|schedule`) with a one-line explanation of the selected
     mode, and Night hours `From – To` time pickers (`settings-night-start|end`, default
-    21:00 – 07:00; enabled only for Day & night times).
-  - **Photos** — idle photo source (segmented Gradients · Google Photos · Drive,
+    21:00 – 07:00; enabled whenever something uses them — Day & night times, sleep
+    hours, or the "photos by day, clock by night" idle screen). *Sleep hours*: a switch
+    (`settings-sleep-hours`, ⓘ explains it) and the style chips Blackout / Dim red clock
+    (`settings-sleep-blackout|dimClock`, disabled while sleep hours are off).
+  - **Photos** — **Idle screen** chips Photos / Clock / Photos by day, clock by night
+    (`settings-idle-screen`, each `settings-idle-<photos|clock|photosByDayClockByNight>`;
+    applied live); idle photo source (segmented Gradients · Google Photos · Drive,
     `settings-photo-source`); Google Photos (Ambient API) link via QR
     (`settings-ambient-link`); Google Drive: Sync from Core (`settings-drive-sync`) +
     Choose folders (`settings-drive-pick`; afterwards a snackbar reports how many
@@ -684,7 +731,11 @@ and `settings_controller.dart`). Layout and rationale:
   - **Connection** — Device name (`settings-device-name`; the helper shows this
     display's stable MAC-derived `deviceId`, e.g. `anamanti-140ac5942aca`; the name is
     sent to the Core in `anamanti-hello` and appears in the Core config page's
-    "Connected devices" list), the **Anamanti Core** picker (`settings-orchestrator`:
+    "Connected devices" list), **Room** chips Kitchen / Office / Bedroom
+    (`settings-room-mode`, each `settings-room-<kitchen|office|bedroom>`; picking one
+    applies its defaults — Bedroom = the Clock idle screen + sleep hours on — and the
+    room is sent to the Core as the optional `room_mode` of the notify `anamanti-hello`,
+    which reopens the channels), the **Anamanti Core** picker (`settings-orchestrator`:
     Auto or a discovered Core — a strict pin), and a connection status line with Retry.
     Both controls are device-local and usable offline.
   - **Updates** (only on the `selfUpdate` flavor, i.e. when `SettingsScreen.updates`
