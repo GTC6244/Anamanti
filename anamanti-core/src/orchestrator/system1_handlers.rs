@@ -355,8 +355,22 @@ fn timer_cancel_reply(
         return None;
     }
     let timers = &device_ctx.timers;
-    // "Turn off the alarm" with a wake-up alarm ringing (and no timer): that alarm.
-    if timers.ringing == 0 && timers.alarms_ringing > 0 {
+    // A wake-up alarm ringing and no timer: "turn off the alarm" (naming it) means that
+    // alarm on any display; a bare "cancel" / "stop" only this display's. A request
+    // that names a timer ("stop the timer") is about the timer, never the alarm.
+    let names = |nouns: &[&str]| {
+        transcript.is_some_and(|t| {
+            t.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| nouns.contains(&w))
+        })
+    };
+    let says_alarm = names(ALARM_NOUNS);
+    let says_timer = names(TIMER_NOUNS);
+    if timers.ringing == 0
+        && !says_timer
+        && ((says_alarm && timers.alarms_ringing > 0) || timers.alarms_ringing_here > 0)
+    {
         return Some(alarm_stop_reply(lang));
     }
     let n = timers.cancellable();
@@ -373,6 +387,18 @@ fn timer_cancel_reply(
             .completing_task(),
     )
 }
+
+/// The words that name a wake-up alarm / a timer in a cancel request, in every
+/// supported language.
+const ALARM_NOUNS: &[&str] = &[
+    "alarm",
+    "alarms",
+    "alarme",
+    "alarmes",
+    "despertador",
+    "réveil",
+];
+const TIMER_NOUNS: &[&str] = &["timer", "timers", "temporizador", "minuteur", "minuterie"];
 
 /// Turn off the ringing alarm (the stop ladder's rung 1, and a bare "turn off the
 /// alarm" while one rings).
@@ -459,6 +485,7 @@ fn is_bare_timer_cancel(transcript: &str) -> bool {
         "isso",
         "temporizador",
         "alarme",
+        "despertador",
         "por",
         "favor",
         "pode",
@@ -482,6 +509,7 @@ fn is_bare_timer_cancel(transcript: &str) -> bool {
         "minuteur",
         "minuterie",
         "alarme",
+        "réveil",
         "s",
         "il",
         "te",
@@ -637,7 +665,7 @@ fn recipe_ingredient_reply(transcript: &str, device_ctx: &DeviceContext) -> Opti
 /// with no valid target falls through; if nothing matches, return `None` (the
 /// **ground-truth veto**) so the turn defers to System-2 rather than guessing.
 ///
-/// Rung 1 is a ringing alarm (issue #212) or a ringing timer; rung 3 (media *playing*)
+/// Rung 1 is this display's ringing alarm (issue #212) or a ringing timer; rung 3 (media *playing*)
 /// is parked until that signal is reported (§19.7); rung 2 (running timer), rung 4
 /// (open screen), and rung 5 (end an active follow-up) are live.
 fn stop_dismiss_reply(
@@ -645,9 +673,10 @@ fn stop_dismiss_reply(
     followup_depth: u32,
     lang: Lang,
 ) -> Option<FastReply> {
-    // Rung 1: a ringing alarm — the loudest thing wins. A repeating alarm keeps its
-    // next occurrence.
-    if device_ctx.timers.alarms_ringing > 0 && device_ctx.timers.ringing == 0 {
+    // Rung 1: this display's ringing alarm — the loudest thing here wins. Another
+    // display's alarm is never what a bare "stop" means (only "turn off the alarm",
+    // which names it). A repeating alarm keeps its next occurrence.
+    if device_ctx.timers.alarms_ringing_here > 0 && device_ctx.timers.ringing == 0 {
         return Some(alarm_stop_reply(lang));
     }
     // Rungs 1–2: a ringing timer (any display) or one of this display's timers → turn
@@ -764,6 +793,7 @@ mod tests {
                 next_remaining_secs: (running > 0).then_some(90),
                 labels: Vec::new(),
                 alarms_ringing: 0,
+                alarms_ringing_here: 0,
             },
             ..Default::default()
         }
@@ -781,6 +811,7 @@ mod tests {
                 next_remaining_secs: Some(90),
                 labels: Vec::new(),
                 alarms_ringing: 0,
+                alarms_ringing_here: 0,
             },
             ..Default::default()
         }
@@ -1085,13 +1116,33 @@ mod tests {
     #[test]
     fn stop_ladder_turns_a_ringing_alarm_off_first() {
         let mut ctx = ctx_with(None, 1);
+        // Another display's alarm ringing: a bare "stop" here means this display's
+        // timer, not the alarm upstairs.
         ctx.timers.alarms_ringing = 1;
+        let r = stop_dismiss_reply(&ctx, 0, Lang::En).unwrap();
+        assert!(matches!(r.action, Some(DeviceAction::CancelTimer { .. })));
+        // This display's alarm ringing: rung 1.
+        ctx.timers.alarms_ringing_here = 1;
         let r = stop_dismiss_reply(&ctx, 0, Lang::En).unwrap();
         assert!(matches!(r.action, Some(DeviceAction::StopAlarm)));
         assert_eq!(r.text, "Alarm off.");
-        // A bare "turn off the alarm" (timer_cancel) means it too.
+        // "Turn off the alarm" (timer_cancel) names it, so it reaches any display's.
+        ctx.timers.alarms_ringing_here = 0;
         let r = timer_cancel_reply(Some("turn off the alarm"), &ctx, Lang::En).unwrap();
         assert!(matches!(r.action, Some(DeviceAction::StopAlarm)));
+        let r = timer_cancel_reply(Some("desliga o despertador"), &ctx, Lang::PtBr).unwrap();
+        assert!(matches!(r.action, Some(DeviceAction::StopAlarm)));
+        // "Stop the timer" means this display's timer, not the alarm upstairs — nor
+        // this display's own alarm.
+        let r = timer_cancel_reply(Some("stop the timer"), &ctx, Lang::En).unwrap();
+        assert!(matches!(r.action, Some(DeviceAction::CancelTimer { .. })));
+        ctx.timers.alarms_ringing_here = 1;
+        let r = timer_cancel_reply(Some("stop the timer"), &ctx, Lang::En).unwrap();
+        assert!(matches!(r.action, Some(DeviceAction::CancelTimer { .. })));
+        // A bare "cancel" with this display's alarm ringing: the alarm.
+        let r = timer_cancel_reply(Some("cancel"), &ctx, Lang::En).unwrap();
+        assert!(matches!(r.action, Some(DeviceAction::StopAlarm)));
+        ctx.timers.alarms_ringing_here = 0;
         // A ringing timer still wins (it is what "stop" meant before alarms existed).
         ctx.timers.ringing = 1;
         let r = stop_dismiss_reply(&ctx, 0, Lang::En).unwrap();

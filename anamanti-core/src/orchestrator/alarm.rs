@@ -6,6 +6,12 @@
 //! code ([`match_alarm_utterance`]); one that is acts only when an alarm is actually
 //! ringing (or, for a stop, snoozed on this display), so "stop" with nothing ringing
 //! falls through to the other paths untouched.
+//!
+//! A **bare** stop ("stop", "turn it off") only reaches an alarm ringing on the display
+//! being spoken to: said in the kitchen while the bedroom alarm rings, it means the
+//! kitchen's timer, music or screen, so it falls through to System-1 / the LLM. A stop
+//! that names the alarm ("stop the alarm", "I'm up", "desliga o despertador") reaches a
+//! ringing alarm on any display, or this display's snoozed one.
 
 use super::speech_out::{Delivery, FastReply};
 use super::{Pipeline, TurnCtx};
@@ -18,8 +24,9 @@ use crate::wyoming::protocol::AlarmAction;
 pub(crate) enum AlarmIntent {
     /// Snooze, for this many minutes (`0` = the alarm's own snooze length).
     Snooze(u32),
-    /// Turn it off.
-    Stop,
+    /// Turn it off. `names_alarm`: the words say it is the alarm ("stop the alarm",
+    /// "I'm up") rather than a bare "stop" / "turn it off".
+    Stop { names_alarm: bool },
 }
 
 impl Pipeline {
@@ -35,14 +42,19 @@ impl Pipeline {
             .find_map(|lang| match_alarm_utterance(lang, transcript).map(|i| (i, lang)))?;
         let action = match intent {
             AlarmIntent::Snooze(_) => AlarmAction::Snooze,
-            AlarmIntent::Stop => AlarmAction::Stop,
+            AlarmIntent::Stop { .. } => AlarmAction::Stop,
         };
         let now = crate::timer::now_ms() as i64;
-        let targets = self.settings.timers().voice_alarm_targets(
-            action,
-            ctx.device_ctx.device_id.as_deref(),
-            now,
-        );
+        let timers = self.settings.timers();
+        let here = ctx.device_ctx.device_id.as_deref();
+        // A bare "stop" belongs to the alarm only when it rings right here; otherwise it
+        // is an ordinary stop (this display's timer, music, screen) — not ours.
+        if intent == (AlarmIntent::Stop { names_alarm: false })
+            && !timers.alarm_ringing_on(here, now)
+        {
+            return None;
+        }
+        let targets = timers.voice_alarm_targets(action, here, now);
         let first = targets.first()?; // nothing ringing: not ours
         self.phrase_matched(ctx, lang);
         let reply = match intent {
@@ -55,7 +67,7 @@ impl Pipeline {
                 FastReply::say(phrases::alarm_snoozed(lang, shown))
                     .with_action(DeviceAction::SnoozeAlarm { minutes })
             }
-            AlarmIntent::Stop => {
+            AlarmIntent::Stop { .. } => {
                 FastReply::say(phrases::alarm_stopped(lang)).with_action(DeviceAction::StopAlarm)
             }
         }
@@ -64,6 +76,24 @@ impl Pipeline {
         ctx.timing.path = Some("alarm".to_string());
         let delivery = self.speak_fast_reply(ctx, &reply).await;
         Some((reply.text, delivery))
+    }
+}
+
+/// Words that say a stop is about the alarm itself — its name, or waking up ("I'm up",
+/// "acordei", "je suis réveillé") — per language. A stop with one of them may reach an
+/// alarm on another display (see the module docs).
+fn alarm_words(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::En => &["alarm", "alarms", "up", "awake"],
+        Lang::PtBr => &[
+            "alarme",
+            "despertador",
+            "acordei",
+            "levantei",
+            "acordado",
+            "acordada",
+        ],
+        Lang::FrCa => &["alarme", "réveil", "réveillé", "réveillée", "debout"],
     }
 }
 
@@ -160,7 +190,8 @@ fn stop_words(lang: Lang) -> (&'static [&'static str], &'static [&'static str]) 
 ///   minutes"; a spoken length ("snooze for five minutes") is kept;
 /// - a stop is made only of stop verbs and filler ("stop", "turn it off", "I'm up",
 ///   "okay okay, stop the alarm") — anything else ("stop the music", "turn off the
-///   lights") is not ours.
+///   lights") is not ours. It records whether the words name the alarm
+///   ([`alarm_words`]).
 pub(crate) fn match_alarm_utterance(lang: Lang, transcript: &str) -> Option<AlarmIntent> {
     let lower = transcript.to_lowercase();
     let words: Vec<&str> = lower
@@ -201,7 +232,8 @@ pub(crate) fn match_alarm_utterance(lang: Lang, transcript: &str) -> Option<Alar
         .iter()
         .all(|w| verbs.contains(w) || filler.contains(w));
     let has_verb = words.iter().any(|w| verbs.contains(w));
-    (all_ours && has_verb).then_some(AlarmIntent::Stop)
+    let names_alarm = words.iter().any(|w| alarm_words(lang).contains(w));
+    (all_ours && has_verb).then_some(AlarmIntent::Stop { names_alarm })
 }
 
 #[cfg(test)]
@@ -238,17 +270,22 @@ mod tests {
 
     #[test]
     fn stop_only_from_stop_words() {
+        for s in ["stop", "turn it off", "okay stop", "be quiet"] {
+            assert_eq!(
+                match_alarm_utterance(Lang::En, s),
+                Some(AlarmIntent::Stop { names_alarm: false }),
+                "{s}"
+            );
+        }
         for s in [
-            "stop",
             "Stop the alarm.",
-            "turn it off",
             "okay okay I'm up",
             "I'm awake",
             "alarm off please",
         ] {
             assert_eq!(
                 match_alarm_utterance(Lang::En, s),
-                Some(AlarmIntent::Stop),
+                Some(AlarmIntent::Stop { names_alarm: true }),
                 "{s}"
             );
         }
@@ -263,11 +300,19 @@ mod tests {
         }
         assert_eq!(
             match_alarm_utterance(Lang::PtBr, "desliga o alarme"),
-            Some(AlarmIntent::Stop)
+            Some(AlarmIntent::Stop { names_alarm: true })
+        );
+        assert_eq!(
+            match_alarm_utterance(Lang::PtBr, "desliga"),
+            Some(AlarmIntent::Stop { names_alarm: false })
         );
         assert_eq!(
             match_alarm_utterance(Lang::FrCa, "arrête l'alarme"),
-            Some(AlarmIntent::Stop)
+            Some(AlarmIntent::Stop { names_alarm: true })
+        );
+        assert_eq!(
+            match_alarm_utterance(Lang::FrCa, "arrête"),
+            Some(AlarmIntent::Stop { names_alarm: false })
         );
     }
 }

@@ -704,8 +704,9 @@ Add to the `audio-start` `screen` block (device → Core), surfaced on `Decision
   **`stop_dismiss`** label; the orchestrator resolves the referent via the ladder below.
 
 ### 17.3 The priority ladder (deterministic; orchestrator owns the referent)
-1. alarm **ringing** → turn the ringing timer off, else stop the ringing wake-up alarm
-   (`DeviceAction::StopAlarm`; a repeating alarm keeps its next occurrence) *(loudest thing wins)*
+1. alarm **ringing** → turn the ringing timer off, else stop **this display's** ringing wake-up
+   alarm (`DeviceAction::StopAlarm`; a repeating alarm keeps its next occurrence) *(loudest thing
+   wins; another display's alarm is never what a bare "stop" means)*
 2. else timer **running** → `timer_cancel`
 3. else media **playing** → pause
 4. else recipe/weather **screen up** → dismiss it
@@ -876,11 +877,14 @@ byte-identical for frames; this is *data*, but keep the tests green).
   dismissed since 2026-10-21, and wake-up alarms (`plans/TimersPlan.md` § Alarms) ring until
   snoozed or stopped. `TimerContext` now carries `ringing` (timers) and `alarms_ringing` (alarms,
   computed from the Core's alarm list), folded into the classifier `state` as `alarm_ringing`.
-  Rung 1 turns a ringing timer off first, else stops the ringing alarm; `timer_cancel`'s bare
-  "turn off the alarm" does the same. **Snooze and stop by voice don't need System-1 at all:** the
+  Rung 1 turns a ringing timer off first, else stops the alarm ringing on the speaking display
+  (`alarms_ringing_here`) — a bare "stop" in the kitchen never silences the bedroom alarm;
+  `timer_cancel`'s "turn off the alarm" (which names it) stops any display's ringing alarm, and
+  a request that names a timer ("stop the timer") never stops an alarm. **Snooze and stop by voice don't need System-1 at all:** the
   zero-model alarm fast path (`orchestrator/alarm.rs`, en/pt/fr) runs before Home Assistant and
   System-1 — even with the `none` engine — and acts only while an alarm is ringing (a stop also
-  while snoozed on the speaking display), so the ladder rung is the backstop for classifier-routed
+  while snoozed on the speaking display; a bare stop only for an alarm ringing on the speaking
+  display), so the ladder rung is the backstop for classifier-routed
   phrasings.
 - **`media` state** — lands with music transport; same orthogonal-field pattern.
 - **Labeled timer query/cancel** — needs the free-form label slot → stays on System-2.

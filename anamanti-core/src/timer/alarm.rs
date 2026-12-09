@@ -530,6 +530,28 @@ impl TimerService {
         WyomingEvent::alarms(&list)
     }
 
+    /// Whether one of `device_id`'s alarms is ringing at `now_ms` — what a bare "stop"
+    /// said to that display may turn off (`orchestrator/alarm.rs`).
+    pub fn alarm_ringing_on(&self, device_id: Option<&str>, now_ms: i64) -> bool {
+        self.alarm_ringing_on_in(device_id, now_ms, &Local)
+    }
+
+    pub fn alarm_ringing_on_in<Tz: TimeZone>(
+        &self,
+        device_id: Option<&str>,
+        now_ms: i64,
+        tz: &Tz,
+    ) -> bool {
+        let Some(device_id) = device_id.filter(|d| !d.is_empty()) else {
+            return false;
+        };
+        let state = self.state.lock().unwrap();
+        state.alarms.iter().any(|a| {
+            a.device_id == device_id
+                && matches!(rule::status_at(a, now_ms, tz), AlarmStatus::Ringing { .. })
+        })
+    }
+
     /// How many alarms are ringing right now (any display).
     pub fn alarms_ringing(&self, now_ms: i64) -> u32 {
         let state = self.state.lock().unwrap();
@@ -890,6 +912,18 @@ mod tests {
         let got = s.voice_alarm_action_in(AlarmAction::Stop, 0, Some("dev-b"), at + MIN, &New_York);
         assert_eq!(got[0].id, b.id);
         assert_eq!(got[0].snoozed_until_ms, 0);
+    }
+
+    #[test]
+    fn ringing_on_is_per_display() {
+        let s = svc();
+        let start = ny(2026, 12, 8, 0, 0);
+        s.add_alarm(SharedAlarm::new(0, 7, 0, days::DAILY, 0), "dev-b", start);
+        let at = ny(2026, 12, 8, 7, 0);
+        assert!(s.alarm_ringing_on_in(Some("dev-b"), at, &New_York));
+        assert!(!s.alarm_ringing_on_in(Some("dev-k"), at, &New_York));
+        assert!(!s.alarm_ringing_on_in(None, at, &New_York));
+        assert!(!s.alarm_ringing_on_in(Some("dev-b"), at - MIN, &New_York));
     }
 
     #[test]

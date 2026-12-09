@@ -111,7 +111,9 @@ off overnight.
 4. **Snooze / stop:** an unanswered alarm rings for at most 30 minutes
    (`RING_LIMIT_MS`), then the occurrence is over. Snooze rings again after the alarm's
    snooze length (default 10 min; a voice "snooze for five minutes" overrides it) and can
-   be repeated. Stop ends the occurrence: a repeating alarm keeps its next one, a one-off
+   be repeated; snoozing a snoozed alarm only ever moves its ring later, so snoozes
+   replayed out of order (a display's queued slap after a voice snooze) end on the latest.
+   Stop ends the occurrence: a repeating alarm keeps its next one, a one-off
    switches off (kept in the list, switch it back on). Setting the same alarm again (same
    display, time and days) switches the existing one back on instead of adding a copy.
 5. **Sounds:** built-in Bell (the timer bell), Chime, Beeps, or **Play my music**: the
@@ -164,7 +166,13 @@ off overnight.
   before Home Assistant and System-1): "snooze", "five more minutes", "stop", "turn it
   off", "I'm up" act only when an alarm is ringing (or, for a stop, snoozed on this
   display) — this display's first, else any ringing one; otherwise the turn falls through.
-  System-1's stop ladder rung 1 is live (`TimerContext::alarms_ringing`).
+  A **bare** stop ("stop", "turn it off") only reaches an alarm ringing on the display
+  spoken to; said in the kitchen while the bedroom alarm rings it is the kitchen's timer,
+  music or screen, and falls through. A stop that names the alarm ("stop the alarm", "I'm
+  up", "desliga o despertador") reaches any display's ringing alarm or this display's
+  snoozed one. System-1's stop ladder rung 1 is live for this display's ringing alarm
+  (`TimerContext::alarms_ringing_here`); `timer_cancel`'s "turn off the alarm" reaches any
+  display's, and a request that names a timer never stops an alarm.
 - **Display — `rust/src/engine/alarm.rs`.** The list is saved in `<app support>/alarms/
   alarms.json` (`set_alarm_store_dir`, called at boot before the engine). A watch loop on
   the engine's runtime re-reads it every second (and on every change): it sends Flutter

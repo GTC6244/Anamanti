@@ -481,6 +481,21 @@ impl TimerService {
                     )
                 })
                 .count() as u32,
+            alarms_ringing_here: state
+                .alarms
+                .iter()
+                .filter(|a| {
+                    device_id == Some(a.device_id.as_str())
+                        && matches!(
+                            crate::wyoming::protocol::alarm::status_at(
+                                a,
+                                now_ms as i64,
+                                &chrono::Local
+                            ),
+                            crate::wyoming::protocol::AlarmStatus::Ringing { .. }
+                        )
+                })
+                .count() as u32,
         }
     }
 

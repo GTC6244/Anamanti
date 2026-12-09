@@ -489,6 +489,7 @@ mod tests {
                 next_remaining_secs: Some(90),
                 labels: vec![],
                 alarms_ringing: 0,
+                alarms_ringing_here: 0,
             },
             speaker: Default::default(),
         };
