@@ -144,6 +144,7 @@ impl NowPlayingService {
         let meta = ConnectedDevice {
             device_id: device_id.to_string(),
             name: name.to_string(),
+            ..Default::default()
         };
         self.channels.register(meta, initial)
     }

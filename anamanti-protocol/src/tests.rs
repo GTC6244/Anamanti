@@ -136,6 +136,7 @@ fn type_constants_are_stable() {
         (types::ANAMANTI_HELLO, "anamanti-hello"),
         (types::ANAMANTI_NOTIFY, "anamanti-notify"),
         (types::ANAMANTI_NOTIFY_ACK, "anamanti-notify-ack"),
+        (types::ANAMANTI_AGENDA, "anamanti-agenda"),
         (types::RECIPE, "anamanti-recipe"),
         (types::WEATHER, "anamanti-weather"),
         (types::PLACE, "anamanti-place"),
@@ -369,6 +370,45 @@ async fn music_frames_roundtrip_and_decode() {
     let timers = WyomingEvent::hello_timers("dev", "core", "Kitchen");
     assert_eq!(timers.hello_role(), "timers");
     assert_eq!(timers.hello_name(), Some("Kitchen"));
+}
+
+#[tokio::test]
+async fn hello_room_mode_is_optional_and_backward_compatible() {
+    // No room mode: the frame is byte-identical to before (older Cores see nothing new).
+    let plain = WyomingEvent::hello("dev", "", "Bedroom");
+    assert_eq!(
+        plain.clone().with_room_mode("").to_bytes(),
+        plain.to_bytes()
+    );
+    assert_eq!(plain.hello_room_mode(), None);
+
+    let bedroom =
+        roundtrip(&WyomingEvent::hello("dev", "", "Bedroom").with_room_mode("bedroom")).await;
+    assert_eq!(bedroom.hello_room_mode(), Some("bedroom"));
+    assert_eq!(bedroom.hello_role(), "notify");
+    assert_eq!(bedroom.hello_device_id(), Some("dev"));
+
+    // Only hello frames carry it.
+    let other = WyomingEvent::interrupt().with_room_mode("bedroom");
+    assert!(other.data.get("room_mode").is_none());
+    assert_eq!(other.hello_room_mode(), None);
+}
+
+#[tokio::test]
+async fn agenda_roundtrips_next_event_and_none() {
+    let next = roundtrip(&WyomingEvent::agenda(Some(("Dentist", 1_700_000_000_000)))).await;
+    assert_eq!(
+        next.agenda_next(),
+        Some(Some(("Dentist".to_string(), 1_700_000_000_000)))
+    );
+    let none = roundtrip(&WyomingEvent::agenda(None)).await;
+    assert_eq!(none.agenda_next(), Some(None));
+    assert_eq!(WyomingEvent::interrupt().agenda_next(), None);
+    let blank = WyomingEvent::with_data(
+        types::ANAMANTI_AGENDA,
+        json!({ "next": { "title": " ", "start_ms": 1 } }),
+    );
+    assert_eq!(blank.agenda_next(), Some(None));
 }
 
 #[tokio::test]

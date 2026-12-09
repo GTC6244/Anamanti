@@ -285,6 +285,11 @@ pub mod types {
     /// device → orchestrator: acknowledge a notification by `id` (data: `id`,
     /// `result`). Reserved for a later delivery-tracking phase.
     pub const ANAMANTI_NOTIFY_ACK: &str = "anamanti-notify-ack";
+    /// orchestrator → device: the household's **next calendar event** for the clock
+    /// face's status row (data: `next` = `{ "title", "start_ms" }` (epoch ms), or `null`
+    /// when nothing is coming up soon). Rides the persistent `role=weather` ambient
+    /// channel beside the current-conditions push (plans/DisplayUI.md, clock face).
+    pub const ANAMANTI_AGENDA: &str = "anamanti-agenda";
 
     /// orchestrator → device: show / dismiss / drive the recipe-mode screen (data:
     /// `action` = `"show"`/`"dismiss"`/`"navigate"`/`"scroll"`/`"step"`; for `show`, `recipe` is
@@ -912,6 +917,58 @@ impl WyomingEvent {
         } else {
             None
         }
+    }
+
+    /// Stamp this display's **room mode** (`"kitchen"` / `"office"` / `"bedroom"`) on an
+    /// `anamanti-hello` frame as the optional `data.room_mode` field. Backward
+    /// compatible: an empty `room_mode` leaves the frame unchanged, and an older Core
+    /// ignores the extra field. A no-op on any other frame type.
+    pub fn with_room_mode(mut self, room_mode: &str) -> Self {
+        let mode = room_mode.trim();
+        if self.event_type == types::ANAMANTI_HELLO && !mode.is_empty() {
+            if let Value::Object(map) = &mut self.data {
+                map.insert("room_mode".into(), Value::String(mode.to_string()));
+            }
+        }
+        self
+    }
+
+    /// The optional `room_mode` from an `anamanti-hello` frame (`None` for another
+    /// frame type, or a display that predates the field / sent none).
+    pub fn hello_room_mode(&self) -> Option<&str> {
+        if self.event_type == types::ANAMANTI_HELLO {
+            self.data
+                .get("room_mode")
+                .and_then(Value::as_str)
+                .filter(|m| !m.is_empty())
+        } else {
+            None
+        }
+    }
+
+    /// An `anamanti-agenda` push (orchestrator → device): the next calendar event
+    /// (`title`, start as epoch milliseconds), or `None` for "nothing coming up".
+    pub fn agenda(next: Option<(&str, i64)>) -> Self {
+        let next = match next {
+            Some((title, start_ms)) => json!({ "title": title, "start_ms": start_ms }),
+            None => Value::Null,
+        };
+        Self::with_data(types::ANAMANTI_AGENDA, json!({ "next": next }))
+    }
+
+    /// Decode an `anamanti-agenda` frame: `None` if this is a different frame,
+    /// `Some(None)` for "nothing coming up", `Some(Some((title, start_ms)))` otherwise.
+    /// A `next` object missing its title or start reads as "nothing coming up".
+    pub fn agenda_next(&self) -> Option<Option<(String, i64)>> {
+        if self.event_type != types::ANAMANTI_AGENDA {
+            return None;
+        }
+        let next = self.data.get("next").and_then(|n| {
+            let title = n.get("title")?.as_str()?.trim();
+            let start = n.get("start_ms")?.as_i64()?;
+            (!title.is_empty()).then(|| (title.to_string(), start))
+        });
+        Some(next)
     }
 
     /// The `role` from an `anamanti-hello` frame's `data.role` (`"notify"` /

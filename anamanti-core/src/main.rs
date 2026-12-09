@@ -481,6 +481,17 @@ async fn run() -> Result<()> {
         );
     }
 
+    // The household's next calendar event for the displays' clock face, pushed over the
+    // same ambient (`role=weather`) channel. Only when a web calendar is configured.
+    if let Some(calendar) = pipeline.settings().calendar_source() {
+        anamanti_core::weather::service::spawn_agenda_periodic(weather_svc.clone(), calendar);
+        log::info!(
+            "agenda push: every {}s (next event within {}h)",
+            anamanti_core::weather::service::AGENDA_INTERVAL.as_secs(),
+            anamanti_core::weather::service::AGENDA_HORIZON.num_hours(),
+        );
+    }
+
     // Ambient music now-playing push: the registry of persistent `role="music"` channels
     // the device dials, plus a periodic task that reads the current Spotify playback
     // (track + up-next queue) from the live settings and fans it out so the display's
