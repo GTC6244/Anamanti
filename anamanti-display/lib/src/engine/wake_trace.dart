@@ -26,4 +26,6 @@ String wakeTraceStateLine(
 }) =>
     'state phase=${state.phase.name} awake=${state.screenAwake} '
     'present=${state.userPresent} dark=$dark '
-    'brightness=${brightness.toStringAsFixed(2)} online=${state.online}';
+    'brightness=${brightness.toStringAsFixed(2)} online=${state.online}'
+    // During sleep hours, what the sleep face is (blackout / dim clock / peek / none).
+    '${state.sleepActive ? ' sleep=${state.sleepFace.name}' : ''}';

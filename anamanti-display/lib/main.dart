@@ -22,6 +22,7 @@ import 'package:anamanti_display/src/engine/notification_controller.dart';
 import 'package:anamanti_display/src/engine/update_controller.dart';
 import 'package:anamanti_display/src/engine/weather_channel_controller.dart';
 import 'package:anamanti_display/src/engine/screen_brightness.dart';
+import 'package:anamanti_display/src/engine/sleep_hours.dart';
 import 'package:anamanti_display/src/engine/wake_trace.dart';
 import 'package:anamanti_display/src/update/updater_channel.dart';
 import 'package:anamanti_display/src/engine/wakeword_config.dart';
@@ -52,6 +53,7 @@ import 'package:anamanti_display/src/rust/api/engine.dart'
         setMusicContext,
         setPlaceContext,
         setRecipeContext,
+        setReplyGain,
         setWeatherContext,
         startWakeTrace,
         updateDiagnosticsTuning;
@@ -146,6 +148,10 @@ class _AmbientHomeState extends State<AmbientHome> {
 
   /// The last state line written to the wake-word trace, so it only logs changes.
   String? _lastTraceState;
+
+  /// The spoken-reply gain last sent to the engine (sleep hours lower it), so the
+  /// native call only happens on a change.
+  double? _lastReplyGain;
 
   @override
   void initState() {
@@ -307,8 +313,8 @@ class _AmbientHomeState extends State<AmbientHome> {
   Future<void> _syncDriveFromOrchestrator() async {
     try {
       final t = await _client.fetchDriveToken();
-      if (!t.configured)
-        return; // orchestrator not set up for Drive; keep our values
+      // Orchestrator not set up for Drive: keep our values.
+      if (!t.configured) return;
       final next = t.applyTo(_settings);
       if (next != _settings) {
         _settings = next;
@@ -432,6 +438,8 @@ class _AmbientHomeState extends State<AmbientHome> {
       _settings.coveredCameraMode,
       _settings.nightWindow,
     );
+    // Sleep hours + the idle screen (issue #211), over the same night window.
+    _applySleepSettings(assistant, _settings);
 
     // Proactive-notification channel: a persistent, device-dialed connection to the
     // pinned orchestrator that receives pushed visual notifications (Approach A).
@@ -444,6 +452,8 @@ class _AmbientHomeState extends State<AmbientHome> {
         discoveryTimeoutSecs: BigInt.zero,
         deviceId: _settings.deviceId,
         deviceName: _settings.deviceName,
+        // This display's room, announced to the Core (`room_mode` on the hello).
+        roomMode: _settings.roomMode.wireName,
       ),
     )..start();
 
@@ -461,6 +471,8 @@ class _AmbientHomeState extends State<AmbientHome> {
         deviceName: _settings.deviceName,
       ),
       onReport: assistant.applyWeatherPush,
+      // The household's next calendar event for the clock face rides the same channel.
+      onAgenda: assistant.applyAgendaPush,
     )..start();
 
     // Music now-playing channel: a persistent, device-dialed connection to the pinned
@@ -505,6 +517,9 @@ class _AmbientHomeState extends State<AmbientHome> {
       _wakeWordSync = wakeWordSync;
     });
     _assistantListenable.value = assistant;
+    // Apply the sleep-hours side effects (backlight, banner hold, reply volume) for the
+    // starting state, now that the new notification controller is in place.
+    _applyBrightness(assistant.state);
   }
 
   /// Apply settings changed on the [SettingsScreen] (already persisted there):
@@ -536,6 +551,8 @@ class _AmbientHomeState extends State<AmbientHome> {
     final engineChanged =
         next.orchestratorKey != _settings.orchestratorKey ||
         next.deviceName != _settings.deviceName ||
+        // The room is announced on the notify channel's hello, so re-open it.
+        next.roomMode != _settings.roomMode ||
         next.wakeWord != _settings.wakeWord ||
         next.smoothingWindow != _settings.smoothingWindow ||
         next.fireOnPeak != _settings.fireOnPeak ||
@@ -582,6 +599,7 @@ class _AmbientHomeState extends State<AmbientHome> {
     // Night dimming on/off and the covered-camera choice are live: hand the latter to
     // the controller, then re-apply the backlight for the current state.
     _assistant?.updateCoveredCamera(next.coveredCameraMode, next.nightWindow);
+    if (_assistant != null) _applySleepSettings(_assistant!, next);
     _applyBrightness(_assistant?.state);
     // Photo rotation time is live: retime the running slideshow (no-op if unchanged).
     _slideshow.setInterval(Duration(seconds: next.slideIntervalSecs));
@@ -619,14 +637,33 @@ class _AmbientHomeState extends State<AmbientHome> {
   /// window when a covered camera is on the schedule) and
   /// [AppSettings.nightDimEnabled] is on. Deduped by
   /// the controller, so it's cheap to call on every state emit.
+  ///
+  /// Sleep hours (issue #211) ride the same path: [sleepBacklightFor] picks the dark /
+  /// peek override (leaving it fades up with a sunrise), banners are held, and spoken
+  /// replies are quieter while [AssistantState.sleepActive].
   void _applyBrightness(AssistantState? state) {
     if (state == null) return;
     final dark = _settings.nightDimEnabled && state.effectiveRoomDark;
-    _brightness.apply(state.screenAwake, dark: dark);
+    final sleep = sleepBacklightFor(state);
+    _brightness.apply(state.screenAwake, dark: dark, sleep: sleep);
+    _notifications?.setHeld(state.sleepActive);
+    final gain = state.sleepActive ? kSleepReplyGain : 1.0;
+    if (gain != _lastReplyGain) {
+      _lastReplyGain = gain;
+      try {
+        setReplyGain(gain: gain);
+      } catch (e) {
+        debugPrint('reply gain unavailable: $e');
+      }
+    }
     final line = wakeTraceStateLine(
       state,
       dark: dark,
-      brightness: _brightness.levelFor(state.screenAwake, dark: dark),
+      brightness: _brightness.levelFor(
+        state.screenAwake,
+        dark: dark,
+        sleep: sleep,
+      ),
     );
     if (line != _lastTraceState) {
       _lastTraceState = line;
@@ -635,6 +672,15 @@ class _AmbientHomeState extends State<AmbientHome> {
         utcOffsetMins: DateTime.now().timeZoneOffset.inMinutes,
       );
     }
+  }
+
+  /// Hand the sleep-hours + idle-screen settings to [assistant] (live, no restart).
+  void _applySleepSettings(AssistantController assistant, AppSettings s) {
+    assistant.updateSleepSettings(
+      enabled: s.sleepHoursEnabled,
+      style: s.sleepStyle,
+      idleScreen: s.idleScreen,
+    );
   }
 
   /// Start the wake-word trace. Diagnostics only, so a failure here (no storage, say)
@@ -721,6 +767,7 @@ class _AmbientHomeState extends State<AmbientHome> {
     _updates?.dispose();
     _slideshow.dispose();
     _brightness.reset();
+    _brightness.dispose();
     super.dispose();
   }
 
@@ -770,11 +817,19 @@ class _AmbientHomeState extends State<AmbientHome> {
     return PopScope(
       canPop: false,
       // A screen touch counts as user activity: reset the dim countdown (and brighten
-      // a dimmed screen). Translucent so it observes every touch without stealing it
-      // from the widgets below (settings control, timer chips, notification banner).
+      // a dimmed screen) — or, during sleep hours, show the very dim clock for a few
+      // seconds. Translucent so it observes every touch without stealing it from the
+      // widgets below (settings control, timer chips, notification banner).
       child: Listener(
         behavior: HitTestBehavior.translucent,
-        onPointerDown: (_) => noteUserActivity(),
+        onPointerDown: (_) {
+          final a = _assistant;
+          if (a != null) {
+            a.noteTouch();
+          } else {
+            noteUserActivity();
+          }
+        },
         child: content,
       ),
     );

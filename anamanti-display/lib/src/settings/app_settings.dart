@@ -11,6 +11,8 @@
 import 'package:flutter/foundation.dart';
 
 import 'package:anamanti_display/src/engine/night_schedule.dart';
+import 'package:anamanti_display/src/engine/room_mode.dart';
+import 'package:anamanti_display/src/engine/sleep_hours.dart';
 
 /// Which idle-screen photo source to use.
 ///  * [local]   — built-in ambient gradients (offline fallback).
@@ -64,6 +66,10 @@ class AppSettings {
     this.orchestratorKey = '',
     this.deviceId = '',
     this.deviceName = '',
+    this.roomMode = RoomMode.defaultMode,
+    this.idleScreen = IdleScreen.photos,
+    this.sleepHoursEnabled = false,
+    this.sleepStyle = SleepStyle.defaultStyle,
     this.wakeWord = 'hey_jarvis',
     this.threshold = 0.5,
     this.activeThreshold = 0.7,
@@ -124,6 +130,39 @@ class AppSettings {
   /// Human-friendly label for this display (e.g. "Kitchen"), editable on the Settings
   /// screen and sent to the Core alongside [deviceId]. Empty until the user names it.
   final String deviceName;
+
+  /// Which room this display is in (Settings → Device → Connection). Sent to the Core on
+  /// the notify `anamanti-hello` (`room_mode`). Choosing a room applies its defaults
+  /// ([withRoomMode]); the default (kitchen) keeps the long-standing behaviour.
+  final RoomMode roomMode;
+
+  /// What the idle screen shows: photos, the clock face, or photos by day and the clock
+  /// during the night hours (Settings → Display → Photos). Applied live.
+  final IdleScreen idleScreen;
+
+  /// Whether this display has sleep hours (Settings → Display → Night): during the
+  /// night hours ([nightWindow]) the screen goes dark, camera motion is ignored, banners
+  /// wait, and replies are quieter. Works whether or not the camera is covered.
+  final bool sleepHoursEnabled;
+
+  /// What the screen shows during sleep hours: fully black (default) or a dim red clock.
+  final SleepStyle sleepStyle;
+
+  /// This display's sleep hours: [sleepHoursEnabled] over the night window.
+  SleepHours get sleepHours => SleepHours(
+    enabled: sleepHoursEnabled,
+    window: nightWindow,
+    style: sleepStyle,
+  );
+
+  /// These settings moved to [mode], with that room's defaults applied: its idle screen
+  /// (the bedroom gets the clock face, so photos are off) and whether sleep hours are on.
+  /// Each can still be changed afterwards.
+  AppSettings withRoomMode(RoomMode mode) => copyWith(
+    roomMode: mode,
+    idleScreen: mode.defaultIdleScreen,
+    sleepHoursEnabled: mode.defaultSleepHours,
+  );
 
   /// Selected wake-word model name (`<name>.onnx`).
   final String wakeWord;
@@ -238,7 +277,8 @@ class AppSettings {
 
   /// Night window start / end, minutes after local midnight (0..1439). The window may
   /// wrap past midnight (the default 21:00 → 07:00). Used by the
-  /// [CoveredCameraMode.schedule] mode.
+  /// [CoveredCameraMode.schedule] mode, by sleep hours ([sleepHoursEnabled]) and by the
+  /// "photos by day, clock by night" idle screen.
   final int nightStartMinutes;
   final int nightEndMinutes;
 
@@ -339,6 +379,10 @@ class AppSettings {
     String? orchestratorKey,
     String? deviceId,
     String? deviceName,
+    RoomMode? roomMode,
+    IdleScreen? idleScreen,
+    bool? sleepHoursEnabled,
+    SleepStyle? sleepStyle,
     String? wakeWord,
     double? threshold,
     double? activeThreshold,
@@ -386,6 +430,10 @@ class AppSettings {
       orchestratorKey: orchestratorKey ?? this.orchestratorKey,
       deviceId: deviceId ?? this.deviceId,
       deviceName: deviceName ?? this.deviceName,
+      roomMode: roomMode ?? this.roomMode,
+      idleScreen: idleScreen ?? this.idleScreen,
+      sleepHoursEnabled: sleepHoursEnabled ?? this.sleepHoursEnabled,
+      sleepStyle: sleepStyle ?? this.sleepStyle,
       wakeWord: wakeWord ?? this.wakeWord,
       threshold: threshold ?? this.threshold,
       activeThreshold: activeThreshold ?? this.activeThreshold,
@@ -436,6 +484,10 @@ class AppSettings {
     'orchestratorKey': orchestratorKey,
     'deviceId': deviceId,
     'deviceName': deviceName,
+    'roomMode': roomMode.name,
+    'idleScreen': idleScreen.name,
+    'sleepHoursEnabled': sleepHoursEnabled,
+    'sleepStyle': sleepStyle.name,
     'wakeWord': wakeWord,
     'threshold': threshold,
     'activeThreshold': activeThreshold,
@@ -498,6 +550,21 @@ class AppSettings {
       deviceName: json['deviceName'] is String
           ? json['deviceName'] as String
           : defaults.deviceName,
+      roomMode: RoomMode.values.firstWhere(
+        (m) => m.name == json['roomMode'],
+        orElse: () => defaults.roomMode,
+      ),
+      idleScreen: IdleScreen.values.firstWhere(
+        (m) => m.name == json['idleScreen'],
+        orElse: () => defaults.idleScreen,
+      ),
+      sleepHoursEnabled: json['sleepHoursEnabled'] is bool
+          ? json['sleepHoursEnabled'] as bool
+          : defaults.sleepHoursEnabled,
+      sleepStyle: SleepStyle.values.firstWhere(
+        (m) => m.name == json['sleepStyle'],
+        orElse: () => defaults.sleepStyle,
+      ),
       wakeWord:
           json['wakeWord'] is String && (json['wakeWord'] as String).isNotEmpty
           ? json['wakeWord'] as String
@@ -662,6 +729,10 @@ class AppSettings {
       orchestratorKey == other.orchestratorKey &&
       deviceId == other.deviceId &&
       deviceName == other.deviceName &&
+      roomMode == other.roomMode &&
+      idleScreen == other.idleScreen &&
+      sleepHoursEnabled == other.sleepHoursEnabled &&
+      sleepStyle == other.sleepStyle &&
       wakeWord == other.wakeWord &&
       threshold == other.threshold &&
       activeThreshold == other.activeThreshold &&
@@ -757,6 +828,7 @@ class AppSettings {
       fontScale,
       advancedMode,
       followHouseholdWakeWord,
+      Object.hash(roomMode, idleScreen, sleepHoursEnabled, sleepStyle),
     ),
   );
 }

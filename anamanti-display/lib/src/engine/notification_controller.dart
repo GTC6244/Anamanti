@@ -26,9 +26,9 @@ class NotificationController extends ChangeNotifier {
     Duration autoDismiss = const Duration(seconds: 20),
     // `config`/`autoDismiss` are public named params; a `this._config` initializing
     // formal would be an unusable private named parameter, so assign them here.
-  })  : _config = config, // ignore: prefer_initializing_formals
-        _startChannel = startChannel ?? _defaultChannel,
-        _autoDismiss = autoDismiss; // ignore: prefer_initializing_formals
+  }) : _config = config, // ignore: prefer_initializing_formals
+       _startChannel = startChannel ?? _defaultChannel,
+       _autoDismiss = autoDismiss; // ignore: prefer_initializing_formals
 
   static Stream<NotifyEvent> _defaultChannel(NotifyConfig config) =>
       startNotifyChannel(config: config);
@@ -40,6 +40,22 @@ class NotificationController extends ChangeNotifier {
   StreamSubscription<NotifyEvent>? _sub;
   Timer? _dismissTimer;
   NotifyEvent? _current;
+
+  /// While held (sleep hours, issue #211), incoming notifications wait here instead of
+  /// showing; they show one after another once released. Bounded to the newest
+  /// [maxHeld].
+  final List<NotifyEvent> _held = <NotifyEvent>[];
+  bool _holding = false;
+  bool _disposed = false;
+
+  /// How many held notifications are kept (oldest dropped first).
+  static const int maxHeld = 10;
+
+  /// Whether banners are being held.
+  bool get holding => _holding;
+
+  /// How many notifications are waiting for the hold to end.
+  int get heldCount => _held.length;
 
   /// The notification currently shown, or null when nothing is showing.
   NotifyEvent? get current => _current;
@@ -56,7 +72,52 @@ class NotificationController extends ChangeNotifier {
     );
   }
 
+  /// Hold banners ([hold] = true, e.g. while sleep hours are on) or release them. While
+  /// held, new notifications queue silently (a banner already up is put back in the
+  /// queue); on release they show in arrival order, each for the usual time. A no-op
+  /// when unchanged.
+  void setHeld(bool hold) {
+    if (_disposed || hold == _holding) return;
+    _holding = hold;
+    if (hold) {
+      final showing = _current;
+      if (showing != null) {
+        _dismissTimer?.cancel();
+        _dismissTimer = null;
+        _current = null;
+        _queue(showing, front: true);
+        notifyListeners();
+      }
+    } else if (_current == null) {
+      _showNextHeld();
+    }
+  }
+
+  void _queue(NotifyEvent event, {bool front = false}) {
+    if (front) {
+      _held.insert(0, event);
+    } else {
+      _held.add(event);
+    }
+    while (_held.length > maxHeld) {
+      _held.removeAt(0);
+    }
+  }
+
+  void _showNextHeld() {
+    if (_holding || _held.isEmpty) return;
+    _show(_held.removeAt(0));
+  }
+
   void _onEvent(NotifyEvent event) {
+    if (_holding) {
+      _queue(event);
+      return;
+    }
+    _show(event);
+  }
+
+  void _show(NotifyEvent event) {
     _current = event;
     _dismissTimer?.cancel();
     if (_autoDismiss > Duration.zero) {
@@ -73,10 +134,13 @@ class NotificationController extends ChangeNotifier {
       _current = null;
       notifyListeners();
     }
+    // Banners held during sleep hours drain one at a time.
+    _showNextHeld();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _dismissTimer?.cancel();
     _sub?.cancel();
     super.dispose();

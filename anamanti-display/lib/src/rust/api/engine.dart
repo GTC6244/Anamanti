@@ -78,6 +78,13 @@ void dismissTimer({required int id}) =>
 void noteUserActivity() =>
     RustLib.instance.api.crateApiEngineNoteUserActivity();
 
+/// Set the volume of the assistant's **spoken replies** (`gain` in `[0, 1]`, `1.0` =
+/// normal). The display lowers it during sleep hours (issue #211) so a late-night
+/// answer is quiet; timer bells and alarms are unaffected. Applies to replies queued
+/// from now on; a harmless no-op when no engine is running.
+void setReplyGain({required double gain}) =>
+    RustLib.instance.api.crateApiEngineSetReplyGain(gain: gain);
+
 /// Start the always-on wake-word trace, writing to `dir` (`engine/wake_trace.rs`).
 /// Call once at boot, before the engine starts. Later calls do nothing.
 void startWakeTrace({required String dir, required int utcOffsetMins}) =>
@@ -290,7 +297,8 @@ void setFontContext({
 /// Open the persistent proactive-notification channel and stream pushed
 /// notifications to Dart. Replaces any channel already running (so it can be
 /// restarted when the pinned orchestrator changes). The channel dials the pinned
-/// orchestrator and reconnects with backoff for the life of the subscription.
+/// orchestrator and reconnects with backoff for the life of the subscription. It also
+/// opens the household timers channel (`role=timers`) beside it.
 Stream<NotifyEvent> startNotifyChannel({required NotifyConfig config}) =>
     RustLib.instance.api.crateApiEngineStartNotifyChannel(config: config);
 
@@ -415,11 +423,17 @@ class NotifyConfig {
   /// `device_id` in the `anamanti-hello` frame so the Core can name it (may be empty).
   final String deviceName;
 
+  /// This display's room mode (`"kitchen"` / `"office"` / `"bedroom"`), sent as the
+  /// optional `room_mode` of the notify `anamanti-hello` so the Core can find a room's
+  /// display (empty = not sent).
+  final String roomMode;
+
   const NotifyConfig({
     required this.orchestratorKey,
     required this.discoveryTimeoutSecs,
     required this.deviceId,
     required this.deviceName,
+    required this.roomMode,
   });
 
   @override
@@ -427,7 +441,8 @@ class NotifyConfig {
       orchestratorKey.hashCode ^
       discoveryTimeoutSecs.hashCode ^
       deviceId.hashCode ^
-      deviceName.hashCode;
+      deviceName.hashCode ^
+      roomMode.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -437,7 +452,8 @@ class NotifyConfig {
           orchestratorKey == other.orchestratorKey &&
           discoveryTimeoutSecs == other.discoveryTimeoutSecs &&
           deviceId == other.deviceId &&
-          deviceName == other.deviceName;
+          deviceName == other.deviceName &&
+          roomMode == other.roomMode;
 }
 
 /// One proactive notification pushed from the orchestrator, streamed to Flutter.
@@ -1144,22 +1160,26 @@ class WeatherConfig {
           deviceName == other.deviceName;
 }
 
-/// One ambient current-conditions push from the orchestrator, streamed to Flutter.
-/// `report_json` is the serialized weather report (location_label, units, current{…},
-/// daily[]); the UI decodes it for the clock indicator (and refreshes the full screen
-/// if it's open). Flat struct so the FRB boundary stays dependency-free.
+/// One ambient push from the orchestrator, streamed to Flutter. For `kind ==
+/// "weather"`, `report_json` is the serialized weather report (location_label, units,
+/// current{…}, daily[]); the UI decodes it for the clock indicator (and refreshes the
+/// full screen if it's open). For `kind == "agenda"` it is the household's next
+/// calendar event as `{"title","start_ms"}` JSON, or empty for "nothing coming up" (the
+/// clock face's next-event slot). Flat struct so the FRB boundary stays dependency-free.
 class WeatherPush {
+  final String kind;
   final String reportJson;
 
-  const WeatherPush({required this.reportJson});
+  const WeatherPush({required this.kind, required this.reportJson});
 
   @override
-  int get hashCode => reportJson.hashCode;
+  int get hashCode => kind.hashCode ^ reportJson.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is WeatherPush &&
           runtimeType == other.runtimeType &&
+          kind == other.kind &&
           reportJson == other.reportJson;
 }

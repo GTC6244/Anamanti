@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:anamanti_display/src/engine/permissions.dart';
+import 'package:anamanti_display/src/engine/room_mode.dart';
 import 'package:anamanti_display/src/engine/update_controller.dart';
 import 'package:anamanti_display/src/ui/settings/settings_controller.dart';
 import 'package:anamanti_display/src/ui/settings/settings_widgets.dart';
@@ -63,6 +64,34 @@ class DeviceConnectionTab extends StatelessWidget {
               'deviceName',
               (s) => s.copyWith(deviceName: v),
             ),
+          ),
+        ),
+        const SettingsHeader(
+          'Room',
+          caption:
+              'Where this display is. Bedroom shows a clock instead of photos and '
+              'turns on sleep hours (both can be changed under Display).',
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+          child: Wrap(
+            key: const Key('settings-room-mode'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final mode in RoomMode.values)
+                ChoiceChip(
+                  key: Key('settings-room-${mode.name}'),
+                  label: Text(mode.label),
+                  selected: mode == s.roomMode,
+                  showCheckmark: false,
+                  onSelected: (_) {
+                    if (mode != s.roomMode) {
+                      c.updateLocal(s.withRoomMode(mode));
+                    }
+                  },
+                ),
+            ],
           ),
         ),
         const SettingsHeader(

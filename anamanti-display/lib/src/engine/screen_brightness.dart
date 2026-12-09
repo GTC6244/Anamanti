@@ -16,12 +16,45 @@
 // lights are off (`AssistantState.roomDark`, gated by the "Dim at night" setting),
 // both levels drop to their night values so the display doesn't light up a dark room.
 //
-// It is deliberately tiny and injectable (the channel can be faked) so unit tests
-// can assert the awake→bright / asleep→dim mapping with no device.
+// Sleep hours (issue #211) override both: the backlight drops to its lowest
+// ([SleepBacklight.dark]) or to a very dim peek level ([SleepBacklight.peek]). Leaving
+// sleep hours — or calling [ScreenBrightnessController.startSunrise], as an alarm does —
+// fades the backlight up over a few minutes ([SunriseRamp]) instead of jumping to full.
+//
+// It is deliberately tiny and injectable (the channel and clock can be faked) so unit
+// tests can assert the awake→bright / asleep→dim mapping with no device.
+
+import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import 'package:anamanti_display/src/engine/assistant_controller.dart';
+import 'package:anamanti_display/src/engine/sleep_hours.dart';
 import 'package:anamanti_display/src/engine/wakeword_config.dart';
+
+/// The sleep-hours override for the backlight.
+enum SleepBacklight {
+  /// No override: the awake/away (and night) levels apply.
+  none,
+
+  /// The panel's lowest backlight (blackout or the dim red clock).
+  dark,
+
+  /// The very dim level for the touch peek clock or a voice turn during sleep hours.
+  peek,
+}
+
+/// The sleep-hours backlight override for [state]: none outside sleep hours or while an
+/// alarm rings (that fades up with a sunrise); the lowest backlight for the blackout /
+/// dim red clock; the peek level for the touch clock and for anything the user started
+/// (a voice turn, a mode) during sleep hours.
+SleepBacklight sleepBacklightFor(AssistantState state) {
+  if (!state.sleepActive || state.alarmRinging) return SleepBacklight.none;
+  return switch (state.sleepFace) {
+    SleepFace.blackout || SleepFace.dimClock => SleepBacklight.dark,
+    SleepFace.peek || SleepFace.none => SleepBacklight.peek,
+  };
+}
 
 /// Drives the window backlight from the screen's awake/asleep state.
 class ScreenBrightnessController {
@@ -31,7 +64,13 @@ class ScreenBrightnessController {
     this.awayBrightness = WakeWordDefaults.brightnessAway,
     this.nightNearBrightness = WakeWordDefaults.nightBrightnessNear,
     this.nightAwayBrightness = WakeWordDefaults.nightBrightnessAway,
-  }) : _channel = channel ?? const MethodChannel('anamanti_display/brightness');
+    this.sleepDarkBrightness = kSleepDarkBrightness,
+    this.sleepPeekBrightness = kSleepPeekBrightness,
+    this.sunriseDuration = kSunriseDuration,
+    this.sunriseTick = const Duration(seconds: 2),
+    DateTime Function()? clock,
+  }) : _channel = channel ?? const MethodChannel('anamanti_display/brightness'),
+       _clock = clock ?? DateTime.now;
 
   final MethodChannel _channel;
 
@@ -47,19 +86,112 @@ class ScreenBrightnessController {
   /// Away brightness while the room's lights are off (night dimming).
   final double nightAwayBrightness;
 
+  /// Backlight while the screen is dark for sleep hours (the panel's lowest).
+  final double sleepDarkBrightness;
+
+  /// Backlight for the touch peek clock / a voice turn during sleep hours.
+  final double sleepPeekBrightness;
+
+  /// How long a sunrise fade takes.
+  final Duration sunriseDuration;
+
+  /// How often the backlight steps during a sunrise fade.
+  final Duration sunriseTick;
+
+  final DateTime Function() _clock;
+
   /// Last level actuated, so we only cross the channel on a real change.
   double? _lastLevel;
 
-  /// The backlight level for an [awake]/asleep screen in a lit or [dark] room.
-  double levelFor(bool awake, {bool dark = false}) => dark
-      ? (awake ? nightNearBrightness : nightAwayBrightness)
-      : (awake ? nearBrightness : awayBrightness);
+  /// The last requested state, re-applied on each sunrise step.
+  bool _awake = true;
+  bool _dark = false;
+  SleepBacklight _sleep = SleepBacklight.none;
 
-  /// Apply the brightness for [awake] (and [dark], the night-dimming state). No-ops
-  /// if the target is unchanged since the last call, so it's safe to call on every
-  /// state emit (it dedupes the high-frequency stream down to real transitions).
-  Future<void> apply(bool awake, {bool dark = false}) async {
-    final level = levelFor(awake, dark: dark);
+  SunriseRamp? _sunrise;
+  Timer? _sunriseTimer;
+
+  /// Whether a sunrise fade is in progress.
+  bool get sunriseActive => _sunrise != null;
+
+  /// The backlight level for an [awake]/asleep screen in a lit or [dark] room, or the
+  /// [sleep] override's level.
+  double levelFor(
+    bool awake, {
+    bool dark = false,
+    SleepBacklight sleep = SleepBacklight.none,
+  }) => switch (sleep) {
+    SleepBacklight.dark => sleepDarkBrightness,
+    SleepBacklight.peek => sleepPeekBrightness,
+    SleepBacklight.none =>
+      dark
+          ? (awake ? nightNearBrightness : nightAwayBrightness)
+          : (awake ? nearBrightness : awayBrightness),
+  };
+
+  /// The level actually being actuated now (the sunrise fade applied), for logs.
+  double get currentLevel =>
+      _lastLevel ?? levelFor(_awake, dark: _dark, sleep: _sleep);
+
+  /// Apply the brightness for [awake] (and [dark], the night-dimming state, and [sleep],
+  /// the sleep-hours override). No-ops if the target is unchanged since the last call,
+  /// so it's safe to call on every state emit (it dedupes the high-frequency stream down
+  /// to real transitions). Leaving a sleep override starts a sunrise fade.
+  Future<void> apply(
+    bool awake, {
+    bool dark = false,
+    SleepBacklight sleep = SleepBacklight.none,
+  }) async {
+    final wasSleeping = _sleep != SleepBacklight.none;
+    _awake = awake;
+    _dark = dark;
+    _sleep = sleep;
+    if (sleep != SleepBacklight.none) {
+      _cancelSunrise();
+    } else if (wasSleeping) {
+      startSunrise();
+      return;
+    }
+    await _actuate();
+  }
+
+  /// Fade the backlight up from its current level to the normal level over
+  /// [sunriseDuration] (or [over]) — the gentle wake-up at the end of sleep hours, and
+  /// the hook the alarm clock (#212) calls when an alarm rings. A sleep override
+  /// ([apply] with [SleepBacklight.dark]/[SleepBacklight.peek]) cancels it.
+  void startSunrise({Duration? over}) {
+    final from = _lastLevel ?? sleepDarkBrightness;
+    _sunriseTimer?.cancel();
+    _sunrise = SunriseRamp(
+      start: _clock(),
+      from: from,
+      over: over ?? sunriseDuration,
+    );
+    _sunriseTimer = Timer.periodic(sunriseTick, (_) => _actuate());
+    _actuate();
+  }
+
+  void _cancelSunrise() {
+    _sunriseTimer?.cancel();
+    _sunriseTimer = null;
+    _sunrise = null;
+  }
+
+  Future<void> _actuate() async {
+    var level = levelFor(_awake, dark: _dark, sleep: _sleep);
+    final ramp = _sunrise;
+    if (ramp != null) {
+      final now = _clock();
+      if (ramp.isDone(now)) {
+        _cancelSunrise();
+      } else {
+        level = ramp.levelAt(now, level);
+      }
+    }
+    await _send(level);
+  }
+
+  Future<void> _send(double level) async {
     if (_lastLevel == level) return;
     _lastLevel = level;
     try {
@@ -70,8 +202,12 @@ class ScreenBrightnessController {
     }
   }
 
+  /// Stop any sunrise fade (e.g. on shutdown).
+  void dispose() => _cancelSunrise();
+
   /// Hand brightness back to the system/user default (e.g. on shutdown).
   Future<void> reset() async {
+    _cancelSunrise();
     _lastLevel = null;
     try {
       await _channel.invokeMethod<void>('setBrightness', -1.0);
