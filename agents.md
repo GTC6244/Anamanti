@@ -1002,7 +1002,12 @@ Android toolchain again.
   (`crate::dnd::DndService`, reachable as `SharedSettings::dnd()` and
   `NotificationService::dnd()`): a banner goes through `NotificationService::notify`, which
   holds non-`alert` pushes for a display in DND and sends one summary afterwards — never
-  add a display-side hold. **Anything that speaks on a display unprompted** (spoken
+  add a display-side hold (the one in `NotificationController` is only a fallback for a
+  Core older than #213). Anything that changes routing state goes through
+  `NotificationService` (`update_dnd`, `deliver_held*`, `requeue_undelivered`), which
+  serializes it under its routing lock; the Core applies the household quiet time itself.
+  An `alert` banner wakes the screen through `AssistantState.alertShowing`, like a ringing
+  alarm. **Anything that speaks on a display unprompted** (spoken
   notifications, announcements from another display — #214) must first call
   `DndService::speech_gate(device_id, priority, lang, now)` and, on `Busy`, refuse with
   its `message` (already localized). A new "stay quiet" input changes `resolveDnd`'s

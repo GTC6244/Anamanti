@@ -892,12 +892,24 @@ mDNS + `instance_id` pin the voice path uses):
   ordinary `anamanti-notify` titled "While you were busy: N notifications" whose optional
   `data.items[]` (`{id, priority, title, body, at_ms}`) the banner expands into a list (an
   older display shows the title + the newest titles as the body). If no channel takes the
-  summary the items go back in the queue. **`alert` always gets through at once**, and
+  summary — or its socket write fails, or the connection closes with it still queued —
+  the items go back in the queue (with the optional `data.dropped` count); held items
+  older than 7 days are dropped. Routing is **one critical section** (the busy check,
+  hold, summary and send, under `NotificationService`'s routing lock), so a push racing a
+  DND change is never stranded in the queue. **`alert` always gets through at once**, and
   never flushes the queue early. The household quiet time goes down every notify channel
   as **`anamanti-quiet-time`** (`data.until_ms` or `null`): first on connect, then on each
-  change. The display shows whatever banner arrives (there is no display-side hold), a
-  moon in the status chip, and skips a ringing timer's spoken "Time's up" (the bell still
-  rings) while in DND. The wake word is **not** part of DND: it follows the display's own
+  change. The Core also **applies it itself**, at once, to every display that reports DND
+  (so nothing slips through before a display answers, or on a reconnect before it has
+  heard), and releases the held summary when it ends (a per-connection timer, or an early
+  end). The only remaining slip-through is a display's own change travelling up its socket
+  (network latency). The display shows banners one at a time — ordinary ones wait behind
+  a summary or an alert; an alert never waits — a moon in the status chip, and skips a
+  ringing timer's spoken "Time's up" (the bell still rings) while in DND. An **`alert`
+  banner wakes the screen** (`AssistantState.alertShowing` → `screenAwake`), out of the
+  sleep face too, so it is seen at night. The only display-side hold is a compatibility
+  fallback: until the Core sends `anamanti-quiet-time` (a Core older than #213 never
+  does), the display holds non-`alert` banners itself while in DND. The wake word is **not** part of DND: it follows the display's own
   wake setting (#206), whose *Off during meetings* reads the same meeting signal
   (`AssistantState.inMeeting`). **Spoken pushes** (spoken notifications, display-to-display
   announcements — #214) must call `DndService::speech_gate(device_id, priority, lang, now)`

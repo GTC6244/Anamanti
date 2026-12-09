@@ -56,7 +56,9 @@ events; nothing here touches audio buffers or sockets directly.
   dim "peek" clock. Its assistant listener also drives the sleep-hours side effects:
   the backlight override (`sleepBacklightFor`) and the quieter reply voice
   (`setReplyGain`). (Banners are no longer held on the display: do not disturb — sleep
-  hours included — is decided on the Core, issue #213.)
+  hours included — is decided on the Core, issue #213. The listener only tells the
+  notification controller whether this display is in DND, for its fallback hold with a
+  Core older than #213; an `alert` banner lifts the sleep face via `alertShowing`.)
 - Before the engine config resolves it shows a bare black `Scaffold` +
   `SlideshowView` (screen is never blank); once the assistant controller exists it
   swaps to `AmbientScreen`. Opens `SettingsScreen` via a `MaterialPageRoute` — the
@@ -537,7 +539,12 @@ Playback-by-voice (play/pause/skip/volume) stays on the existing `spotify_contro
   subscribes to `startNotifyChannel(config)`, auto-dismisses after 20 s or on tap;
   a `ChangeNotifier` independent of the voice-turn lifecycle. Shows whatever arrives,
   even in away mode and during sleep hours: **do not disturb is decided on the Core**
-  (issue #213), which holds banners for a display in DND and lets `alert`s through.
+  (issue #213), which holds banners for a display in DND and lets `alert`s through. An
+  `alert` banner wakes the screen (`AssistantState.alertShowing`), lifting the sleep face
+  and night dimming. Banners show one at a time: ordinary ones wait behind a "While you
+  were busy" summary or an alert; an alert never waits, and a summary it covers comes
+  back after it. With a Core older than #213 (no `anamanti-quiet-time` push yet) the
+  controller holds non-`alert` banners itself while in DND, as a compatibility fallback.
   When DND ends the Core sends one **"While you were busy: N notifications"** summary
   (moon icon, "Tap to see them"); a tap opens the held items as a scrollable list
   (title, body, time) and it stays 2 min; the close (`x`) dismisses it. The notify
