@@ -14,7 +14,7 @@
 //! the engine just raises the confidence bar while a turn is active to suppress
 //! self-triggers (the AEC-interim mitigation, Plan.MD §4).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -98,6 +98,9 @@ const MAX_CAPTURE_GAIN_DB: f32 = 36.0;
 struct EngineHandle {
     running: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
+    /// This engine run's id (never 0), so a touch request is served only by the engine
+    /// it was made to ([`request_touch_turn`]).
+    generation: u64,
 }
 
 static ENGINE: OnceLock<Mutex<Option<EngineHandle>>> = OnceLock::new();
@@ -262,18 +265,36 @@ pub fn set_wake_listening(on: bool) {
 }
 
 /// A touch-to-talk request (issue #206) waiting for the engine loop, which starts the
-/// turn exactly as a wake detection does (barging in if a reply is playing).
-static TOUCH_TURN: AtomicBool = AtomicBool::new(false);
+/// turn exactly as a wake detection does (barging in if a reply is playing). Holds the
+/// [`EngineHandle::generation`] of the engine it was made to (`0` = none), so a request
+/// that engine never served (it stopped, or its loop exited on an error, in the same
+/// instant) can never start a phantom turn on the *next* engine.
+static TOUCH_TURN: AtomicU64 = AtomicU64::new(0);
+
+/// The last engine generation handed out (the first run is `1`).
+static ENGINE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Ask the running engine to start a turn as if the wake word had fired, stamped
 /// `wake: "touch"`. Returns `false` (and requests nothing) when no engine is running,
 /// so the UI can show the offline state at once instead of waiting.
 pub fn request_touch_turn() -> bool {
-    if !is_running() {
-        return false;
+    // Under the slot lock, so the engine checked is the one the request is tagged for.
+    let slot = slot().lock().unwrap();
+    match slot.as_ref() {
+        Some(h) if h.running.load(Ordering::SeqCst) => {
+            TOUCH_TURN.store(h.generation, Ordering::SeqCst);
+            true
+        }
+        _ => false,
     }
-    TOUCH_TURN.store(true, Ordering::SeqCst);
-    true
+}
+
+/// The engine loop of run `generation` takes its pending touch request, if any. A
+/// request tagged for another (older) run is left alone and never served.
+fn take_touch_request(generation: u64) -> bool {
+    TOUCH_TURN
+        .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
 }
 
 /// True while a wake-word engine thread is active.
@@ -289,7 +310,7 @@ pub fn is_running() -> bool {
 pub fn stop() {
     let handle = slot().lock().unwrap().take();
     // A touch request the stopped engine never served must not start a turn later.
-    TOUCH_TURN.store(false, Ordering::SeqCst);
+    TOUCH_TURN.store(0, Ordering::SeqCst);
     if let Some(mut h) = handle {
         h.running.store(false, Ordering::SeqCst);
         if let Some(join) = h.join.take() {
@@ -305,19 +326,26 @@ pub fn start(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>) -> Result<
 
     let running = Arc::new(AtomicBool::new(true));
     let loop_running = running.clone();
+    let generation = ENGINE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let join = thread::Builder::new()
         .name("wakeword-engine".to_string())
-        .spawn(move || run_loop(config, sink, loop_running))?;
+        .spawn(move || run_loop(config, sink, loop_running, generation))?;
 
     *slot().lock().unwrap() = Some(EngineHandle {
         running,
         join: Some(join),
+        generation,
     });
     Ok(())
 }
 
 /// The engine thread body: owns the capture stream and inference state.
-fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Arc<AtomicBool>) {
+fn run_loop(
+    config: WakeWordConfig,
+    sink: StreamSink<WakeWordEvent>,
+    running: Arc<AtomicBool>,
+    generation: u64,
+) {
     let (producer, mut consumer) = new_audio_ring(RING_CAPACITY_SAMPLES);
 
     // Capture source. The Kotlin `AudioRecord` bridge (Android, opt-in) reaches the
@@ -633,7 +661,7 @@ fn run_loop(config: WakeWordConfig, sink: StreamSink<WakeWordEvent>, running: Ar
         for _ in 0..mic.key_presses {
             let _ = sink.add(WakeWordEvent::mute_button());
         }
-        if TOUCH_TURN.swap(false, Ordering::SeqCst) {
+        if take_touch_request(generation) {
             log::info!("TOUCH TURN (touch to talk)");
             wake_trace::note("touch_turn");
             if sink.add(WakeWordEvent::touch_turn()).is_err() {
@@ -943,4 +971,31 @@ fn calibrate_input_rate(
          (cpal reported {reported} Hz)"
     );
     snapped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // One test: the touch request is process-global, so separate tests would race.
+    #[test]
+    fn a_touch_request_reaches_only_the_engine_it_was_made_to() {
+        // No engine running: refused at once (the UI shows offline), nothing pending.
+        assert!(!is_running());
+        assert!(!request_touch_turn());
+        assert!(!take_touch_request(1));
+
+        // A request tagged for an engine run that stopped before serving it (or whose
+        // loop exited on an error) is never served by the next run.
+        TOUCH_TURN.store(7, Ordering::SeqCst);
+        assert!(!take_touch_request(8));
+        // The run it was made to takes it exactly once.
+        assert!(take_touch_request(7));
+        assert!(!take_touch_request(7));
+
+        // `stop` drops a pending request.
+        TOUCH_TURN.store(9, Ordering::SeqCst);
+        stop();
+        assert!(!take_touch_request(9));
+    }
 }
