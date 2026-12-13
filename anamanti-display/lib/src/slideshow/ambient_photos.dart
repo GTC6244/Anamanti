@@ -322,15 +322,21 @@ class AmbientApiClient {
 
   /// List the curated media items across all sources the user picked (omit a source
   /// id for the ambient experience). Returns slideshow-ready [PhotoItem]s with the
-  /// size suffix + bearer header applied to each `baseUrl`.
+  /// size suffix + bearer header applied to each `baseUrl`: a random sample of at
+  /// most [maxItems] of the picked items, in random order. This source re-lists
+  /// every 30 min (its links expire with the token), so at most [maxPages] pages
+  /// are read each time.
   Future<List<PhotoItem>> listMediaItems(
     String accessToken, {
     int pageSize = 100,
-    int maxItems = 200,
+    int maxItems = 500,
+    int maxPages = 20,
+    Random? random,
   }) async {
     final header = _bearer(accessToken);
-    final items = <PhotoItem>[];
+    final sample = ReservoirSampler<PhotoItem>(maxItems, random: random);
     String? pageToken;
+    var pages = 0;
     do {
       final params = <String, String>{'pageSize': '$pageSize'};
       if (pageToken != null) params['pageToken'] = pageToken;
@@ -350,13 +356,19 @@ class AmbientApiClient {
               ? mediaFile['baseUrl'] as String?
               : null;
           if (baseUrl == null) continue;
-          items.add(PhotoItem.network('$baseUrl$mediaSize', headers: header));
-          if (items.length >= maxItems) return items;
+          sample.add(
+            PhotoItem.network(
+              '$baseUrl$mediaSize',
+              headers: header,
+              // baseUrls change per listing; the id says which photo it is.
+              id: raw['id'] as String?,
+            ),
+          );
         }
       }
       pageToken = json['nextPageToken'] as String?;
-    } while (pageToken != null && pageToken.isNotEmpty);
-    return items;
+    } while (pageToken != null && pageToken.isNotEmpty && ++pages < maxPages);
+    return sample.shuffled();
   }
 
   Future<http.Response> _apiCall(
