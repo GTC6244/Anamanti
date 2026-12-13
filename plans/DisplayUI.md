@@ -164,8 +164,15 @@ events; nothing here touches audio buffers or sockets directly.
 **`SlideshowView` / `_Slide`** — `lib/src/ui/slideshow_view.dart`
 - The always-on idle photo slideshow and the bottom-most layer. Cross-fades
   (1200 ms `AnimatedSwitcher`) between slides; each `_Slide` renders a remote
-  `Image.network` (per-item auth `headers`) over a `LinearGradient`, or a pure
+  network `Image` (per-item auth `headers`) over a `LinearGradient`, or a pure
   gradient when there is no image (also the load/error fallback, 600 ms fade-in).
+  Photos are fetched when shown — no on-device photo cache, only Flutter's in-memory
+  image cache. In "fit whole photo" mode (`AppSettings.fitPhotoWhole`) a photo is
+  shown whole with black bars, except that one whose bars would take ≤20% of the
+  screen is zoomed to fill instead (`slideFit`, `kZoomToFillMaxBarFraction`); only
+  that mode listens for the photo's pixel size, and it releases the image handle it
+  is given. Slides are keyed by the shown item, so a refresh that keeps the same
+  photo doesn't cross-fade. `imageProviderFor` is a test seam.
 - Started in `initState` (`_slideshow.start()`), independent of settings /
   connectivity. Horizontal swipe → next/previous photo (resets the
   auto-advance timer to a full interval). `HitTestBehavior.opaque`.
@@ -176,7 +183,22 @@ events; nothing here touches audio buffers or sockets directly.
   clamped 3 s…10 min), set on Settings → Display → Photos ("Change photo every") and
   applied live via `setInterval` (restarts the timer; no engine restart).
   Silently falls back to `LocalPhotoSource` if the configured source throws or
-  returns empty. **Paused** (`setPaused`) while the photos are fully hidden —
+  returns empty. **Lazy** items (`PhotoItem.lazy`, Drive) are resolved to a fresh link
+  just before they show; the next one is prefetched while the current is on screen, a
+  failed lookup skips ahead (3 tries), and if none succeeds the current photo stays; a
+  one-photo list isn't re-fetched each interval. `main.dart` re-mints tokens every
+  30 min — a failed re-mint keeps the previous token for the same link, so Drive's
+  live per-photo lookups don't stall; a token is only cleared on unlink/re-link. The
+  listing itself is re-read every 30 min for Google Photos (its links expire with the
+  token) but only every 6 h for Drive (`kDriveRelistInterval`, `driveRelistDue`;
+  Settings' reload forces one). Only a successful Drive listing starts that 6 h clock
+  (`setSource` returns whether the source supplied the photos), so a display that
+  booted offline gets photos on the next tick, not hours later. With no Drive photos
+  on screen yet (`showingSourcePhotos`), a quick first batch (`kDriveQuickScan`, one
+  page) shows while the full scan runs. All of this photo work is serialised
+  (`_queuePhotoWork`). A re-list calls `setSource(..., keepCurrent: true)`: the photo
+  on screen stays and the slideshow carries on into the new sample instead of starting
+  over; a failed re-list keeps the current list. **Paused** (`setPaused`) while the photos are fully hidden —
   `AssistantState.photosHidden`: the clock face idle screen or a sleep-hours face
   (issue #211) — so a bedroom display doesn't download/decode photos nobody sees; the
   app shell sets it from `_applyBrightness` on every state emit.
@@ -186,10 +208,19 @@ events; nothing here touches audio buffers or sockets directly.
   gradient slides ("Dusk", "Aurora", "Deep", "Twilight", "Slate"). What a fresh /
   unlinked / offline device shows.
 - `AmbientPhotoSource` — Google Photos via the Ambient API (device-code + QR);
-  scope `photosambient.mediaitems`. Backend: `lib/src/slideshow/ambient_photos.dart`.
+  scope `photosambient.mediaitems`. Returns a random sample of 500 of the picked
+  items (`ReservoirSampler`), reading at most 20 pages per (30-minute) listing; items
+  carry their media id. Backend: `lib/src/slideshow/ambient_photos.dart`.
 - `DrivePhotoSource` — Google Drive folders (interim source), Bearer-auth image
   listing. Searches each chosen folder and its subfolders up to 3 levels down
-  (bounded: 300 folders, 500 photos, parents batched 40 per query). Backend:
+  (bounded: 300 folders, parents batched 40 per query). Every image found is
+  scanned and a uniformly random sample kept, in random order (`ReservoirSampler`), so
+  each re-list shows a different part of a large library, not just the newest. The
+  sample is sized to last the 6 h until the next re-list at the display's photo
+  interval with no repeats (`driveSampleSize`: 2,160 at 10 s; min 500, max 7,200);
+  changing the interval re-lists only when that size changes. The listing holds only
+  file ids + names; each photo's thumbnail link is fetched with the live token just
+  before it shows (`fetchDrivePhoto`), since links expire within hours. Backend:
   `lib/src/slideshow/drive_photos.dart` (`listDrivePhotos`).
 - `photoSourceFromSettings(...)` picks by `PhotoSourceKind` (`local` / `ambient` /
   `drive`), falling back to local when unlinked or tokenless. OAuth client config:

@@ -150,13 +150,33 @@ class _AmbientHomeState extends State<AmbientHome> {
   UpdateController? _updates;
 
   /// Live access tokens for each Google backend (minted from the persisted refresh
-  /// tokens on boot / after a re-link). Null when unlinked/offline → local gradients.
+  /// tokens on boot / after a re-link). Null when unlinked or never minted → local
+  /// gradients; a failed re-mint keeps the previous token (see [_refreshGoogleTokens]).
   String? _ambientAccessToken;
   String? _driveAccessToken;
 
-  /// Periodically re-mints the access token + re-lists the source so an always-on
-  /// frame never goes stale (tokens + media URLs expire ~1 h).
+  /// The refresh tokens the access tokens above were minted from, so a failed
+  /// re-mint keeps a token for the same link but never one from an earlier link.
+  String? _ambientTokenFor;
+  String? _driveTokenFor;
+
+  /// Every 30 min: re-mints the access tokens (they expire ~1 h) and re-lists the
+  /// source when due — Google Photos every time (its media URLs expire with the
+  /// token), Drive every [kDriveRelistInterval] (its links are fetched per photo).
   Timer? _photoRefreshTimer;
+
+  /// When the Drive source was last listed successfully; null when never or when
+  /// the last attempt failed (→ due again on the next tick). See [driveRelistDue].
+  DateTime? _photosListedAt;
+
+  /// The sample size of that listing ([driveSampleSize]), so a photo-interval change
+  /// only re-lists when it needs a different size.
+  int? _listedSampleSize;
+
+  /// Serialises photo-source work (token re-mint + listing) so overlapping triggers
+  /// — boot, the 30-min tick, Settings' reload, interval/source changes — never
+  /// interleave, and each sees the latest settings when it runs.
+  Future<void> _photoWork = Future<void>.value();
 
   /// The last state line written to the wake-word trace, so it only logs changes.
   String? _lastTraceState;
@@ -198,17 +218,21 @@ class _AmbientHomeState extends State<AmbientHome> {
     // Best-effort, off the critical path: mint Google tokens (incl. the Drive bundle
     // synced from the orchestrator) and apply the selected photo source. The
     // slideshow already shows local gradients until this resolves.
-    unawaited(() async {
-      await _refreshGoogleTokens();
-      await _applyPhotoSource();
-    }());
-    // Keep a linked Google source fresh: tokens + media/thumbnail URLs expire ~1 h,
-    // so re-mint + re-list every 30 min (well inside that window) so re-downloads
-    // never fail on an always-on frame.
+    unawaited(
+      _queuePhotoWork(() async {
+        await _refreshGoogleTokens();
+        await _applyPhotoSource();
+      }),
+    );
+    // Keep a linked Google source fresh: access tokens expire ~1 h, so re-mint every
+    // 30 min (well inside that window). Drive photos fetch their link per photo with
+    // the live token, so the Drive listing (a fresh random sample of the whole
+    // library) is only re-read every 6 h; Google Photos links expire with the token,
+    // so that source re-lists each time. The slideshow carries on either way.
     _photoRefreshTimer?.cancel();
     _photoRefreshTimer = Timer.periodic(
       const Duration(minutes: 30),
-      (_) => _reloadPhotos(),
+      (_) => unawaited(_reloadPhotos()),
     );
     // In-app updater: only wire it on the selfUpdate flavor (the fdroid flavor
     // reports false and ships without it). Off the critical path — the kiosk is
@@ -262,35 +286,67 @@ class _AmbientHomeState extends State<AmbientHome> {
   /// Refresh the linked Google source in place (re-mint token + re-list). Keeps the
   /// current slideshow if the refresh fails (transient offline) rather than dropping
   /// to gradients.
-  Future<void> _reloadPhotos() async {
-    if (_settings.photoSource == PhotoSourceKind.local) return;
-    await _refreshGoogleTokens();
-    final ok = _settings.photoSource == PhotoSourceKind.ambient
-        ? (_ambientAccessToken?.isNotEmpty ?? false)
-        : (_driveAccessToken?.isNotEmpty ?? false);
-    if (ok) await _applyPhotoSource();
+  ///
+  /// [relist] forces a fresh listing (Settings' reload); [resample] re-lists only if
+  /// the photo interval now calls for a different Drive sample size. Otherwise a
+  /// Drive listing is only re-read when [driveRelistDue] — in between, only the
+  /// token is re-minted, which each photo's link lookup reads live.
+  Future<void> _reloadPhotos({bool relist = false, bool resample = false}) =>
+      _queuePhotoWork(() async {
+        if (_settings.photoSource == PhotoSourceKind.local) return;
+        await _refreshGoogleTokens();
+        final ambient = _settings.photoSource == PhotoSourceKind.ambient;
+        final ok = ambient
+            ? (_ambientAccessToken?.isNotEmpty ?? false)
+            : (_driveAccessToken?.isNotEmpty ?? false);
+        final resized =
+            resample &&
+            _listedSampleSize != null &&
+            _listedSampleSize != _driveSampleSize;
+        final due =
+            relist ||
+            ambient ||
+            resized ||
+            driveRelistDue(listedAt: _photosListedAt, now: DateTime.now());
+        if (ok && due) await _applyPhotoSource(keepCurrent: true);
+      });
+
+  /// Run [op] after any photo-source work already queued (see [_photoWork]).
+  Future<void> _queuePhotoWork(Future<void> Function() op) {
+    final next = _photoWork.then((_) => op()).catchError((Object _) {});
+    _photoWork = next;
+    return next;
   }
+
+  /// The Drive sample size for this display's photo interval.
+  int get _driveSampleSize =>
+      driveSampleSize(Duration(seconds: _settings.slideIntervalSecs));
 
   /// Mint fresh access tokens from the persisted refresh tokens so the slideshow
   /// resumes a linked source without re-linking. Each backend uses its own OAuth
-  /// client (Ambient = TV client; Drive = Desktop client). Leaves a token null when
-  /// unconfigured/unlinked/offline (→ local gradients).
+  /// client (Ambient = TV client; Drive = Desktop client). Clears a token when
+  /// unconfigured/unlinked (→ local gradients) or re-linked. A failed re-mint
+  /// (offline) keeps the previous token for the same link: it stays valid for up to
+  /// an hour, and Drive photos read it live, so clearing it would freeze the
+  /// slideshow. The old token is never cleared mid-refresh, either.
   Future<void> _refreshGoogleTokens() async {
-    _ambientAccessToken = null;
-    _driveAccessToken = null;
     if (kGoogleOAuthConfigured &&
         _settings.ambientLinked &&
         _settings.ambientRefreshToken.isNotEmpty) {
+      final refreshToken = _settings.ambientRefreshToken;
+      if (_ambientTokenFor != refreshToken) _ambientAccessToken = null;
       final client = AmbientApiClient();
       try {
-        _ambientAccessToken = (await client.refresh(
-          _settings.ambientRefreshToken,
-        )).accessToken;
+        _ambientAccessToken = (await client.refresh(refreshToken)).accessToken;
+        _ambientTokenFor = refreshToken;
       } catch (_) {
-        _ambientAccessToken = null;
+        // Keep the previous token for this link (see above).
       } finally {
         client.close();
       }
+    } else {
+      _ambientAccessToken = null;
+      _ambientTokenFor = null;
     }
     // Drive is orchestrator-owned: pull the latest client creds + refresh token +
     // folder ids from the Mac (which runs consent), then mint an access token
@@ -303,19 +359,23 @@ class _AmbientHomeState extends State<AmbientHome> {
         _settings.driveRefreshToken.isNotEmpty) {
       // Drive's refresh must use the Desktop client that issued the token (synced
       // from the orchestrator).
+      final refreshToken = _settings.driveRefreshToken;
+      if (_driveTokenFor != refreshToken) _driveAccessToken = null;
       final client = AmbientApiClient(
         clientId: _settings.driveClientId,
         clientSecret: _settings.driveClientSecret,
       );
       try {
-        _driveAccessToken = (await client.refresh(
-          _settings.driveRefreshToken,
-        )).accessToken;
+        _driveAccessToken = (await client.refresh(refreshToken)).accessToken;
+        _driveTokenFor = refreshToken;
       } catch (_) {
-        _driveAccessToken = null;
+        // Keep the previous token for this link (see above).
       } finally {
         client.close();
       }
+    } else {
+      _driveAccessToken = null;
+      _driveTokenFor = null;
     }
   }
 
@@ -350,17 +410,55 @@ class _AmbientHomeState extends State<AmbientHome> {
     }
   }
 
-  Future<void> _applyPhotoSource() async {
+  /// [keepCurrent]: a refresh of the same source — keep the photo on screen and
+  /// carry on, rather than restarting the slideshow (see [SlideshowController.setSource]).
+  ///
+  /// Only a successful Drive listing starts the 6-hour clock ([_photosListedAt]);
+  /// with no token, offline, or an empty listing it stays null, so the next 30-minute
+  /// tick tries again instead of leaving gradients up for hours.
+  Future<void> _applyPhotoSource({bool keepCurrent = false}) async {
+    final sampleSize = _driveSampleSize;
+    var quickSeen = 0;
     // Build the selected Google source from its live token; with no token
     // (unlinked/offline) this resolves to the local ambient source.
-    final source = photoSourceFromSettings(
+    PhotoSource build({int? maxScanned}) => photoSourceFromSettings(
       _settings,
       ambientLister: _listAmbientMedia,
-      driveLister: listDrivePhotos,
+      // Sample enough photos to last until the next re-list at this display's
+      // photo interval, so none repeat in between.
+      driveLister: ({required accessToken, required folderIds, currentToken}) =>
+          listDrivePhotos(
+            accessToken: accessToken,
+            folderIds: folderIds,
+            currentToken: currentToken,
+            maxPhotos: sampleSize,
+            maxScanned: maxScanned,
+            onCounted: maxScanned == null ? null : (n) => quickSeen = n,
+          ),
       ambientAccessToken: _ambientAccessToken,
       driveAccessToken: _driveAccessToken,
+      driveCurrentToken: () => _driveAccessToken ?? '',
     );
-    await _slideshow.setSource(source);
+    final source = build();
+    final isDrive = source is DrivePhotoSource;
+    var keep = keepCurrent;
+    if (isDrive && !_slideshow.showingSourcePhotos) {
+      // Nothing of this source on screen yet (boot, a new link): scanning a large
+      // library takes many requests, so show a quick first batch meanwhile.
+      final quickOk = await _slideshow.setSource(
+        build(maxScanned: kDriveQuickScan),
+      );
+      if (quickOk && quickSeen < kDriveQuickScan) {
+        // The quick scan reached the end: it already was the full listing.
+        _photosListedAt = DateTime.now();
+        _listedSampleSize = sampleSize;
+        return;
+      }
+      keep = true;
+    }
+    final ok = await _slideshow.setSource(source, keepCurrent: keep);
+    _photosListedAt = ok && isDrive ? DateTime.now() : null;
+    _listedSampleSize = ok && isDrive ? sampleSize : null;
   }
 
   Future<void> _startEngine() async {
@@ -671,11 +769,25 @@ class _AmbientHomeState extends State<AmbientHome> {
     if (_assistant != null) _applySleepSettings(_assistant!, next);
     _applyBrightness(_assistant?.state);
     // Photo rotation time is live: retime the running slideshow (no-op if unchanged).
+    final intervalChanged =
+        _slideshow.interval != Duration(seconds: next.slideIntervalSecs);
     _slideshow.setInterval(Duration(seconds: next.slideIntervalSecs));
     if (photoChanged) {
       // A new/changed link means new refresh tokens: re-mint before rebuilding.
-      await _refreshGoogleTokens();
-      await _applyPhotoSource();
+      // Queued behind any listing in flight; not awaited, so a long Drive scan never
+      // holds up the rest of this settings apply (the slideshow keeps showing the
+      // current photos until the new ones are listed).
+      unawaited(
+        _queuePhotoWork(() async {
+          await _refreshGoogleTokens();
+          await _applyPhotoSource();
+        }),
+      );
+    } else if (intervalChanged && next.photoSource == PhotoSourceKind.drive) {
+      // The Drive sample is sized to the interval (driveSampleSize): re-list if the
+      // new interval needs a different size, so a faster one doesn't run through
+      // the current sample and repeat.
+      unawaited(_reloadPhotos(resample: true));
     }
     if (engineChanged) {
       await _startEngine();
@@ -871,7 +983,7 @@ class _AmbientHomeState extends State<AmbientHome> {
           // Restart the engine after a Camera grant so the proximity sensor +
           // auto-brightness start immediately (Settings → Permissions).
           onRequestEngineRestart: _startEngine,
-          onReloadPhotos: _reloadPhotos,
+          onReloadPhotos: () => unawaited(_reloadPhotos(relist: true)),
           wakeWordClient: _wakeWordClient,
           wakeWordProgress: _wakeWordProgress,
         ),

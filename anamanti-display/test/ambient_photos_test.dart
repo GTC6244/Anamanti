@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -170,11 +171,50 @@ void main() {
       });
       final items = await _client(mock).listMediaItems('AT');
       expect(calls, 2);
-      expect(items.map((i) => i.imageUrl), [
-        'https://lh3/p/AAA=w800-h600',
-        'https://lh3/p/BBB=w800-h600',
-      ]);
+      expect(
+        items.map((i) => i.imageUrl),
+        unorderedEquals([
+          'https://lh3/p/AAA=w800-h600',
+          'https://lh3/p/BBB=w800-h600',
+        ]),
+      );
       expect(items.first.headers, {'Authorization': 'Bearer AT'});
+    },
+  );
+
+  test(
+    'listMediaItems samples across pages, keeps ids, and caps pages read',
+    () async {
+      var calls = 0;
+      // 10 pages of 5 items; each page points at the next.
+      final mock = MockClient((req) async {
+        calls++;
+        final page = int.parse(req.url.queryParameters['pageToken'] ?? '0');
+        return http.Response(
+          jsonEncode({
+            'mediaItems': [
+              for (var i = 0; i < 5; i++)
+                {
+                  'id': 'p$page-$i',
+                  'mediaFile': {'baseUrl': 'https://lh3/p/$page-$i'},
+                },
+            ],
+            if (page < 9) 'nextPageToken': '${page + 1}',
+          }),
+          200,
+        );
+      });
+      final items = await _client(
+        mock,
+      ).listMediaItems('AT', maxItems: 8, maxPages: 4, random: Random(3));
+      expect(calls, 4); // stopped at maxPages, not all 10
+      expect(items, hasLength(8));
+      expect(items.every((i) => i.id != null && i.id!.startsWith('p')), isTrue);
+      // A uniform sample of the 20 read, not just the first 8.
+      expect(
+        items.map((i) => i.id).toSet(),
+        isNot(equals({for (var i = 0; i < 8; i++) 'p${i ~/ 5}-${i % 5}'})),
+      );
     },
   );
 

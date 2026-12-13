@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anamanti_display/src/settings/app_settings.dart';
@@ -11,6 +13,7 @@ Future<List<PhotoItem>> _ambientLister({required String accessToken}) async {
 Future<List<PhotoItem>> _driveLister({
   required String accessToken,
   required List<String> folderIds,
+  String Function()? currentToken,
 }) async {
   return [for (final id in folderIds) PhotoItem.network('https://drive/$id')];
 }
@@ -183,6 +186,230 @@ void main() {
       controller.dispose();
     },
   );
+
+  group('SlideshowController.setSource keepCurrent (periodic refresh)', () {
+    Future<List<PhotoItem>> fresh({required String accessToken}) async =>
+        const [PhotoItem.network('x'), PhotoItem.network('b')];
+
+    test(
+      'keeps the photo on screen and carries on into the new list',
+      () async {
+        final controller = SlideshowController(
+          source: const AmbientPhotoSource(
+            accessToken: 'AT',
+            lister: _threeLister,
+          ),
+        );
+        await controller.start();
+        controller.next(); // on 'b'
+        await controller.setSource(
+          AmbientPhotoSource(accessToken: 'AT2', lister: fresh),
+          keepCurrent: true,
+        );
+        expect(controller.current?.imageUrl, 'b'); // unchanged on screen
+        expect(controller.photos.map((p) => p.imageUrl), ['b', 'x']); // no dup
+        controller.next();
+        expect(controller.current?.imageUrl, 'x');
+        controller.dispose();
+      },
+    );
+
+    test('a failed refresh keeps the current photos, not gradients', () async {
+      final controller = SlideshowController(
+        source: const AmbientPhotoSource(
+          accessToken: 'AT',
+          lister: _threeLister,
+        ),
+      );
+      await controller.start();
+      controller.next();
+      await controller.setSource(
+        const AmbientPhotoSource(accessToken: 'AT', lister: _throwingAmbient),
+        keepCurrent: true,
+      );
+      expect(controller.photos.map((p) => p.imageUrl), ['a', 'b', 'c']);
+      expect(controller.current?.imageUrl, 'b');
+      controller.dispose();
+    });
+
+    test('reports whether the source itself supplied the photos', () async {
+      final controller = SlideshowController();
+      expect(
+        await controller.setSource(
+          const AmbientPhotoSource(accessToken: 'AT', lister: _threeLister),
+        ),
+        isTrue,
+      );
+      expect(controller.showingSourcePhotos, isTrue);
+      // A failed refresh that keeps the current photos still reports failure, so
+      // the caller retries soon.
+      expect(
+        await controller.setSource(
+          const AmbientPhotoSource(accessToken: 'AT', lister: _throwingAmbient),
+          keepCurrent: true,
+        ),
+        isFalse,
+      );
+      // Failing outright → gradients, and not source photos.
+      expect(
+        await controller.setSource(
+          const AmbientPhotoSource(accessToken: 'AT', lister: _throwingAmbient),
+        ),
+        isFalse,
+      );
+      expect(controller.showingSourcePhotos, isFalse);
+      expect(controller.current?.imageUrl, isNull);
+      // The gradient source itself never counts as listed photos.
+      expect(await controller.setSource(const LocalPhotoSource()), isFalse);
+      controller.dispose();
+    });
+
+    test('without keepCurrent a new source starts from the top', () async {
+      final controller = SlideshowController(
+        source: const AmbientPhotoSource(
+          accessToken: 'AT',
+          lister: _threeLister,
+        ),
+      );
+      await controller.start();
+      controller.next();
+      await controller.setSource(
+        AmbientPhotoSource(accessToken: 'AT2', lister: fresh),
+      );
+      expect(controller.current?.imageUrl, 'x');
+      controller.dispose();
+    });
+  });
+
+  group('SlideshowController with lazy photos (Drive)', () {
+    // A lazy photo whose link lookup is counted, and can be made to fail.
+    late List<String> lookups;
+    late Set<String> broken;
+    PhotoItem lazy(String id) => PhotoItem.lazy(() async {
+      lookups.add(id);
+      if (broken.contains(id)) throw StateError('deleted');
+      return PhotoItem.network('https://thumb/$id', id: id);
+    }, id: id);
+
+    setUp(() {
+      lookups = [];
+      broken = {};
+    });
+
+    Future<List<PhotoItem>> lazyLister({required String accessToken}) async => [
+      lazy('a'),
+      lazy('b'),
+      lazy('c'),
+    ];
+
+    test('fetches the link before showing, and prefetches the next', () async {
+      final controller = SlideshowController(
+        source: AmbientPhotoSource(accessToken: 'AT', lister: lazyLister),
+      );
+      await controller.start();
+      await pumpEventQueue();
+      expect(controller.current?.imageUrl, 'https://thumb/a');
+      expect(lookups, ['a', 'b']); // 'b' prefetched while 'a' is on screen
+
+      controller.next();
+      await pumpEventQueue();
+      expect(controller.current?.imageUrl, 'https://thumb/b');
+      expect(lookups, ['a', 'b', 'c']); // 'b' reused the prefetch
+      controller.dispose();
+    });
+
+    test('skips a photo whose lookup fails', () async {
+      broken = {'b'};
+      final controller = SlideshowController(
+        source: AmbientPhotoSource(accessToken: 'AT', lister: lazyLister),
+      );
+      await controller.start();
+      await pumpEventQueue();
+      controller.next();
+      await pumpEventQueue();
+      expect(controller.current?.imageUrl, 'https://thumb/c');
+      expect(controller.index, 2);
+      controller.dispose();
+    });
+
+    test('stays on the current photo when every lookup fails', () async {
+      final controller = SlideshowController(
+        source: AmbientPhotoSource(accessToken: 'AT', lister: lazyLister),
+      );
+      await controller.start();
+      await pumpEventQueue();
+      broken = {'a', 'b', 'c'};
+      controller.next(); // 'b' prefetch succeeded earlier — break it too
+      await pumpEventQueue();
+      // The prefetched 'b' link was fetched before it broke, so it shows; after
+      // that, nothing more can be fetched and 'b' stays.
+      expect(controller.current?.imageUrl, 'https://thumb/b');
+      controller.next();
+      await pumpEventQueue();
+      expect(controller.current?.imageUrl, 'https://thumb/b');
+      controller.dispose();
+    });
+
+    test('a one-photo list is not re-fetched every interval', () async {
+      Future<List<PhotoItem>> one({required String accessToken}) async => [
+        lazy('solo'),
+      ];
+      final controller = SlideshowController(
+        source: AmbientPhotoSource(accessToken: 'AT', lister: one),
+      );
+      await controller.start();
+      await pumpEventQueue();
+      final shown = controller.current;
+      controller.next();
+      controller.next();
+      await pumpEventQueue();
+      expect(identical(controller.current, shown), isTrue);
+      expect(lookups, ['solo']);
+      controller.dispose();
+    });
+
+    test('a refresh keeps the lazy photo on screen without a lookup', () async {
+      final controller = SlideshowController(
+        source: AmbientPhotoSource(accessToken: 'AT', lister: lazyLister),
+      );
+      await controller.start();
+      await pumpEventQueue();
+      final shown = controller.current;
+      Future<List<PhotoItem>> fresh({required String accessToken}) async => [
+        lazy('x'),
+        lazy('a'),
+      ];
+      await controller.setSource(
+        AmbientPhotoSource(accessToken: 'AT', lister: fresh),
+        keepCurrent: true,
+      );
+      expect(identical(controller.current, shown), isTrue);
+      expect(controller.photos.map((p) => p.id), ['a', 'x']); // 'a' not twice
+      controller.dispose();
+    });
+  });
+
+  test('ReservoirSampler keeps a uniform sample of at most capacity', () {
+    final counts = List<int>.filled(20, 0);
+    final rnd = Random(7);
+    for (var run = 0; run < 2000; run++) {
+      final s = ReservoirSampler<int>(5, random: rnd);
+      for (var i = 0; i < 20; i++) {
+        s.add(i);
+      }
+      final picked = s.shuffled();
+      expect(picked, hasLength(5));
+      expect(s.seen, 20);
+      for (final i in picked) {
+        counts[i]++;
+      }
+    }
+    // Each of the 20 should be picked ~2000 * 5/20 = 500 times — late items as
+    // often as early ones.
+    for (final c in counts) {
+      expect(c, inInclusiveRange(400, 600));
+    }
+  });
 
   test(
     'SlideshowController falls back to local gradients when source throws',

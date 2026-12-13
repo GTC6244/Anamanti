@@ -857,14 +857,23 @@ class _DisplayPhotosTabState extends State<DisplayPhotosTab> {
     // holds only out-of-reach subfolders doesn't just leave the screen dark.
     String result;
     try {
-      final photos = await listDrivePhotos(
+      var found = 0;
+      await listDrivePhotos(
         accessToken: token,
         folderIds: chosen.toList(),
+        onCounted: (n) => found = n,
       );
-      result = photos.isEmpty
+      final sample = driveSampleSize(
+        Duration(seconds: _c.settings.slideIntervalSecs),
+      );
+      result = found == 0
           ? 'No photos found in those folders or their subfolders '
                 '(up to $kDriveMaxDepth levels down).'
-          : '${photos.length}${photos.length >= kDriveMaxPhotos ? '+' : ''} photo(s) found.';
+          : found > sample
+          ? '$found photos found. The slideshow shows a random '
+                '$sample at a time and picks new ones every '
+                '${kDriveRelistInterval.inHours} hours.'
+          : '$found photo(s) found.';
     } catch (e) {
       result = 'Could not count photos: $e';
     }
