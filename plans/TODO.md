@@ -290,16 +290,31 @@ steers both the voice-turn path and the settings/control path. SQLite opens WAL.
 
 ## 4. Ops & deployment polish
 
-- [ ] Run the Anamanti Core as a managed service on the Mac (launchd/login item) so it
-      survives restarts. **Also covers the one mDNS residual** from the
-      2026-09-30 native-Bonjour switch (see Plan.MD decision table): macOS now
-      advertises via the OS `mDNSResponder` (`DNSServiceRegister`/`astro-dnssd`),
-      which handles sleep/wake + interface changes itself — but if `mDNSResponder`
-      *itself* restarts, `astro-dnssd`'s poll thread exits and the service record is
-      lost until the Core process restarts. Rare, but a launchd `KeepAlive` that
-      restarts the Core (and ideally a `caffeinate`/`ProcessType` that keeps the Mac
-      awake) auto-recovers it. Revisit `discovery.rs` to re-register on
-      `kDNSServiceErr_ServiceNotRunning` only if it's still observed after launchd.
+- [x] Run the Anamanti Core as a managed service on the Mac (launchd/login item) so it
+      survives restarts. **Done 2026-12-15**, prompted by a 2026-12-14 14:35 unclean
+      Mac reboot that left the Core and speech servers down overnight (the kitchen
+      display found no Core). The Core and all five speech servers (Piper en/pt-BR/
+      fr-CA/studio + whisper) are per-user LaunchAgents (`com.anamanti.*`, `RunAtLoad`
+      + `KeepAlive`, `ProcessType=Interactive`), installed by
+      `anamanti-core/deploy/launchd/install-mac.sh`. The Mac auto-logs-in and never
+      sleeps (`pmset sleep 0`). Jobs run through a tiny launcher holding a one-time
+      Full Disk Access grant, because TCC blocks launchd jobs from `/Volumes/External`.
+      Verified: KeepAlive respawns a killed server, `kickstart -k` redeploys the Core
+      without dropping music, and the kitchen display reconnects. Runbook:
+      agents.md "Deploying / updating the local production Anamanti Core".
+- [ ] **mDNS residual** (split out of the item above): from the 2026-09-30
+      native-Bonjour switch (see Plan.MD decision table), macOS advertises via the OS
+      `mDNSResponder` (`DNSServiceRegister`/`astro-dnssd`), which handles sleep/wake +
+      interface changes itself. But if `mDNSResponder` *itself* restarts,
+      `astro-dnssd`'s poll thread exits and the service record is lost until the Core
+      process restarts. KeepAlive does **not** cover this, because the Core process
+      stays up. Fix in `discovery.rs`: either re-register on
+      `kDNSServiceErr_ServiceNotRunning`, or exit the process on it so launchd
+      restarts the Core. Rare; do it only if it's observed.
+- [ ] Boot after a power failure: `pmset autorestart` is 0 on the Mac, so after a power
+      cut it stays off until someone presses the button. `sudo pmset -a autorestart 1`
+      (needs the owner's password) makes it boot by itself, and the launchd agents
+      then bring Anamanti back.
 - [ ] Document the concrete LAN setup (server versions, ports, Piper voice, model
       choices) in `README.md` from a real deployment.
 - [ ] Confirm auto-reconnect/backoff behavior end-to-end when the Mac goes away and

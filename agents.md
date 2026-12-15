@@ -651,41 +651,34 @@ PROD="/Volumes/External/Anamanti Core"
 anamanti-core/scripts/fetch-vad-model.sh "$PROD/models"
 cargo build --release --manifest-path anamanti-core/Cargo.toml
 
-# 2. Stop the running production copy — the process LISTENING on :10700. Do NOT
-#    `pkill -f "$PROD/anamanti-core"`: production is launched as
-#    `./anamanti-core` (relative argv, see step 4), so its command line never
-#    contains that absolute path and the pkill silently matches nothing. Target the
-#    port instead — a worktree/test copy binds 10701+, so :10700 is production alone.
-PROD_PID="$(lsof -nP -iTCP:10700 -sTCP:LISTEN -t)"    # empty if it isn't running
-if [ -n "$PROD_PID" ]; then
-  kill $PROD_PID
-  # Wait for the socket to free up before rebinding :10700; escalate if it lingers.
-  for _ in $(seq 1 20); do
-    lsof -nP -iTCP:10700 -sTCP:LISTEN -t >/dev/null 2>&1 || break
-    sleep 0.3
-  done
-  lsof -nP -iTCP:10700 -sTCP:LISTEN -t >/dev/null 2>&1 && kill -9 $PROD_PID
-fi
-while lsof -nP -iTCP:10700 -sTCP:LISTEN -t >/dev/null 2>&1; do sleep 0.3; done
-
-# 3. Copy the freshly built binary into the production folder (overwrites). Keep the
-#    previous binary as a dated backup first so a bad deploy is one `cp` to roll back.
-#    (Do this before step 2 if you prefer; it only reads the old file.)
+# 2. Install the freshly built binary. Keep the previous binary as a dated backup first
+#    so a bad deploy is one `mv` + kickstart to roll back. Copy to a temp name and
+#    RENAME over the live file — never `cp` onto it: the running Core keeps its inode,
+#    and launchd's KeepAlive could otherwise relaunch a half-written binary.
 cp "$PROD/anamanti-core" "$PROD/anamanti-core.bak-$(date +%Y%m%d-%H%M%S)"
-cp anamanti-core/target/release/anamanti-core "$PROD/anamanti-core"
-chmod +x "$PROD/anamanti-core"
+cp anamanti-core/target/release/anamanti-core "$PROD/anamanti-core.new"
+chmod +x "$PROD/anamanti-core.new"
+mv -f "$PROD/anamanti-core.new" "$PROD/anamanti-core"
 #    Retention: keep only the last week of rollback copies — prune older backups on each
 #    deploy (a clean deploy makes week-old binaries dead weight).
 find "$PROD" -maxdepth 1 -name 'anamanti-core.bak-*' -mtime +7 -delete
 
-# 4. Restart from the production folder. Provider keys/tokens load from the settings
-#    JSON ("$PROD/anamanti_settings.json", plaintext 0600), which wins over the
-#    environment — so NO keys need to be in the env; do NOT source ~/.zshrc. Identity/
-#    ports/paths come from "$PROD/anamanti.json" (cwd is $PROD, so its convention
-#    anamanti.json is picked up). Detached, logging to the folder (overwritten each start).
-( cd "$PROD"; ./anamanti-core > "$PROD/anamanti-core.log" 2>&1 & )
+# 3. Restart it. Production runs as the launchd agent `com.anamanti.core` (KeepAlive —
+#    see "Running under launchd" below), so let launchd do it: `kickstart -k` stops the
+#    running Core and starts the new binary from $PROD (cwd $PROD, so its anamanti.json
+#    is picked up; provider keys load from anamanti_settings.json — NO keys in the env).
+#    Do NOT kill the :10700 listener by hand: KeepAlive respawns it within ~10 s, racing
+#    whatever you do next. The log is $PROD/anamanti-core.log (previous run kept as
+#    anamanti-core.log.prev).
+OLD_PID="$(lsof -nP -iTCP:10700 -sTCP:LISTEN -t)"
+launchctl kickstart -k "gui/$(id -u)/com.anamanti.core"
+for _ in $(seq 1 60); do
+  NEW_PID="$(lsof -nP -iTCP:10700 -sTCP:LISTEN -t)"
+  [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] && break
+  sleep 0.5
+done
 
-# 5. Verify. Startup takes ~10–20 s (models load before mDNS advertising), so wait for
+# 4. Verify. Startup takes ~10–20 s (models load before mDNS advertising), so wait for
 #    the advertise line rather than a fixed sleep. Expect instance_id=`anamanti-core`,
 #    the displays' music channels re-opening, and NO "API key absent/unset" warning for
 #    the configured LLM backend (if there is one, the key is missing from
@@ -696,15 +689,28 @@ grep -v slatedb "$PROD/anamanti-core.log" \
 ```
 
 Notes:
-- **Only production is stopped.** Step 2 kills whatever process is *listening on
-  :10700*, which is production by definition — a worktree/test Anamanti Core binds
-  10701+, so it keeps running. (Do not match on the binary path: production runs as
-  the relative `./anamanti-core`, so a `pkill -f "$PROD/anamanti-core"`
-  matches nothing and leaves the old copy up — the bug this runbook step avoids.)
+- **Only production is restarted.** `kickstart` targets the `com.anamanti.core` job
+  alone; a worktree/test Anamanti Core binds 10701+ and is not under launchd, so it
+  keeps running. (Do not `pkill -f "$PROD/anamanti-core"` either: production runs as
+  the relative `./anamanti-core`, so that pattern matches nothing.)
 - The binary is machine-local; do **not** commit it or the `Anamanti Core/`
   folder.
-- Persistence: the process is detached but does **not** survive a reboot — running
-  it under launchd is the open item in `TODO.md §4`.
+- **Running under launchd (2026-12-15).** The Core and the five speech servers run as
+  per-user LaunchAgents (`com.anamanti.core`, `com.anamanti.piper-en|-ptbr|-frca|-studio`,
+  `com.anamanti.whisper`) with `RunAtLoad` + `KeepAlive`, so they come back after a reboot
+  (the Mac auto-logs-in as `brutus`) and are respawned if they exit. Install/refresh them
+  with `anamanti-core/deploy/launchd/install-mac.sh` (`… uninstall` removes them);
+  status: `launchctl list | grep com.anamanti`. Every job runs through
+  `~/Library/Application Support/Anamanti/anamanti-launch` because macOS privacy (TCC)
+  blocks launchd jobs from `/Volumes/External` — that launcher holds a one-time **Full
+  Disk Access** grant (System Settings → Privacy & Security). The installer rebuilds it
+  only if `anamanti-launch.c` changes, and a rebuild **drops the grant** (re-add it). The
+  installer probes access before touching anything and stops with instructions if the
+  grant is missing. Wrapper-level errors (e.g. "Operation not permitted") land in
+  `~/Library/Logs/Anamanti/<label>.log`. The Core job sets `AbandonProcessGroup`, so
+  snapserver/librespot (spawned by the Core) keep playing across a Core restart and the
+  new Core reuses them. To stop production for a while (not just restart it):
+  `launchctl bootout gui/$(id -u)/com.anamanti.core`; bring it back with the installer.
 - **⚠️ One-time migration for an existing (pre-rename) production install.**
   **Status: DONE for the local production install (2026-09-29)** — the folder, data
   files, config paths, and identity were migrated and the running Core + the Echo Show
@@ -756,9 +762,12 @@ so this environment can live anywhere and is **not in git**:
 | 10300 | `wyoming-faster-whisper` STT  | `base-int8` (`--language en`)         |
 
 They live in **`/Volumes/External/Anamanti Core/services/`** (a Python 3.12 venv +
-`models/`, which auto-download on first start), with a launcher at
-`services/start.sh` (`./start.sh` starts any server not already up;
-`./start.sh restart` recycles the ports). The **studio** Piper on 10210 only serves
+`models/`, which auto-download on first start). They run as launchd agents
+(`com.anamanti.<name>`, KeepAlive — see "Running under launchd" above; logs stay in
+`services/tmp/<name>.log`, previous run in `.log.prev`). `services/start.sh` defers to
+launchd when the agents are installed (`./start.sh` starts any that are down,
+`./start.sh restart` kickstarts them all); without the agents it falls back to starting
+them by hand with `nohup`. The **studio** Piper on 10210 only serves
 custom wake-word training (`wakeword.tts_addr`). It is a separate instance because
 wyoming-piper holds one voice behind one lock, and per-clip speaker switching would
 stall live replies. Without it, training falls back to the reply voice alone
@@ -782,12 +791,13 @@ Rebuild from scratch:
 SVC="/Volumes/External/Anamanti Core/services"
 /opt/homebrew/bin/python3.12 -m venv "$SVC/venv"
 "$SVC/venv/bin/pip" install wyoming-piper wyoming-faster-whisper piper-tts
-"$SVC/start.sh" restart        # launches 10200 (en) / 10201 (pt-BR) / 10300 (STT)
+"$SVC/start.sh" restart        # restarts 10200 (en) / 10201 (pt-BR) / 10202 (fr-CA) / 10210 / 10300 (STT)
 ```
 
 Verify by synthesizing a long sentence and checking the audio runs its full length and
-ends with `audio-stop` (not truncated). These servers also don't survive a reboot —
-running them under launchd is the same open item as the Core (`TODO.md §4`).
+ends with `audio-stop` (not truncated). A server added or changed here must also be
+added to the `SPEECH` list in `anamanti-core/deploy/launchd/install-mac.sh` (then re-run
+it) — the launchd agents, not `start.sh`, are what run them across reboots.
 
 ### Deploying / updating Anamanti Display (device OTA) — publish from the Mac
 
