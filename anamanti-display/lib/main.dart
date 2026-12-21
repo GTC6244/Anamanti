@@ -179,6 +179,12 @@ class _AmbientHomeState extends State<AmbientHome> {
   /// How long to pause scoring after a failure (fail-open cooldown).
   static const Duration _kScoreCooldown = Duration(minutes: 2);
 
+  /// Cap on the persisted [AppSettings.rejectedPhotoIds] list so it can't grow
+  /// unbounded on a long-running display with a large Drive folder (the list is saved
+  /// to disk and re-hashed in full on every reject). When full, the oldest ids are
+  /// dropped; a dropped photo is simply re-scored the next time it comes round.
+  static const int _kMaxRejectedPhotoIds = 500;
+
   /// Shared client for downloading a photo's bytes to score.
   final http.Client _photoHttp = http.Client();
 
@@ -526,9 +532,13 @@ class _AmbientHomeState extends State<AmbientHome> {
     _scoreCooldownUntil = null;
     _photoVerdicts[id] = score.accepted;
     if (!score.accepted && !_settings.rejectedPhotoIds.contains(id)) {
-      final next = _settings.copyWith(
-        rejectedPhotoIds: [..._settings.rejectedPhotoIds, id],
-      );
+      // Append, then bound the list (drop the oldest ids) so it never grows without
+      // limit. A dropped id is just re-scored the next time that photo appears.
+      var rejected = [..._settings.rejectedPhotoIds, id];
+      if (rejected.length > _kMaxRejectedPhotoIds) {
+        rejected = rejected.sublist(rejected.length - _kMaxRejectedPhotoIds);
+      }
+      final next = _settings.copyWith(rejectedPhotoIds: rejected);
       _settings = next;
       unawaited(_store.save(next));
     }
