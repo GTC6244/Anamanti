@@ -190,9 +190,6 @@ pub const DEFAULT_PHOTO_KEEP_THRESHOLD: f64 = 0.65;
 /// Default CLIP logit scale (temperature) applied to cosine similarities before the
 /// softmax. The MobileCLIP2-S0 card doesn't print it; 100.0 is the CLIP convention.
 pub const DEFAULT_PHOTO_LOGIT_SCALE: f64 = 100.0;
-/// Default cap on how many photos the display skips in a row after consecutive rejects
-/// before giving up and showing the next one (fail open), so the slideshow never sticks.
-pub const DEFAULT_PHOTO_MAX_CONSECUTIVE_REJECTS: u32 = 4;
 
 fn default_photo_blur_threshold() -> f64 {
     DEFAULT_PHOTO_BLUR_THRESHOLD
@@ -202,9 +199,6 @@ fn default_photo_keep_threshold() -> f64 {
 }
 fn default_photo_logit_scale() -> f64 {
     DEFAULT_PHOTO_LOGIT_SCALE
-}
-fn default_photo_max_consecutive_rejects() -> u32 {
-    DEFAULT_PHOTO_MAX_CONSECUTIVE_REJECTS
 }
 
 /// Configuration for the Core-side slideshow photo content filter (issue #237).
@@ -230,9 +224,6 @@ pub struct PhotoFilterConfig {
     /// Path to the precomputed prompt-embeddings binary. `None` ⇒ filter can't run.
     #[serde(default)]
     pub embeddings_path: Option<String>,
-    /// Device-side cap on consecutive rejected photos skipped before showing one anyway.
-    #[serde(default = "default_photo_max_consecutive_rejects")]
-    pub max_consecutive_rejects: u32,
 }
 
 impl Default for PhotoFilterConfig {
@@ -244,7 +235,6 @@ impl Default for PhotoFilterConfig {
             logit_scale: DEFAULT_PHOTO_LOGIT_SCALE,
             model_path: None,
             embeddings_path: None,
-            max_consecutive_rejects: DEFAULT_PHOTO_MAX_CONSECUTIVE_REJECTS,
         }
     }
 }
@@ -276,7 +266,6 @@ pub struct PhotoFilterUpdate {
     pub logit_scale: Option<f64>,
     pub model_path: Option<Option<String>>,
     pub embeddings_path: Option<Option<String>>,
-    pub max_consecutive_rejects: Option<u32>,
 }
 
 impl DriveConfig {
@@ -2384,6 +2373,12 @@ impl RuntimeSettings {
             d.folder_ids = p.drive.folder_ids;
         }
         d.scope = overlay_seeded(d.scope.take(), p.drive.scope);
+        // Photo content filter (issue #237): the persisted block is the full live state
+        // at the last save, so it wins wholesale over the `drive.filter` config-file seed
+        // (matching the "a persisted value wins over the JSON seed" rule). Without this a
+        // runtime change saved via `apply_photo_filter` was written to disk but lost on
+        // the next boot.
+        d.filter = p.drive.filter;
 
         // Household: a persisted address / units wins, but the seed is kept for any
         // field the file leaves empty. A file written before the discrete-field split
@@ -3211,9 +3206,6 @@ impl SharedSettings {
             }
             apply_tristate(&mut f.model_path, &update.model_path);
             apply_tristate(&mut f.embeddings_path, &update.embeddings_path);
-            if let Some(v) = update.max_consecutive_rejects {
-                f.max_consecutive_rejects = v;
-            }
             f.clone()
         })
     }

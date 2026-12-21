@@ -2716,4 +2716,33 @@ mod tests {
         assert_eq!(resp.data["ok"], json!(false));
         assert_eq!(resp.data["voices"].as_array().unwrap().len(), 0);
     }
+
+    #[test]
+    fn score_photo_is_a_control_request() {
+        assert!(is_control_request(types::SCORE_PHOTO));
+    }
+
+    #[tokio::test]
+    async fn score_photo_without_a_filter_fails_open() {
+        // No running filter (disabled / unconfigured / non-`photo-filter` build): the
+        // Core answers `accepted` so the slideshow keeps running.
+        let req = WyomingEvent::score_photo("drive-file-1", vec![0xFF, 0xD8, 0xFF]);
+        let resp = score_photo_response(&req, None).await;
+        assert_eq!(resp.event_type, types::PHOTO_SCORE);
+        let (file_id, verdict) = resp.photo_score_result().expect("verdict");
+        assert_eq!(file_id, "drive-file-1");
+        assert!(verdict.accepted, "no filter ⇒ accept (fail open)");
+        assert_eq!(verdict.keep_probability, 1.0);
+    }
+
+    #[tokio::test]
+    async fn score_photo_with_no_payload_fails_open() {
+        // A malformed request (file_id but no photo bytes) is accepted with an empty id.
+        let req = WyomingEvent::with_data(types::SCORE_PHOTO, json!({ "file_id": "x" }));
+        let resp = score_photo_response(&req, None).await;
+        assert_eq!(resp.event_type, types::PHOTO_SCORE);
+        let (file_id, verdict) = resp.photo_score_result().expect("verdict");
+        assert_eq!(file_id, "");
+        assert!(verdict.accepted, "malformed request ⇒ accept (fail open)");
+    }
 }

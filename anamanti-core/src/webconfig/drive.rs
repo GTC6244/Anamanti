@@ -31,7 +31,6 @@ pub(super) fn drive_status_json(settings: &SharedSettings) -> String {
             "logit_scale": f.logit_scale,
             "model_path": f.model_path.clone().unwrap_or_default(),
             "embeddings_path": f.embeddings_path.clone().unwrap_or_default(),
-            "max_consecutive_rejects": f.max_consecutive_rejects,
             "model_set": f.model_path.is_some() && f.embeddings_path.is_some(),
         },
     })
@@ -56,10 +55,6 @@ pub(super) fn drive_filter_save_json(
         logit_scale: f64_of("logit_scale"),
         model_path: set_or_clear(data, "model_path"),
         embeddings_path: set_or_clear(data, "embeddings_path"),
-        max_consecutive_rejects: data
-            .get("max_consecutive_rejects")
-            .and_then(Value::as_u64)
-            .map(|n| n as u32),
     };
     let after = settings.apply_photo_filter(&update);
     // Live-apply the numeric thresholds to a running filter.

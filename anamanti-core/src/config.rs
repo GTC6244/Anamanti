@@ -1351,7 +1351,6 @@ pub struct FilePhotoFilter {
     pub logit_scale: Option<f64>,
     pub model_path: Option<String>,
     pub embeddings_path: Option<String>,
-    pub max_consecutive_rejects: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1851,9 +1850,6 @@ impl Config {
                     logit_scale: f.logit_scale.unwrap_or(d.logit_scale),
                     model_path: nonempty(f.model_path),
                     embeddings_path: nonempty(f.embeddings_path),
-                    max_consecutive_rejects: f
-                        .max_consecutive_rejects
-                        .unwrap_or(d.max_consecutive_rejects),
                 }
             },
         };
@@ -3269,13 +3265,12 @@ mod tests {
                 "folder_ids": ["1AbC", "1XyZ"],
                 "scope": "https://www.googleapis.com/auth/drive.readonly",
                 "filter": {
-                    "enabled": false,
-                    "blur_threshold": 100.0,
-                    "keep_threshold": 0.65,
-                    "logit_scale": 100.0,
-                    "model_path": null,
-                    "embeddings_path": null,
-                    "max_consecutive_rejects": 4
+                    "enabled": true,
+                    "blur_threshold": 120.0,
+                    "keep_threshold": 0.7,
+                    "logit_scale": 50.0,
+                    "model_path": "models/mobileclip2-s0-vision.onnx",
+                    "embeddings_path": "models/photo-prompts.bin"
                 }
             },
             "household": {
@@ -3379,6 +3374,17 @@ mod tests {
             Some("key_mom")
         );
         assert!(snap.personality.enabled);
+        // Photo content filter (issue #237): the drive.filter block parses + persists.
+        let pf = s.photo_filter();
+        assert!(pf.enabled);
+        assert_eq!(pf.blur_threshold, 120.0);
+        assert_eq!(pf.keep_threshold, 0.7);
+        assert_eq!(pf.logit_scale, 50.0);
+        assert_eq!(
+            pf.model_path.as_deref(),
+            Some("models/mobileclip2-s0-vision.onnx")
+        );
+        assert_eq!(pf.embeddings_path.as_deref(), Some("models/photo-prompts.bin"));
 
         // Any save rewrites the file; every key must come back with the same value.
         s.apply_personality(&s.personality());
