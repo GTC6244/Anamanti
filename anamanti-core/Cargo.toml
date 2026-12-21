@@ -22,7 +22,18 @@ name = "rig_smoke"
 # (`scripts/fetch-vad-model.sh <dir>`) — a `silero` boot with no model is a HARD ERROR
 # (fail-loud). To build the old energy-only Core (no onnxruntime, no model needed), use
 # `--no-default-features` (add back any other features you want). See VadSileroPlan.md §5 (M3).
-default = ["vad-silero", "embed-local"]
+default = ["vad-silero", "embed-local", "photo-filter"]
+
+# `photo-filter` compiles the idle-slideshow photo content filter (issue #237): the
+# MobileCLIP2-S0 vision encoder on onnxruntime (via the SAME `ort` pin as `vad-silero`)
+# plus `image` for decoding the downloaded JPEG/PNG/WebP photos, and `libc` to lower the
+# scoring worker's priority (`nice +10`). ON by default; the pure-logic stages (blur
+# variance, CLIP preprocessing, softmax scoring, embedding parsing) compile and test
+# without it. Disable with `--no-default-features` (plus any features you want back) for
+# a build with no onnxruntime; the filter then fails open (shows every photo). The 43 MB
+# `vision_model.onnx` + the precomputed prompt embeddings are never committed — provision
+# with `scripts/fetch-mobileclip-model.sh` + `scripts/gen-photo-prompts.py`.
+photo-filter = ["vad-silero", "dep:image", "dep:libc"]
 
 # The embedded HelixDB GraphRAG memory backend (deps `db`/`helix-ast`), the
 # rig-core agent framework (`rig-core`, powering the LLM tool/web-search path), and
@@ -164,6 +175,18 @@ ort = { version = "=2.0.0-rc.13", optional = true }
 fastembed = { version = "7", default-features = false, features = [
     "ort-download-binaries",
 ], optional = true }
+# Slideshow photo content filter (feature `photo-filter`). Decodes the downloaded
+# JPEG/PNG/WebP photo bytes to RGB for the CLIP vision encoder. `default-features = false`
+# keeps only the three formats Google Drive photos actually use (all pure-Rust decoders,
+# no native/toolchain dependency). Inference reuses the `vad-silero` onnxruntime (`ort`).
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+], optional = true }
+# Lower the photo-filter scoring thread's priority (`nice +10`) via `setpriority`, so
+# background slideshow scoring never starves a live voice turn. Unix-only; Core-side.
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.34", features = ["test-util"] }

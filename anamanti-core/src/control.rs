@@ -56,6 +56,7 @@ pub fn is_control_request(event_type: &str) -> bool {
             | types::LIST_MODELS
             | types::LIST_VOICES
             | types::GET_DRIVE_TOKEN
+            | types::SCORE_PHOTO
             | types::GET_CAMERA_STREAM
             | types::MUSIC_CONTROL
             | types::GET_FUNCTIONS
@@ -104,6 +105,11 @@ pub async fn handle_control(
                 None,
             ),
         }
+    } else if request.event_type == types::SCORE_PHOTO {
+        // Slideshow content filter (issue #237): decode + score the photo on the
+        // dedicated worker thread. Fails open (accepts) when the filter is off /
+        // unconfigured, or the request is malformed.
+        score_photo_response(request, services.photo_filter.as_deref()).await
     } else if request.event_type == types::PAIR_PHONE {
         // Linking a phone makes an outbound AppSaid claim call AND mutates settings, so
         // it is answered here (async) rather than in the pure `respond`.
@@ -591,6 +597,42 @@ pub fn drive_token_response(settings: &SharedSettings) -> WyomingEvent {
             "scope": d.scope.unwrap_or_default(),
         }),
     )
+}
+
+/// Build the `anamanti-photo-score` response (issue #237): decode + score one
+/// slideshow photo on the Core's dedicated worker thread. The device sends the photo's
+/// `file_id` + its encoded bytes as the payload; we answer with the keep/reject verdict
+/// plus the two diagnostics (Laplacian variance, keep probability). Fails open — a
+/// request with no payload, or no running filter (disabled / unconfigured / built
+/// without onnxruntime), is answered `accepted: true` so the slideshow keeps running.
+pub async fn score_photo_response(
+    request: &WyomingEvent,
+    filter: Option<&crate::photo_filter::PhotoFilter>,
+) -> WyomingEvent {
+    use crate::wyoming::protocol::PhotoScore;
+    let (file_id, payload) = match request.score_photo_request() {
+        Some(v) => v,
+        None => {
+            // Malformed request (missing file_id or payload): fail open on an empty id.
+            return WyomingEvent::photo_score(
+                "",
+                PhotoScore {
+                    accepted: true,
+                    laplacian_variance: 0.0,
+                    keep_probability: 1.0,
+                },
+            );
+        }
+    };
+    let verdict = match filter {
+        Some(f) => f.score(file_id, payload.to_vec()).await,
+        None => PhotoScore {
+            accepted: true,
+            laplacian_variance: 0.0,
+            keep_probability: 1.0,
+        },
+    };
+    WyomingEvent::photo_score(file_id, verdict)
 }
 
 /// Build the `anamanti-camera-stream` response (`plans/CameraPlan.md`): the RTSP
@@ -2673,5 +2715,34 @@ mod tests {
         assert_eq!(resp.event_type, types::VOICES);
         assert_eq!(resp.data["ok"], json!(false));
         assert_eq!(resp.data["voices"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn score_photo_is_a_control_request() {
+        assert!(is_control_request(types::SCORE_PHOTO));
+    }
+
+    #[tokio::test]
+    async fn score_photo_without_a_filter_fails_open() {
+        // No running filter (disabled / unconfigured / non-`photo-filter` build): the
+        // Core answers `accepted` so the slideshow keeps running.
+        let req = WyomingEvent::score_photo("drive-file-1", vec![0xFF, 0xD8, 0xFF]);
+        let resp = score_photo_response(&req, None).await;
+        assert_eq!(resp.event_type, types::PHOTO_SCORE);
+        let (file_id, verdict) = resp.photo_score_result().expect("verdict");
+        assert_eq!(file_id, "drive-file-1");
+        assert!(verdict.accepted, "no filter ⇒ accept (fail open)");
+        assert_eq!(verdict.keep_probability, 1.0);
+    }
+
+    #[tokio::test]
+    async fn score_photo_with_no_payload_fails_open() {
+        // A malformed request (file_id but no photo bytes) is accepted with an empty id.
+        let req = WyomingEvent::with_data(types::SCORE_PHOTO, json!({ "file_id": "x" }));
+        let resp = score_photo_response(&req, None).await;
+        assert_eq!(resp.event_type, types::PHOTO_SCORE);
+        let (file_id, verdict) = resp.photo_score_result().expect("verdict");
+        assert_eq!(file_id, "");
+        assert!(verdict.accepted, "malformed request ⇒ accept (fail open)");
     }
 }

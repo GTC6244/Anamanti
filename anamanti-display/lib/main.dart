@@ -14,6 +14,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'package:anamanti_display/src/engine/alarm_data.dart';
@@ -165,6 +166,28 @@ class _AmbientHomeState extends State<AmbientHome> {
   /// token), Drive every [kDriveRelistInterval] (its links are fetched per photo).
   Timer? _photoRefreshTimer;
 
+  /// In-memory content-filter verdicts (issue #237) keyed by Drive file id, so a photo
+  /// seen again this session isn't re-downloaded or re-scored. Rejects are additionally
+  /// persisted in [AppSettings.rejectedPhotoIds] so they survive a re-list / reboot.
+  final Map<String, bool> _photoVerdicts = {};
+
+  /// After a score fails (Core unreachable / timeout), skip scoring until this time so
+  /// an offline Core doesn't stall the slideshow a timeout per photo — the photos show
+  /// unfiltered meanwhile (fail open). Cached verdicts still apply.
+  DateTime? _scoreCooldownUntil;
+
+  /// How long to pause scoring after a failure (fail-open cooldown).
+  static const Duration _kScoreCooldown = Duration(minutes: 2);
+
+  /// Cap on the persisted [AppSettings.rejectedPhotoIds] list so it can't grow
+  /// unbounded on a long-running display with a large Drive folder (the list is saved
+  /// to disk and re-hashed in full on every reject). When full, the oldest ids are
+  /// dropped; a dropped photo is simply re-scored the next time it comes round.
+  static const int _kMaxRejectedPhotoIds = 500;
+
+  /// Shared client for downloading a photo's bytes to score.
+  final http.Client _photoHttp = http.Client();
+
   /// When the Drive source was last listed successfully; null when never or when
   /// the last attempt failed (→ due again on the next tick). See [driveRelistDue].
   DateTime? _photosListedAt;
@@ -205,6 +228,9 @@ class _AmbientHomeState extends State<AmbientHome> {
     _settings = await _ensureDeviceId(_settings);
     // Pin the control client to the persisted orchestrator selection.
     _client = FrbOrchestratorClient(orchestratorKey: _settings.orchestratorKey);
+    // Content filter (issue #237): score each Drive photo via the Core before showing
+    // it. The hook reads `_settings` / `_client` live, so it is set once.
+    _slideshow.filterHook = _scorePhoto;
     // Unpack the bundled wake-word models to the filesystem before the native
     // engine tries to load them (no-op on later runs / user-dropped models).
     await ensureWakeWordModels();
@@ -459,6 +485,64 @@ class _AmbientHomeState extends State<AmbientHome> {
     final ok = await _slideshow.setSource(source, keepCurrent: keep);
     _photosListedAt = ok && isDrive ? DateTime.now() : null;
     _listedSampleSize = ok && isDrive ? sampleSize : null;
+  }
+
+  /// Content filter for the Drive slideshow (issue #237): decide whether to show
+  /// [item] by asking the Core to score its bytes. FAILS OPEN — returns `true` (show)
+  /// whenever filtering is off, the source isn't Drive, the photo has no id/url, the
+  /// download fails, or the Core is unreachable. A reject is cached in-memory and
+  /// persisted ([AppSettings.rejectedPhotoIds]) so a later re-list skips it without
+  /// re-downloading or re-scoring; cached verdicts apply offline too.
+  Future<bool> _scorePhoto(PhotoItem item) async {
+    if (!_settings.filterPhotos ||
+        _settings.photoSource != PhotoSourceKind.drive) {
+      return true;
+    }
+    final id = item.id;
+    final url = item.imageUrl;
+    if (id == null || id.isEmpty || url == null) return true;
+
+    if (_settings.rejectedPhotoIds.contains(id)) return false;
+    final cached = _photoVerdicts[id];
+    if (cached != null) return cached;
+
+    // After a recent failure, skip scoring (show unfiltered) so an offline Core doesn't
+    // cost a timeout per photo.
+    final cooldown = _scoreCooldownUntil;
+    if (cooldown != null && DateTime.now().isBefore(cooldown)) return true;
+
+    final Uint8List bytes;
+    try {
+      final resp = await _photoHttp
+          .get(Uri.parse(url), headers: item.headers)
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) return true;
+      bytes = resp.bodyBytes;
+    } catch (_) {
+      return true; // fail open on a download error
+    }
+
+    final PhotoScoreView score;
+    try {
+      score = await _client.scorePhoto(id, bytes);
+    } catch (_) {
+      _scoreCooldownUntil = DateTime.now().add(_kScoreCooldown);
+      return true; // fail open when the Core is unreachable
+    }
+    _scoreCooldownUntil = null;
+    _photoVerdicts[id] = score.accepted;
+    if (!score.accepted && !_settings.rejectedPhotoIds.contains(id)) {
+      // Append, then bound the list (drop the oldest ids) so it never grows without
+      // limit. A dropped id is just re-scored the next time that photo appears.
+      var rejected = [..._settings.rejectedPhotoIds, id];
+      if (rejected.length > _kMaxRejectedPhotoIds) {
+        rejected = rejected.sublist(rejected.length - _kMaxRejectedPhotoIds);
+      }
+      final next = _settings.copyWith(rejectedPhotoIds: rejected);
+      _settings = next;
+      unawaited(_store.save(next));
+    }
+    return score.accepted;
   }
 
   Future<void> _startEngine() async {
@@ -1003,6 +1087,7 @@ class _AmbientHomeState extends State<AmbientHome> {
     _wakeWordProgress.dispose();
     _updates?.dispose();
     _slideshow.dispose();
+    _photoHttp.close();
     _brightness.reset();
     _brightness.dispose();
     super.dispose();

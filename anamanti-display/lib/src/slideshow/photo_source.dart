@@ -130,6 +130,14 @@ typedef DrivePhotoLister =
       String Function()? currentToken,
     });
 
+/// Decides whether a resolved slideshow photo should be shown (issue #237 content
+/// filter). Returns `true` to show it, `false` to skip it (the slideshow advances to
+/// the next photo, bounded by the controller's lookup-attempt cap). MUST fail open
+/// (return `true`) on any error so the slideshow keeps running when the Core is
+/// unreachable. Wired by the app layer (which owns the Core client + settings); the
+/// controller stays network-free so it is trivially testable.
+typedef PhotoFilterHook = Future<bool> Function(PhotoItem item);
+
 /// A source of slideshow photos.
 abstract class PhotoSource {
   /// Human-readable label shown in settings ("Local", "Google Photos: Family").
@@ -295,6 +303,12 @@ class SlideshowController extends ChangeNotifier {
 
   PhotoSource _source;
   Duration _interval;
+
+  /// Optional content filter (issue #237). When set, each resolved photo is passed to
+  /// it before being shown; a `false` verdict skips the photo and advances. The app
+  /// layer sets this (it owns the Core client); `null` ⇒ no filtering. The hook must
+  /// fail open on error (see [PhotoFilterHook]).
+  PhotoFilterHook? filterHook;
 
   /// Time each photo stays on screen before auto-advancing. Per-device, from
   /// [AppSettings.slideIntervalSecs]; change it live with [setInterval].
@@ -478,6 +492,18 @@ class SlideshowController extends ChangeNotifier {
         ready = null;
       }
       if (_disposed || nav != _nav) return;
+      // Content filter (issue #237): score the resolved photo; a reject skips it and
+      // the loop advances. Fails open (shows the photo) on any hook error.
+      if (ready != null && ready.isPhoto && filterHook != null) {
+        bool keep;
+        try {
+          keep = await filterHook!(ready);
+        } catch (_) {
+          keep = true;
+        }
+        if (_disposed || nav != _nav) return;
+        if (!keep) ready = null;
+      }
       if (ready != null) {
         _pending = null;
         _show(target, ready);

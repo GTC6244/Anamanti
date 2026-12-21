@@ -534,6 +534,15 @@ async fn run() -> Result<()> {
     }
     let ducker = music_ducker.map(|d| d as Arc<dyn anamanti_core::server::Ducker>);
 
+    // Slideshow photo content filter (issue #237): starts a dedicated scoring worker
+    // thread with the vision model + prompt embeddings when enabled + configured. A
+    // load error is fatal at boot (fail-loud, like the Silero VAD); disabled /
+    // unconfigured / a non-`photo-filter` build ⇒ `None` (the slideshow is unfiltered).
+    let photo_filter = anamanti_core::photo_filter::PhotoFilter::try_start(
+        &pipeline.settings().photo_filter(),
+    )
+    .context("starting the slideshow photo content filter")?;
+
     // Every shared service handle, built once: the device server, its control protocol
     // and the config page all share this one `Arc`.
     let services = Arc::new(
@@ -541,6 +550,7 @@ async fn run() -> Result<()> {
             .with_voices_dir(config.tts_voices_dir.clone())
             .with_notify(notify)
             .with_wakeword(wakeword)
+            .with_photo_filter(photo_filter)
             .with_weather(weather_svc)
             .with_now_playing(music_svc)
             .with_graphrag(graphrag)

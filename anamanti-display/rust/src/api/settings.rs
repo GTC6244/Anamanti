@@ -98,6 +98,21 @@ pub struct DriveToken {
     pub scope: String,
 }
 
+/// The Core's verdict for one slideshow photo (issue #237). The device asks the Core
+/// to score each downloaded Drive photo before showing it; `accepted: false` means the
+/// Core classified it as a receipt/document/screenshot or found it too blurry, so the
+/// slideshow should skip it. The two metrics are diagnostic (shown in logs). Any
+/// transport error is handled by the caller as fail-open (show the photo).
+#[derive(Debug, Clone)]
+pub struct PhotoScore {
+    /// Whether to show this photo.
+    pub accepted: bool,
+    /// Stage-1 blur metric (variance of the Laplacian); higher = sharper.
+    pub laplacian_variance: f64,
+    /// Summed positive-prompt probability, `0.0..=1.0`.
+    pub keep_probability: f64,
+}
+
 /// The live stream for one camera, pulled from the Core each time the camera view
 /// opens (`plans/CameraPlan.md`, `anamanti-get-camera-stream` → `anamanti-camera-stream`).
 ///
@@ -396,6 +411,33 @@ pub fn get_drive_token(
             &cache,
             timeout(discovery_timeout_secs),
             preferred(&orchestrator_key),
+        )
+        .await
+    })
+}
+
+/// The Core the slideshow photo filter last reached, kept for the life of the process
+/// so scoring a run of photos skips a fresh mDNS browse per photo (like
+/// `MUSIC_CONTROL_CACHE`). A stale entry is re-browsed by `control::score_photo`.
+static PHOTO_SCORE_CACHE: EndpointCache = EndpointCache::new();
+
+/// Ask the Core to score one downloaded slideshow photo (issue #237) before the device
+/// shows it: send the photo's `file_id` + its encoded bytes, get back a keep/reject
+/// verdict. A transport error (no Core / timeout / older Core) is an `Err`, which the
+/// Dart caller treats as fail-open (shows the photo unfiltered).
+pub fn score_photo(
+    orchestrator_key: String,
+    discovery_timeout_secs: u64,
+    file_id: String,
+    photo: Vec<u8>,
+) -> Result<PhotoScore> {
+    block_on(async move {
+        control::score_photo(
+            &PHOTO_SCORE_CACHE,
+            timeout(discovery_timeout_secs),
+            preferred(&orchestrator_key),
+            &file_id,
+            photo,
         )
         .await
     })

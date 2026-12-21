@@ -12,7 +12,9 @@ use super::debug::{
     chatlog_json, helix_json, helix_rename_json, limit_param, prompts_json, query_param,
     sqlite_json,
 };
-use super::drive::{drive_folders_json, drive_link_json, drive_save_json, drive_status_json};
+use super::drive::{
+    drive_filter_save_json, drive_folders_json, drive_link_json, drive_save_json, drive_status_json,
+};
 use super::general::{
     about_json, config_save, models_json, notifications_quiet_json, notifications_status_json,
     notifications_test_json, voices_json,
@@ -390,6 +392,14 @@ pub(super) static ROUTES: &[Route] = &[
     post(
         "/drive/link",
         Async(|s, _| Box::pin(async move { Reply::json(drive_link_json(s.settings()).await) })),
+    ),
+    post(
+        "/drive/filter",
+        Sync(|s, r| {
+            with_json(r, |d| {
+                drive_filter_save_json(s.settings(), s.photo_filter.as_deref(), d)
+            })
+        }),
     ),
     // Music tab (process supervisor, Snapcast, mpv) + Spotify.
     get(

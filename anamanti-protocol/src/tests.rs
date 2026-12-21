@@ -152,6 +152,8 @@ fn type_constants_are_stable() {
         (types::MUSIC_RESULT, "anamanti-music-result"),
         (types::PAIR_PHONE, "anamanti-pair-phone"),
         (types::PAIR_RESULT, "anamanti-pair-result"),
+        (types::SCORE_PHOTO, "anamanti-score-photo"),
+        (types::PHOTO_SCORE, "anamanti-photo-score"),
     ];
     for (got, want) in pairs {
         assert_eq!(got, want);
@@ -317,6 +319,55 @@ async fn camera_frames_roundtrip_and_decode() {
     let req = roundtrip(&WyomingEvent::get_camera_stream("Front Door")).await;
     assert_eq!(req.event_type, types::GET_CAMERA_STREAM);
     assert_eq!(req.data["camera"], "Front Door");
+}
+
+#[tokio::test]
+async fn score_photo_request_roundtrips_with_binary_payload() {
+    let bytes: Vec<u8> = (0..512u16).flat_map(|b| b.to_le_bytes()).collect();
+    let req = WyomingEvent::score_photo("drive-file-123", bytes.clone());
+    let back = roundtrip(&req).await;
+    assert_eq!(back, req);
+    let (file_id, payload) = back.score_photo_request().expect("score request");
+    assert_eq!(file_id, "drive-file-123");
+    assert_eq!(payload, bytes.as_slice());
+    // A request with no payload isn't a usable score request.
+    let no_payload = WyomingEvent::with_data(types::SCORE_PHOTO, json!({ "file_id": "x" }));
+    assert_eq!(no_payload.score_photo_request(), None);
+    assert_eq!(WyomingEvent::interrupt().score_photo_request(), None);
+}
+
+#[tokio::test]
+async fn photo_score_verdict_roundtrips_and_decodes() {
+    let accept = WyomingEvent::photo_score(
+        "f1",
+        PhotoScore {
+            accepted: true,
+            laplacian_variance: 842.5,
+            keep_probability: 0.91,
+        },
+    );
+    let back = roundtrip(&accept).await;
+    assert_eq!(back, accept);
+    let (file_id, score) = back.photo_score_result().expect("verdict");
+    assert_eq!(file_id, "f1");
+    assert!(score.accepted);
+    assert_eq!(score.laplacian_variance, 842.5);
+    assert_eq!(score.keep_probability, 0.91);
+
+    let reject = roundtrip(&WyomingEvent::photo_score(
+        "f2",
+        PhotoScore {
+            accepted: false,
+            laplacian_variance: 12.0,
+            keep_probability: 0.0,
+        },
+    ))
+    .await;
+    let (_, score) = reject.photo_score_result().expect("verdict");
+    assert!(!score.accepted);
+    assert_eq!(score.keep_probability, 0.0);
+
+    assert_eq!(WyomingEvent::interrupt().photo_score_result(), None);
 }
 
 #[tokio::test]

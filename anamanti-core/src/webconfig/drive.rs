@@ -4,14 +4,16 @@
 
 use serde_json::{json, Value};
 
-use super::{fail, keep_or_set};
-use crate::settings::{DriveUpdate, SharedSettings};
+use super::{fail, keep_or_set, set_or_clear};
+use crate::photo_filter::PhotoFilter;
+use crate::settings::{DriveUpdate, PhotoFilterUpdate, SharedSettings};
 
 /// `GET /drive/status.json` — the Drive photo linkage state for the `/drive` page.
 /// Reports only booleans + folder ids + scope; the client secret and refresh token
 /// are never included (they leave the orchestrator only over the device Wyoming hop).
 pub(super) fn drive_status_json(settings: &SharedSettings) -> String {
     let d = settings.drive();
+    let f = &d.filter;
     json!({
         "ok": true,
         "configured": d.configured(),
@@ -20,9 +22,54 @@ pub(super) fn drive_status_json(settings: &SharedSettings) -> String {
         "client_secret_set": d.client_secret.as_deref().is_some_and(|s| !s.is_empty()),
         "has_refresh_token": d.refresh_token.as_deref().is_some_and(|s| !s.is_empty()),
         "folder_ids": d.folder_ids,
-        "scope": d.scope.unwrap_or_default(),
+        "scope": d.scope.clone().unwrap_or_default(),
+        // Slideshow photo content filter (issue #237).
+        "filter": {
+            "enabled": f.enabled,
+            "blur_threshold": f.blur_threshold,
+            "keep_threshold": f.keep_threshold,
+            "logit_scale": f.logit_scale,
+            "model_path": f.model_path.clone().unwrap_or_default(),
+            "embeddings_path": f.embeddings_path.clone().unwrap_or_default(),
+            "model_set": f.model_path.is_some() && f.embeddings_path.is_some(),
+        },
     })
     .to_string()
+}
+
+/// `POST /drive/filter` — save the slideshow photo content-filter settings (issue
+/// #237). The numeric thresholds take effect live; toggling `enabled` or changing the
+/// model/embeddings paths needs an Anamanti Core restart (the worker owns the ONNX
+/// session), which the reply flags.
+pub(super) fn drive_filter_save_json(
+    settings: &SharedSettings,
+    photo_filter: Option<&PhotoFilter>,
+    data: &Value,
+) -> String {
+    let before = settings.photo_filter();
+    let f64_of = |k: &str| data.get(k).and_then(Value::as_f64);
+    let update = PhotoFilterUpdate {
+        enabled: data.get("enabled").and_then(Value::as_bool),
+        blur_threshold: f64_of("blur_threshold"),
+        keep_threshold: f64_of("keep_threshold"),
+        logit_scale: f64_of("logit_scale"),
+        model_path: set_or_clear(data, "model_path"),
+        embeddings_path: set_or_clear(data, "embeddings_path"),
+    };
+    let after = settings.apply_photo_filter(&update);
+    // Live-apply the numeric thresholds to a running filter.
+    if let Some(pf) = photo_filter {
+        pf.update_params(&after);
+    }
+    let restart_needed = after.enabled != before.enabled
+        || after.model_path != before.model_path
+        || after.embeddings_path != before.embeddings_path;
+    let message = if restart_needed {
+        "Saved. Restart Anamanti Core to apply the on/off or model changes."
+    } else {
+        "Saved."
+    };
+    json!({ "ok": true, "message": message, "restart_needed": restart_needed }).to_string()
 }
 
 /// `POST /drive/save` — set the Drive OAuth client id/secret and folder ids. A blank

@@ -30,7 +30,8 @@ use crate::music::{
 };
 use crate::settings::{
     load_persisted, AppSaidConfig, CadoraConfig, DriveConfig, Household, LlmEngine, LlmFactory,
-    PersistedSettings, Personality, RuntimeSettings, SharedSettings, SpotifyConfig,
+    PersistedSettings, Personality, PhotoFilterConfig, RuntimeSettings, SharedSettings,
+    SpotifyConfig,
 };
 
 /// Default Google Drive OAuth scope for the photo slideshow (read-only).
@@ -1332,6 +1333,24 @@ pub struct FileDrive {
     #[serde(default)]
     pub folder_ids: Vec<String>,
     pub scope: Option<String>,
+    /// Idle-slideshow photo content filter seed (issue #237). Overlaid by the persisted
+    /// settings file, runtime-settable from Integrations → Drive.
+    #[serde(default)]
+    pub filter: FilePhotoFilter,
+}
+
+/// The `drive.filter` block: the Core-side slideshow photo content filter (issue #237).
+/// All optional; absent keys fall back to the built-in defaults (see
+/// [`crate::settings::PhotoFilterConfig`]).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilePhotoFilter {
+    pub enabled: Option<bool>,
+    pub blur_threshold: Option<f64>,
+    pub keep_threshold: Option<f64>,
+    pub logit_scale: Option<f64>,
+    pub model_path: Option<String>,
+    pub embeddings_path: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1821,6 +1840,18 @@ impl Config {
             scope: Some(
                 nonempty(fc.drive.scope).unwrap_or_else(|| DEFAULT_DRIVE_SCOPE.to_string()),
             ),
+            filter: {
+                let f = fc.drive.filter;
+                let d = PhotoFilterConfig::default();
+                PhotoFilterConfig {
+                    enabled: f.enabled.unwrap_or(d.enabled),
+                    blur_threshold: f.blur_threshold.unwrap_or(d.blur_threshold),
+                    keep_threshold: f.keep_threshold.unwrap_or(d.keep_threshold),
+                    logit_scale: f.logit_scale.unwrap_or(d.logit_scale),
+                    model_path: nonempty(f.model_path),
+                    embeddings_path: nonempty(f.embeddings_path),
+                }
+            },
         };
 
         let spotify = SpotifyConfig {
@@ -3232,7 +3263,15 @@ mod tests {
                 "client_secret": "gocspx-live",
                 "refresh_token": "1//refresh-live",
                 "folder_ids": ["1AbC", "1XyZ"],
-                "scope": "https://www.googleapis.com/auth/drive.readonly"
+                "scope": "https://www.googleapis.com/auth/drive.readonly",
+                "filter": {
+                    "enabled": true,
+                    "blur_threshold": 120.0,
+                    "keep_threshold": 0.7,
+                    "logit_scale": 50.0,
+                    "model_path": "models/mobileclip2-s0-vision.onnx",
+                    "embeddings_path": "models/photo-prompts.bin"
+                }
             },
             "household": {
                 "address": {
@@ -3335,6 +3374,17 @@ mod tests {
             Some("key_mom")
         );
         assert!(snap.personality.enabled);
+        // Photo content filter (issue #237): the drive.filter block parses + persists.
+        let pf = s.photo_filter();
+        assert!(pf.enabled);
+        assert_eq!(pf.blur_threshold, 120.0);
+        assert_eq!(pf.keep_threshold, 0.7);
+        assert_eq!(pf.logit_scale, 50.0);
+        assert_eq!(
+            pf.model_path.as_deref(),
+            Some("models/mobileclip2-s0-vision.onnx")
+        );
+        assert_eq!(pf.embeddings_path.as_deref(), Some("models/photo-prompts.bin"));
 
         // Any save rewrites the file; every key must come back with the same value.
         s.apply_personality(&s.personality());

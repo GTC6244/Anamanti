@@ -60,6 +60,10 @@ pub struct AppServices {
     /// The custom wake-word studio; `None` when `wakeword.enabled` is off or its data
     /// folder couldn't be opened.
     pub wakeword: Option<Arc<crate::wakeword::Studio>>,
+    /// The slideshow photo content filter (issue #237); `None` when disabled,
+    /// unconfigured, or built without onnxruntime — the device then shows the slideshow
+    /// unfiltered (fail open).
+    pub photo_filter: Option<Arc<crate::photo_filter::PhotoFilter>>,
 }
 
 impl AppServices {
@@ -87,11 +91,20 @@ impl AppServices {
             music: None,
             debug: DebugSources::default(),
             wakeword: None,
+            photo_filter: None,
         }
     }
 
     pub fn with_wakeword(mut self, studio: Option<Arc<crate::wakeword::Studio>>) -> Self {
         self.wakeword = studio;
+        self
+    }
+
+    pub fn with_photo_filter(
+        mut self,
+        photo_filter: Option<Arc<crate::photo_filter::PhotoFilter>>,
+    ) -> Self {
+        self.photo_filter = photo_filter;
         self
     }
 

@@ -141,6 +141,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<OrchestratorInfo> dco_decode_list_orchestrator_info(dynamic raw);
 
   @protected
+  List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
@@ -190,6 +193,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OrchestratorSettings dco_decode_orchestrator_settings(dynamic raw);
+
+  @protected
+  PhotoScore dco_decode_photo_score(dynamic raw);
 
   @protected
   SampleRecording dco_decode_sample_recording(dynamic raw);
@@ -383,6 +389,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
@@ -436,6 +445,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OrchestratorSettings sse_decode_orchestrator_settings(
     SseDeserializer deserializer,
   );
+
+  @protected
+  PhotoScore sse_decode_photo_score(SseDeserializer deserializer);
 
   @protected
   SampleRecording sse_decode_sample_recording(SseDeserializer deserializer);
@@ -673,6 +685,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -743,6 +758,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     OrchestratorSettings self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_photo_score(PhotoScore self, SseSerializer serializer);
 
   @protected
   void sse_encode_sample_recording(

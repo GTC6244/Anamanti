@@ -20,7 +20,8 @@ use tokio::net::TcpStream;
 
 use crate::api::settings::{
     CameraStream, DriveToken, EntityInfo, EntityRef, FunctionStatus, MemoryEntry, ModelInfo,
-    OrchestratorSettings, SettingsUpdate, SpeakerClipInfo, SpeakerInfo, TurnInfo, VoiceInfo,
+    OrchestratorSettings, PhotoScore, SettingsUpdate, SpeakerClipInfo, SpeakerInfo, TurnInfo,
+    VoiceInfo,
 };
 
 use super::discovery::{resolve, EndpointCache, WyomingEndpoint};
@@ -188,6 +189,19 @@ fn parse_drive_token(ev: &WyomingEvent) -> DriveToken {
         refresh_token: s("refresh_token"),
         folder_ids,
         scope: s("scope"),
+    }
+}
+
+fn parse_photo_score(ev: &WyomingEvent) -> PhotoScore {
+    let f = |k: &str| ev.data.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    PhotoScore {
+        accepted: ev
+            .data
+            .get("accepted")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        laplacian_variance: f("laplacian_variance"),
+        keep_probability: f("keep_probability"),
     }
 }
 
@@ -466,6 +480,65 @@ pub async fn get_drive_token(
         ));
     }
     Ok(parse_drive_token(&resp))
+}
+
+/// Ask the Core to score one slideshow photo (issue #237): send the photo's `file_id`
+/// + its encoded bytes and read back the keep/reject verdict. The bytes ride the
+/// device↔Core LAN hop only. A transport failure (no Core / timeout) is an `Err`, which
+/// the caller treats as "show unfiltered" (fail open). A reply of the wrong type, or a
+/// Core with the filter off, surfaces as an `accepted` verdict.
+pub async fn score_photo(
+    cache: &EndpointCache,
+    timeout: Duration,
+    preferred: Option<&str>,
+    file_id: &str,
+    photo: Vec<u8>,
+) -> Result<PhotoScore> {
+    let request = WyomingEvent::score_photo(file_id, photo);
+    // Fast path: the slideshow scores photos in a run (one per slide), so reuse the Core
+    // this cache last resolved instead of a fresh mDNS browse per photo (a browse spins
+    // up a new mDNS daemon and can cost the whole discovery timeout, and fails outright
+    // when multicast is flaky). Strict pinning holds: a cached endpoint is used only when
+    // its key matches the pin. Re-browse only when the connect itself failed (the Core
+    // never saw the request). The shared cache is never emptied here — it is also the
+    // voice turn's / push channels' fallback (architecture.md §5 "Resilience"); a browse
+    // that finds the Core replaces it.
+    let endpoint = match cache
+        .get()
+        .filter(|c| preferred.is_none_or(|key| c.key == key))
+    {
+        Some(cached) => match round_trip(&cached, request.clone()).await {
+            Ok(resp) => return interpret_photo_score(resp),
+            Err(e) => {
+                let never_sent = format!("{e:#}").contains("connecting to orchestrator");
+                if !never_sent {
+                    return Err(e);
+                }
+                log::debug!(
+                    "photo score: cached orchestrator {cached} unreachable ({e:#}); re-browsing"
+                );
+                let found = resolve(&EndpointCache::new(), timeout, preferred)
+                    .await
+                    .with_context(|| format!("cached orchestrator {cached} unreachable ({e})"))?;
+                cache.set(found.clone());
+                found
+            }
+        },
+        None => resolve(cache, timeout, preferred).await?,
+    };
+    let resp = round_trip(&endpoint, request).await?;
+    interpret_photo_score(resp)
+}
+
+/// Turn a photo-score reply into a [`PhotoScore`], rejecting a wrong-typed frame.
+fn interpret_photo_score(resp: WyomingEvent) -> Result<PhotoScore> {
+    if resp.event_type != types::PHOTO_SCORE {
+        return Err(anyhow!(
+            "unexpected reply to a photo-score request: {}",
+            resp.event_type
+        ));
+    }
+    Ok(parse_photo_score(&resp))
 }
 
 /// Fetch the live stream URL for the camera named `camera` (blank = the Core's

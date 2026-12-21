@@ -1758,6 +1758,7 @@ const ROUTE_INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
     ("POST", "/music/stopall", "{}", "200 OK", JSON),
     ("POST", "/drive/save", "{}", "200 OK", JSON),
     ("POST", "/drive/link", "{}", "200 OK", JSON),
+    ("POST", "/drive/filter", "{}", "200 OK", JSON),
     ("POST", "/spotify/save", "{}", "200 OK", JSON),
     ("POST", "/spotify/link", "{}", "200 OK", JSON),
     ("POST", "/radio/save", r#"{"stations":[]}"#, "200 OK", JSON),

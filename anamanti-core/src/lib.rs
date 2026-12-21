@@ -39,6 +39,7 @@ pub mod music;
 pub mod notify;
 pub mod oauth_loopback;
 pub mod orchestrator;
+pub mod photo_filter;
 pub mod places;
 pub mod recipe;
 pub mod server;

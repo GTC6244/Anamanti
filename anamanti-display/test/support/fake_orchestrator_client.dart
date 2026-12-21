@@ -230,6 +230,16 @@ class FakeOrchestratorClient implements OrchestratorClient {
   }
 
   @override
+  Future<PhotoScoreView> scorePhoto(String fileId, List<int> photo) async {
+    if (throwOnFetch) throw Exception('offline');
+    return const PhotoScoreView(
+      accepted: true,
+      laplacianVariance: 0,
+      keepProbability: 1,
+    );
+  }
+
+  @override
   Future<List<MemoryView>> listMemories() async => List.of(_memories);
 
   @override

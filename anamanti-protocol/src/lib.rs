@@ -213,6 +213,25 @@ pub mod types {
     /// Secrets ride the device↔orchestrator LAN hop only.
     pub const DRIVE_TOKEN: &str = "anamanti-drive-token";
 
+    // ---- Slideshow photo content filter (issue #237) ----
+    //
+    // The idle Google-Drive slideshow asks the Core to score each downloaded photo
+    // before showing it, so receipts, paper documents, screenshots/labels and blurry
+    // photos are hidden and landscapes / people / pets / events are kept. The vision
+    // model + onnxruntime live on the Core only (the device Rust has neither), so the
+    // device sends the photo bytes up and gets back a keep/reject verdict. The filter
+    // fails open: any error or unreachable Core shows the photo unfiltered.
+
+    /// device → orchestrator: score a downloaded slideshow photo (data: `file_id`;
+    /// **payload** = the photo's encoded bytes — JPEG/PNG/WebP). Answered with
+    /// [`PHOTO_SCORE`]. The bytes ride the device↔orchestrator LAN hop only.
+    pub const SCORE_PHOTO: &str = "anamanti-score-photo";
+    /// orchestrator → device: the verdict for a [`SCORE_PHOTO`] request (data:
+    /// `file_id`, `accepted` bool, `laplacian_variance` (the Stage-1 blur metric), and
+    /// `keep_probability` (the summed positive-prompt softmax probability, `0.0..=1.0`;
+    /// `0.0` when the blur gate rejected before scoring)).
+    pub const PHOTO_SCORE: &str = "anamanti-photo-score";
+
     /// device → orchestrator: fetch a read-only snapshot of the Core's configured
     /// "functions" (LLM, web search, STT, TTS, directions/weather/places, Spotify,
     /// shopping list, phone messages, calendar, System-1, embeddings) for the device
@@ -581,6 +600,23 @@ pub struct SharedTimer {
     /// True when the receiving display is the one that rings this timer.
     #[serde(default)]
     pub own: bool,
+}
+
+/// The verdict decoded from an `anamanti-photo-score` frame (orchestrator → device):
+/// whether to show the photo, plus the two diagnostic metrics the Core logs per photo
+/// (issue #237). `keep_probability` is the summed softmax probability of the positive
+/// ("keep") prompts; `laplacian_variance` is the Stage-1 blur metric (variance of the
+/// discrete Laplacian). A blur-gate rejection reports `accepted: false` with
+/// `keep_probability: 0.0`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhotoScore {
+    /// Whether the device should show this photo.
+    pub accepted: bool,
+    /// Stage-1 blur metric: variance of the 3×3 discrete Laplacian over the grayscale
+    /// image (higher = sharper).
+    pub laplacian_variance: f64,
+    /// Summed positive-prompt softmax probability, `0.0..=1.0`.
+    pub keep_probability: f64,
 }
 
 pub mod alarm;
@@ -1509,6 +1545,71 @@ impl WyomingEvent {
             types::MUSIC_RESULT,
             json!({ "ok": ok, "message": message.into() }),
         )
+    }
+
+    // ---- slideshow photo content filter (issue #237) ----
+
+    /// An `anamanti-score-photo` request (device → orchestrator): score the photo
+    /// `file_id` whose encoded bytes ride as the binary `payload` (JPEG/PNG/WebP).
+    pub fn score_photo(file_id: impl Into<String>, photo: Vec<u8>) -> Self {
+        Self {
+            event_type: types::SCORE_PHOTO.into(),
+            data: json!({ "file_id": file_id.into() }),
+            payload: Some(photo),
+        }
+    }
+
+    /// `(file_id, photo_bytes)` from an `anamanti-score-photo` request, or `None` for
+    /// another frame type or one missing its `file_id` / payload.
+    pub fn score_photo_request(&self) -> Option<(&str, &[u8])> {
+        if self.event_type != types::SCORE_PHOTO {
+            return None;
+        }
+        let file_id = self.data.get("file_id").and_then(Value::as_str)?;
+        let payload = self.payload.as_deref()?;
+        Some((file_id, payload))
+    }
+
+    /// An `anamanti-photo-score` verdict (orchestrator → device) for `file_id`.
+    pub fn photo_score(file_id: impl Into<String>, score: PhotoScore) -> Self {
+        Self::with_data(
+            types::PHOTO_SCORE,
+            json!({
+                "file_id": file_id.into(),
+                "accepted": score.accepted,
+                "laplacian_variance": score.laplacian_variance,
+                "keep_probability": score.keep_probability,
+            }),
+        )
+    }
+
+    /// `(file_id, verdict)` from an `anamanti-photo-score` frame, or `None` for another
+    /// frame type or one missing its `file_id`. Missing metrics read as `0.0` and a
+    /// missing `accepted` reads as `false` (fail-closed on a malformed verdict; the
+    /// device's own fail-open path handles an *absent* response).
+    pub fn photo_score_result(&self) -> Option<(String, PhotoScore)> {
+        if self.event_type != types::PHOTO_SCORE {
+            return None;
+        }
+        let file_id = self.data.get("file_id").and_then(Value::as_str)?.to_string();
+        let score = PhotoScore {
+            accepted: self
+                .data
+                .get("accepted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            laplacian_variance: self
+                .data
+                .get("laplacian_variance")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            keep_probability: self
+                .data
+                .get("keep_probability")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+        };
+        Some((file_id, score))
     }
 
     // ---- custom wake words ----
