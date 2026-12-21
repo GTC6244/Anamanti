@@ -494,8 +494,44 @@ pub async fn score_photo(
     file_id: &str,
     photo: Vec<u8>,
 ) -> Result<PhotoScore> {
-    let endpoint = resolve(cache, timeout, preferred).await?;
-    let resp = round_trip(&endpoint, WyomingEvent::score_photo(file_id, photo)).await?;
+    let request = WyomingEvent::score_photo(file_id, photo);
+    // Fast path: the slideshow scores photos in a run (one per slide), so reuse the Core
+    // this cache last resolved instead of a fresh mDNS browse per photo (a browse spins
+    // up a new mDNS daemon and can cost the whole discovery timeout, and fails outright
+    // when multicast is flaky). Strict pinning holds: a cached endpoint is used only when
+    // its key matches the pin. Re-browse only when the connect itself failed (the Core
+    // never saw the request). The shared cache is never emptied here — it is also the
+    // voice turn's / push channels' fallback (architecture.md §5 "Resilience"); a browse
+    // that finds the Core replaces it.
+    let endpoint = match cache
+        .get()
+        .filter(|c| preferred.is_none_or(|key| c.key == key))
+    {
+        Some(cached) => match round_trip(&cached, request.clone()).await {
+            Ok(resp) => return interpret_photo_score(resp),
+            Err(e) => {
+                let never_sent = format!("{e:#}").contains("connecting to orchestrator");
+                if !never_sent {
+                    return Err(e);
+                }
+                log::debug!(
+                    "photo score: cached orchestrator {cached} unreachable ({e:#}); re-browsing"
+                );
+                let found = resolve(&EndpointCache::new(), timeout, preferred)
+                    .await
+                    .with_context(|| format!("cached orchestrator {cached} unreachable ({e})"))?;
+                cache.set(found.clone());
+                found
+            }
+        },
+        None => resolve(cache, timeout, preferred).await?,
+    };
+    let resp = round_trip(&endpoint, request).await?;
+    interpret_photo_score(resp)
+}
+
+/// Turn a photo-score reply into a [`PhotoScore`], rejecting a wrong-typed frame.
+fn interpret_photo_score(resp: WyomingEvent) -> Result<PhotoScore> {
     if resp.event_type != types::PHOTO_SCORE {
         return Err(anyhow!(
             "unexpected reply to a photo-score request: {}",

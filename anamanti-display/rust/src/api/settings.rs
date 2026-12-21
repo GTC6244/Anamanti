@@ -416,6 +416,11 @@ pub fn get_drive_token(
     })
 }
 
+/// The Core the slideshow photo filter last reached, kept for the life of the process
+/// so scoring a run of photos skips a fresh mDNS browse per photo (like
+/// `MUSIC_CONTROL_CACHE`). A stale entry is re-browsed by `control::score_photo`.
+static PHOTO_SCORE_CACHE: EndpointCache = EndpointCache::new();
+
 /// Ask the Core to score one downloaded slideshow photo (issue #237) before the device
 /// shows it: send the photo's `file_id` + its encoded bytes, get back a keep/reject
 /// verdict. A transport error (no Core / timeout / older Core) is an `Err`, which the
@@ -427,9 +432,8 @@ pub fn score_photo(
     photo: Vec<u8>,
 ) -> Result<PhotoScore> {
     block_on(async move {
-        let cache = EndpointCache::new();
         control::score_photo(
-            &cache,
+            &PHOTO_SCORE_CACHE,
             timeout(discovery_timeout_secs),
             preferred(&orchestrator_key),
             &file_id,
