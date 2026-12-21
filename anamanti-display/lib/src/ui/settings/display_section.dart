@@ -705,6 +705,18 @@ class _DisplayPhotosTabState extends State<DisplayPhotosTab> {
           ),
         ),
       ),
+    // Content filter (issue #237): only affects the Drive slideshow, so it lives here.
+    SettingsSwitch(
+      key: const Key('settings-filter-photos'),
+      icon: Icons.auto_fix_high_outlined,
+      title: 'Filter photos',
+      info:
+          'Hide receipts, documents, screenshots and blurry photos. Each photo is '
+          'checked on the Mac before it is shown; if the Mac is unreachable, photos '
+          'are shown unfiltered.',
+      value: s.filterPhotos,
+      onChanged: (v) => _c.updateLocal(s.copyWith(filterPhotos: v)),
+    ),
   ];
 
   /// Link Google Photos via the **Ambient API** device-code flow: a sign-in QR, then

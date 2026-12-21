@@ -20,7 +20,8 @@ use tokio::net::TcpStream;
 
 use crate::api::settings::{
     CameraStream, DriveToken, EntityInfo, EntityRef, FunctionStatus, MemoryEntry, ModelInfo,
-    OrchestratorSettings, SettingsUpdate, SpeakerClipInfo, SpeakerInfo, TurnInfo, VoiceInfo,
+    OrchestratorSettings, PhotoScore, SettingsUpdate, SpeakerClipInfo, SpeakerInfo, TurnInfo,
+    VoiceInfo,
 };
 
 use super::discovery::{resolve, EndpointCache, WyomingEndpoint};
@@ -188,6 +189,19 @@ fn parse_drive_token(ev: &WyomingEvent) -> DriveToken {
         refresh_token: s("refresh_token"),
         folder_ids,
         scope: s("scope"),
+    }
+}
+
+fn parse_photo_score(ev: &WyomingEvent) -> PhotoScore {
+    let f = |k: &str| ev.data.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    PhotoScore {
+        accepted: ev
+            .data
+            .get("accepted")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        laplacian_variance: f("laplacian_variance"),
+        keep_probability: f("keep_probability"),
     }
 }
 
@@ -466,6 +480,29 @@ pub async fn get_drive_token(
         ));
     }
     Ok(parse_drive_token(&resp))
+}
+
+/// Ask the Core to score one slideshow photo (issue #237): send the photo's `file_id`
+/// + its encoded bytes and read back the keep/reject verdict. The bytes ride the
+/// device↔Core LAN hop only. A transport failure (no Core / timeout) is an `Err`, which
+/// the caller treats as "show unfiltered" (fail open). A reply of the wrong type, or a
+/// Core with the filter off, surfaces as an `accepted` verdict.
+pub async fn score_photo(
+    cache: &EndpointCache,
+    timeout: Duration,
+    preferred: Option<&str>,
+    file_id: &str,
+    photo: Vec<u8>,
+) -> Result<PhotoScore> {
+    let endpoint = resolve(cache, timeout, preferred).await?;
+    let resp = round_trip(&endpoint, WyomingEvent::score_photo(file_id, photo)).await?;
+    if resp.event_type != types::PHOTO_SCORE {
+        return Err(anyhow!(
+            "unexpected reply to a photo-score request: {}",
+            resp.event_type
+        ));
+    }
+    Ok(parse_photo_score(&resp))
 }
 
 /// Fetch the live stream URL for the camera named `camera` (blank = the Core's

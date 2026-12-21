@@ -141,6 +141,8 @@ class AppSettings {
     this.nightEndMinutes = kDefaultNightEndMinutes,
     this.slideIntervalSecs = kDefaultSlideIntervalSecs,
     this.fitPhotoWhole = false,
+    this.filterPhotos = false,
+    this.rejectedPhotoIds = const <String>[],
     this.photoSource = PhotoSourceKind.local,
     this.ambientRefreshToken = '',
     this.ambientDeviceId = '',
@@ -378,6 +380,19 @@ class AppSettings {
   /// (Google Photos / Drive); the built-in gradient source always fills the screen.
   final bool fitPhotoWhole;
 
+  /// Whether to hide receipts, documents, screenshots and blurry photos from the Drive
+  /// slideshow (issue #237). When on and the source is Drive, each downloaded photo is
+  /// scored by the Anamanti Core before it is shown; a rejected photo is skipped. The
+  /// path **fails open** — if the Core is unreachable (or the toggle is off), every
+  /// photo is shown unfiltered. Device-local; applies live. Only affects the Drive
+  /// source. Cached verdicts (incl. [rejectedPhotoIds]) still apply when offline.
+  final bool filterPhotos;
+
+  /// Drive file ids the content filter (issue #237) has rejected. Persisted so a later
+  /// re-list skips them without re-downloading or re-scoring. Only grows; cleared only
+  /// by a full settings reset.
+  final List<String> rejectedPhotoIds;
+
   /// Idle photo source.
   final PhotoSourceKind photoSource;
 
@@ -491,6 +506,8 @@ class AppSettings {
     int? nightEndMinutes,
     int? slideIntervalSecs,
     bool? fitPhotoWhole,
+    bool? filterPhotos,
+    List<String>? rejectedPhotoIds,
     PhotoSourceKind? photoSource,
     String? ambientRefreshToken,
     String? ambientDeviceId,
@@ -549,6 +566,8 @@ class AppSettings {
       nightEndMinutes: nightEndMinutes ?? this.nightEndMinutes,
       slideIntervalSecs: slideIntervalSecs ?? this.slideIntervalSecs,
       fitPhotoWhole: fitPhotoWhole ?? this.fitPhotoWhole,
+    filterPhotos: filterPhotos ?? this.filterPhotos,
+    rejectedPhotoIds: rejectedPhotoIds ?? this.rejectedPhotoIds,
       photoSource: photoSource ?? this.photoSource,
       ambientRefreshToken: ambientRefreshToken ?? this.ambientRefreshToken,
       ambientDeviceId: ambientDeviceId ?? this.ambientDeviceId,
@@ -608,6 +627,8 @@ class AppSettings {
     'nightEndMinutes': nightEndMinutes,
     'slideIntervalSecs': slideIntervalSecs,
     'fitPhotoWhole': fitPhotoWhole,
+    'filterPhotos': filterPhotos,
+    'rejectedPhotoIds': rejectedPhotoIds,
     'photoSource': photoSource.name,
     'ambientRefreshToken': ambientRefreshToken,
     'ambientDeviceId': ambientDeviceId,
@@ -797,6 +818,14 @@ class AppSettings {
       fitPhotoWhole: json['fitPhotoWhole'] is bool
           ? json['fitPhotoWhole'] as bool
           : defaults.fitPhotoWhole,
+      filterPhotos: json['filterPhotos'] == true,
+      rejectedPhotoIds: json['rejectedPhotoIds'] is List
+          ? (json['rejectedPhotoIds'] as List)
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toList()
+          : const <String>[],
       photoSource: PhotoSourceKind.values.firstWhere(
         (k) => k.name == json['photoSource'],
         orElse: () => defaults.photoSource,
@@ -894,6 +923,8 @@ class AppSettings {
       nightEndMinutes == other.nightEndMinutes &&
       slideIntervalSecs == other.slideIntervalSecs &&
       fitPhotoWhole == other.fitPhotoWhole &&
+      filterPhotos == other.filterPhotos &&
+      listEquals(rejectedPhotoIds, other.rejectedPhotoIds) &&
       photoSource == other.photoSource &&
       ambientRefreshToken == other.ambientRefreshToken &&
       ambientDeviceId == other.ambientDeviceId &&
@@ -935,6 +966,8 @@ class AppSettings {
       dimDelaySecs,
       slideIntervalSecs,
       fitPhotoWhole,
+      filterPhotos,
+      Object.hashAll(rejectedPhotoIds),
       nightDimEnabled,
       nightDarkLux,
       coveredCameraMode,

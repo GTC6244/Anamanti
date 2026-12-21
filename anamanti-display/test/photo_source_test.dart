@@ -350,6 +350,31 @@ void main() {
       controller.dispose();
     });
 
+    test('filterHook reject skips to the next accepted photo (issue #237)', () async {
+      final controller = SlideshowController(
+        source: AmbientPhotoSource(accessToken: 'AT', lister: lazyLister),
+      );
+      // Reject 'a', accept the rest. Fail open on any hook throw.
+      controller.filterHook = (item) async => item.id != 'a';
+      await controller.start();
+      await pumpEventQueue();
+      // 'a' resolved then was rejected → advanced to 'b'.
+      expect(controller.current?.imageUrl, 'https://thumb/b');
+      controller.dispose();
+    });
+
+    test('filterHook fails open when it throws (issue #237)', () async {
+      final controller = SlideshowController(
+        source: AmbientPhotoSource(accessToken: 'AT', lister: lazyLister),
+      );
+      controller.filterHook = (item) async => throw StateError('core offline');
+      await controller.start();
+      await pumpEventQueue();
+      // A throwing hook must not hide the photo.
+      expect(controller.current?.imageUrl, 'https://thumb/a');
+      controller.dispose();
+    });
+
     test('a one-photo list is not re-fetched every interval', () async {
       Future<List<PhotoItem>> one({required String accessToken}) async => [
         lazy('solo'),

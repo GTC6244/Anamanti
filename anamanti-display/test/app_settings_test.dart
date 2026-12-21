@@ -81,6 +81,8 @@ void main() {
     'nightEndMinutes': base.copyWith(nightEndMinutes: 6 * 60),
     'slideIntervalSecs': base.copyWith(slideIntervalSecs: 30),
     'fitPhotoWhole': base.copyWith(fitPhotoWhole: !base.fitPhotoWhole),
+    'filterPhotos': base.copyWith(filterPhotos: !base.filterPhotos),
+    'rejectedPhotoIds': base.copyWith(rejectedPhotoIds: const ['x']),
     'photoSource': base.copyWith(
       photoSource: _other(PhotoSourceKind.values, base.photoSource),
     ),

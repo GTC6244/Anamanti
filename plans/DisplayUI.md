@@ -198,7 +198,16 @@ events; nothing here touches audio buffers or sockets directly.
   page) shows while the full scan runs. All of this photo work is serialised
   (`_queuePhotoWork`). A re-list calls `setSource(..., keepCurrent: true)`: the photo
   on screen stays and the slideshow carries on into the new sample instead of starting
-  over; a failed re-list keeps the current list. **Paused** (`setPaused`) while the photos are fully hidden —
+  over; a failed re-list keeps the current list. **Content filter (issue #237):** an
+  optional `filterHook` (set by `main.dart`, `_scorePhoto`) scores each resolved Drive
+  photo before it shows; a reject reuses the skip-and-advance loop (same 3-try bound),
+  and the hook **fails open** (shows the photo) on any error so an unreachable Core
+  never blanks the slideshow. Gated by the per-display **Filter photos** toggle
+  (`AppSettings.filterPhotos`, Settings → Display → Photos → Google Drive) and only for
+  the Drive source; verdicts are cached per `file_id` in memory and rejects persisted
+  (`AppSettings.rejectedPhotoIds`) so a re-list skips them without re-downloading. The
+  controller itself stays network-free — the hook (download bytes + Core
+  `scorePhoto` round trip) lives in the app layer. **Paused** (`setPaused`) while the photos are fully hidden —
   `AssistantState.photosHidden`: the clock face idle screen or a sleep-hours face
   (issue #211) — so a bedroom display doesn't download/decode photos nobody sees; the
   app shell sets it from `_applyBrightness` on every state emit.

@@ -120,6 +120,25 @@ class DriveTokenView {
   );
 }
 
+/// The Core's verdict for one slideshow photo (issue #237): whether to show it, plus
+/// the two diagnostic metrics the Core logs.
+class PhotoScoreView {
+  const PhotoScoreView({
+    required this.accepted,
+    required this.laplacianVariance,
+    required this.keepProbability,
+  });
+
+  /// Whether to show this photo.
+  final bool accepted;
+
+  /// Stage-1 blur metric (variance of the Laplacian); higher = sharper.
+  final double laplacianVariance;
+
+  /// Summed positive-prompt probability, 0.0–1.0.
+  final double keepProbability;
+}
+
 /// One capability in the Core's read-only "functions" snapshot, shown on the
 /// Settings → Functions screen. Describes whether the function runs in the cloud or
 /// locally (or is off), which model it uses, and whether a required API key is set —
@@ -362,6 +381,11 @@ abstract class OrchestratorClient {
   /// Throws if the Mac is unreachable; callers show an offline guard.
   Future<List<FunctionStatusView>> fetchFunctions();
 
+  /// Ask the Core to score one downloaded slideshow photo (issue #237) before the
+  /// device shows it. Throws if the Mac is unreachable / the Core doesn't know the
+  /// frame — the caller then fails open (shows the photo unfiltered).
+  Future<PhotoScoreView> scorePhoto(String fileId, List<int> photo);
+
   Future<List<MemoryView>> listMemories();
 
   Future<bool> deleteMemory(int id);
@@ -552,6 +576,21 @@ class FrbOrchestratorClient implements OrchestratorClient {
       refreshToken: t.refreshToken,
       folderIds: t.folderIds,
       scope: t.scope,
+    );
+  }
+
+  @override
+  Future<PhotoScoreView> scorePhoto(String fileId, List<int> photo) async {
+    final s = await frb.scorePhoto(
+      orchestratorKey: orchestratorKey,
+      discoveryTimeoutSecs: _timeout,
+      fileId: fileId,
+      photo: photo,
+    );
+    return PhotoScoreView(
+      accepted: s.accepted,
+      laplacianVariance: s.laplacianVariance,
+      keepProbability: s.keepProbability,
     );
   }
 

@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `block_on`, `decode_pcm_le`, `preferred`, `timeout`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Discover every orchestrator on the LAN for the settings "Orchestrator"
 /// dropdown. Pure mDNS — unfiltered by any current selection — so the picker can
@@ -67,6 +67,22 @@ Future<DriveToken> getDriveToken({
 }) => RustLib.instance.api.crateApiSettingsGetDriveToken(
   orchestratorKey: orchestratorKey,
   discoveryTimeoutSecs: discoveryTimeoutSecs,
+);
+
+/// Ask the Core to score one downloaded slideshow photo (issue #237) before the device
+/// shows it: send the photo's `file_id` + its encoded bytes, get back a keep/reject
+/// verdict. A transport error (no Core / timeout / older Core) is an `Err`, which the
+/// Dart caller treats as fail-open (shows the photo unfiltered).
+Future<PhotoScore> scorePhoto({
+  required String orchestratorKey,
+  required BigInt discoveryTimeoutSecs,
+  required String fileId,
+  required List<int> photo,
+}) => RustLib.instance.api.crateApiSettingsScorePhoto(
+  orchestratorKey: orchestratorKey,
+  discoveryTimeoutSecs: discoveryTimeoutSecs,
+  fileId: fileId,
+  photo: photo,
 );
 
 /// Fetch the live stream for the camera named `camera` (its display name from the
@@ -771,6 +787,41 @@ class OrchestratorSettings {
           voiceRmsThreshold == other.voiceRmsThreshold &&
           vadEngine == other.vadEngine &&
           sileroThreshold == other.sileroThreshold;
+}
+
+/// The Core's verdict for one slideshow photo (issue #237). The device asks the Core
+/// to score each downloaded Drive photo before showing it; `accepted: false` means the
+/// Core classified it as a receipt/document/screenshot or found it too blurry, so the
+/// slideshow should skip it. The two metrics are diagnostic (shown in logs). Any
+/// transport error is handled by the caller as fail-open (show the photo).
+class PhotoScore {
+  /// Whether to show this photo.
+  final bool accepted;
+
+  /// Stage-1 blur metric (variance of the Laplacian); higher = sharper.
+  final double laplacianVariance;
+
+  /// Summed positive-prompt probability, `0.0..=1.0`.
+  final double keepProbability;
+
+  const PhotoScore({
+    required this.accepted,
+    required this.laplacianVariance,
+    required this.keepProbability,
+  });
+
+  @override
+  int get hashCode =>
+      accepted.hashCode ^ laplacianVariance.hashCode ^ keepProbability.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PhotoScore &&
+          runtimeType == other.runtimeType &&
+          accepted == other.accepted &&
+          laplacianVariance == other.laplacianVariance &&
+          keepProbability == other.keepProbability;
 }
 
 /// A requested settings change from the screen. Absent fields are left unchanged.
