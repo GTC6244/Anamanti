@@ -172,6 +172,111 @@ pub struct DriveConfig {
     /// OAuth scope granted (informational; `drive.readonly` by default).
     #[serde(default)]
     pub scope: Option<String>,
+    /// Idle-slideshow photo content filter (issue #237). Lives under Drive because it
+    /// only acts on the Drive slideshow and is surfaced on the config page's
+    /// Integrations → Drive drawer; the model/embeddings paths + thresholds are never
+    /// sent to the device (the `ambient-drive-token` response lists its fields
+    /// explicitly, so this sub-block is not included).
+    #[serde(default)]
+    pub filter: PhotoFilterConfig,
+}
+
+/// Default Stage-1 blur gate: a photo whose Laplacian variance is below this is
+/// rejected as blurry/out-of-focus.
+pub const DEFAULT_PHOTO_BLUR_THRESHOLD: f64 = 100.0;
+/// Default Stage-3 keep gate: accept a photo when the summed positive-prompt softmax
+/// probability is at least this.
+pub const DEFAULT_PHOTO_KEEP_THRESHOLD: f64 = 0.65;
+/// Default CLIP logit scale (temperature) applied to cosine similarities before the
+/// softmax. The MobileCLIP2-S0 card doesn't print it; 100.0 is the CLIP convention.
+pub const DEFAULT_PHOTO_LOGIT_SCALE: f64 = 100.0;
+/// Default cap on how many photos the display skips in a row after consecutive rejects
+/// before giving up and showing the next one (fail open), so the slideshow never sticks.
+pub const DEFAULT_PHOTO_MAX_CONSECUTIVE_REJECTS: u32 = 4;
+
+fn default_photo_blur_threshold() -> f64 {
+    DEFAULT_PHOTO_BLUR_THRESHOLD
+}
+fn default_photo_keep_threshold() -> f64 {
+    DEFAULT_PHOTO_KEEP_THRESHOLD
+}
+fn default_photo_logit_scale() -> f64 {
+    DEFAULT_PHOTO_LOGIT_SCALE
+}
+fn default_photo_max_consecutive_rejects() -> u32 {
+    DEFAULT_PHOTO_MAX_CONSECUTIVE_REJECTS
+}
+
+/// Configuration for the Core-side slideshow photo content filter (issue #237).
+/// Runtime-settable + persisted; seeded from `drive.filter` in `anamanti.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PhotoFilterConfig {
+    /// Whether the Core scores slideshow photos at all. Off ⇒ every photo is accepted
+    /// (the device shows the slideshow unfiltered).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Stage-1 blur gate (Laplacian variance). Below this ⇒ reject.
+    #[serde(default = "default_photo_blur_threshold")]
+    pub blur_threshold: f64,
+    /// Stage-3 keep gate (summed positive-prompt softmax probability, `0.0..=1.0`).
+    #[serde(default = "default_photo_keep_threshold")]
+    pub keep_threshold: f64,
+    /// CLIP logit scale (temperature) applied before the softmax.
+    #[serde(default = "default_photo_logit_scale")]
+    pub logit_scale: f64,
+    /// Path to the MobileCLIP2-S0 `vision_model.onnx` (FP32). `None` ⇒ filter can't run.
+    #[serde(default)]
+    pub model_path: Option<String>,
+    /// Path to the precomputed prompt-embeddings binary. `None` ⇒ filter can't run.
+    #[serde(default)]
+    pub embeddings_path: Option<String>,
+    /// Device-side cap on consecutive rejected photos skipped before showing one anyway.
+    #[serde(default = "default_photo_max_consecutive_rejects")]
+    pub max_consecutive_rejects: u32,
+}
+
+impl Default for PhotoFilterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            blur_threshold: DEFAULT_PHOTO_BLUR_THRESHOLD,
+            keep_threshold: DEFAULT_PHOTO_KEEP_THRESHOLD,
+            logit_scale: DEFAULT_PHOTO_LOGIT_SCALE,
+            model_path: None,
+            embeddings_path: None,
+            max_consecutive_rejects: DEFAULT_PHOTO_MAX_CONSECUTIVE_REJECTS,
+        }
+    }
+}
+
+impl PhotoFilterConfig {
+    /// A resolved model path, when set and non-empty.
+    pub fn model_path(&self) -> Option<std::path::PathBuf> {
+        self.model_path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+    /// A resolved embeddings path, when set and non-empty.
+    pub fn embeddings_path(&self) -> Option<std::path::PathBuf> {
+        self.embeddings_path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+}
+
+/// A requested change to the photo-filter config (config page). Absent fields are
+/// left unchanged; `Some(None)` on a path clears it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PhotoFilterUpdate {
+    pub enabled: Option<bool>,
+    pub blur_threshold: Option<f64>,
+    pub keep_threshold: Option<f64>,
+    pub logit_scale: Option<f64>,
+    pub model_path: Option<Option<String>>,
+    pub embeddings_path: Option<Option<String>>,
+    pub max_consecutive_rejects: Option<u32>,
 }
 
 impl DriveConfig {
@@ -2391,6 +2496,7 @@ impl PersistedSettings {
                 refresh_token: sd(|p| &p.drive.refresh_token, &s.drive.refresh_token),
                 folder_ids: s.drive.folder_ids.clone(),
                 scope: sd(|p| &p.drive.scope, &s.drive.scope),
+                filter: s.drive.filter.clone(),
             },
             household: s.household.clone(),
             spotify: SpotifyConfig {
@@ -3075,6 +3181,40 @@ impl SharedSettings {
             }
             apply_tristate(&mut d.scope, &update.scope);
             d.clone()
+        })
+    }
+
+    /// A snapshot of the live photo-filter config (issue #237). Cheap clone.
+    pub fn photo_filter(&self) -> PhotoFilterConfig {
+        self.inner.read().unwrap().drive.filter.clone()
+    }
+
+    /// Apply a photo-filter config change and persist (best-effort, 0600). Empty-string
+    /// path sets are treated as clears. Returns the resulting [`PhotoFilterConfig`].
+    /// Does NOT rebuild the LLM (orthogonal to the tool path, like Drive); the running
+    /// [`crate::photo_filter::PhotoFilter`] service is rebuilt by the caller when a model
+    /// path or the enable flag changes (it owns an OS worker thread + ONNX session).
+    pub fn apply_photo_filter(&self, update: &PhotoFilterUpdate) -> PhotoFilterConfig {
+        self.mutate(None, |c| {
+            let f = &mut c.drive.filter;
+            if let Some(v) = update.enabled {
+                f.enabled = v;
+            }
+            if let Some(v) = update.blur_threshold {
+                f.blur_threshold = v;
+            }
+            if let Some(v) = update.keep_threshold {
+                f.keep_threshold = v;
+            }
+            if let Some(v) = update.logit_scale {
+                f.logit_scale = v;
+            }
+            apply_tristate(&mut f.model_path, &update.model_path);
+            apply_tristate(&mut f.embeddings_path, &update.embeddings_path);
+            if let Some(v) = update.max_consecutive_rejects {
+                f.max_consecutive_rejects = v;
+            }
+            f.clone()
         })
     }
 

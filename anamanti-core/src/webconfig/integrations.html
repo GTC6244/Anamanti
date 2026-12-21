@@ -287,6 +287,24 @@
       <div id="drPending" class="callout warn int-pending" hidden><i data-icon="clock"></i><div>Opening a browser on the Mac… approve access there, then come back.</div></div>
       <div id="drVerify" class="int-verify"></div>
       <div id="drSends"></div>
+
+      <hr>
+      <p class="desc"><b>Photo filter.</b> Hide receipts, documents, screenshots and blurry photos from the slideshow (issue #237). Scoring runs on this Mac with the MobileCLIP vision model + precomputed prompt embeddings on disk; it fails open (shows photos unfiltered) when it can't score. Toggling it on/off or changing the model paths needs a Core restart; the thresholds apply live.</p>
+      <label class="field"><input id="pf_enabled" type="checkbox"> Filter slideshow photos</label>
+      <div class="field">
+        <label for="pf_model">Vision model path <span class="hint">vision_model.onnx</span></label>
+        <input id="pf_model" type="text" class="mono" placeholder="models/mobileclip2-s0-vision.onnx" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="pf_embeddings">Prompt embeddings path <span class="hint">from gen-photo-prompts.py</span></label>
+        <input id="pf_embeddings" type="text" class="mono" placeholder="models/photo-prompts.bin" autocomplete="off">
+      </div>
+      <div class="inline">
+        <div class="field"><label for="pf_blur">Blur threshold</label><input id="pf_blur" type="number" step="1" min="0" class="mono"></div>
+        <div class="field"><label for="pf_keep">Keep threshold</label><input id="pf_keep" type="number" step="0.01" min="0" max="1" class="mono"></div>
+        <div class="field"><label for="pf_logit">Logit scale</label><input id="pf_logit" type="number" step="1" min="1" class="mono"></div>
+        <div class="field"><label for="pf_rejects">Max skips in a row</label><input id="pf_rejects" type="number" step="1" min="1" max="10" class="mono"></div>
+      </div>
     </div>
 
   </div>
@@ -302,6 +320,7 @@
     </div>
     <div class="btn-row int-foot" data-foot="drive" hidden>
       <button type="button" data-action="link-drive"><i data-icon="link"></i>Link Google Drive</button>
+      <button type="button" data-action="save-drive-filter">Save filter</button>
       <button type="button" class="primary" data-action="save-drive">Save</button>
     </div>
   </div>
@@ -595,6 +614,14 @@ ui.hydrate();
     $('drBrowse').disabled = !d.linked;
     $('drBrowse').title = d.linked ? '' : 'Link Google Drive first';
     $('drSends').innerHTML = ui.sendsFor('drive');
+    const f = d.filter || {};
+    $('pf_enabled').checked = !!f.enabled;
+    $('pf_model').value = f.model_path || '';
+    $('pf_embeddings').value = f.embeddings_path || '';
+    $('pf_blur').value = f.blur_threshold ?? '';
+    $('pf_keep').value = f.keep_threshold ?? '';
+    $('pf_logit').value = f.logit_scale ?? '';
+    $('pf_rejects').value = f.max_consecutive_rejects ?? '';
   }
 
   const RENDER = { weather: () => renderWeather(), places: () => renderPlaces(), directions: () => renderDirections(), calendar: () => renderCalendar(),
@@ -727,6 +754,19 @@ ui.hydrate();
             + (x.error ? ui.status('err', x.error) : ui.status(x.images ? 'ok' : 'warn', x.images + ' image(s)')) + '</div>').join('') + '</div>';
         }
       });
+    },
+    'save-drive-filter': (b) => {
+      const num = (id) => { const v = $(id).value.trim(); return v === '' ? undefined : Number(v); };
+      const body = {
+        enabled: $('pf_enabled').checked,
+        model_path: $('pf_model').value.trim(),
+        embeddings_path: $('pf_embeddings').value.trim(),
+        blur_threshold: num('pf_blur'),
+        keep_threshold: num('pf_keep'),
+        logit_scale: num('pf_logit'),
+        max_consecutive_rejects: num('pf_rejects'),
+      };
+      return act(b, () => postJSON('/drive/filter', body), (r) => r.message || 'Saved.');
     },
     'browse-drive': (b) => browseDrive(b),
     'fp-apply': () => applyPick(),

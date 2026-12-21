@@ -94,8 +94,12 @@ anamanti_promptlog.jsonl-*
 ggml-*.mlmodelc/
 
 # Anamanti Core model dir — fetched binaries (ggml Whisper, silero_vad.onnx via
-# anamanti-core/scripts/fetch-vad-model.sh); never commit. Scoped to the Core so the
-# device's committed openWakeWord .onnx assets are unaffected.
+# anamanti-core/scripts/fetch-vad-model.sh, and the slideshow photo-filter
+# MobileCLIP2-S0 vision_model.onnx (~43 MB) + the precomputed prompt-embeddings .bin —
+# issue #237, via scripts/fetch-mobileclip-model.sh + scripts/gen-photo-prompts.py);
+# never commit. Scoped to the Core so the device's committed openWakeWord .onnx assets
+# are unaffected (the global `*.onnx` glob is deliberately NOT used for that reason;
+# the embeddings .bin is already covered by the `*.bin` rule above).
 /anamanti-core/models/
 
 # Machine-local test configs (absolute paths, per-box); never commit.

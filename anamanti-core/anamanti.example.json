@@ -161,7 +161,16 @@
     "client_id": null,
     "client_secret": null,
     "folder_ids": [],
-    "scope": "https://www.googleapis.com/auth/drive.readonly"
+    "scope": "https://www.googleapis.com/auth/drive.readonly",
+    "filter": {
+      "enabled": false,
+      "model_path": null,
+      "embeddings_path": null,
+      "blur_threshold": 100.0,
+      "keep_threshold": 0.65,
+      "logit_scale": 100.0,
+      "max_consecutive_rejects": 4
+    }
   },
 
   "spotify": {
