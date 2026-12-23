@@ -1,7 +1,8 @@
 // Touch to talk + the per-display wake-word switch (issue #206). Covered without a
 // device: the gesture on the ambient screen (a long-press starts a turn, a single tap
 // only reveals the controls, the slideshow swipe still pages, a tap during a reply
-// barges in, a long-press works during sleep hours), the mic button, the offline
+// barges in, a tap while listening stops listening, a long-press works during sleep
+// hours), the mic button, the offline
 // fallback, the wake-word mode resolver and what reaches the engine, the muted mic,
 // the hardware Mute key, the status chip, the settings and the wake trace line.
 
@@ -66,6 +67,10 @@ class _Rig {
         touchRequests++;
         return engineAccepts;
       },
+      stopListening: () {
+        stopRequests++;
+        return engineAccepts;
+      },
       setWakeWordListening: pushed.add,
     )..start();
   }
@@ -74,6 +79,7 @@ class _Rig {
   late final AssistantController controller;
   bool engineAccepts;
   int touchRequests = 0;
+  int stopRequests = 0;
   final List<bool> pushed = [];
 
   /// Feed an engine event and let the stream deliver it.
@@ -247,6 +253,56 @@ void main() {
     });
   });
 
+  group('stop listening', () {
+    test('ends a listening turn at once and stays online', () async {
+      final rig = _Rig();
+      addTearDown(rig.close);
+      await rig.send(WakeWordEventKind.started);
+      await rig.send(WakeWordEventKind.touchTurn);
+      await rig.send(WakeWordEventKind.streaming);
+      rig.controller.stopListening();
+      expect(rig.stopRequests, 1);
+      expect(rig.controller.state.phase, TurnPhase.idle);
+      expect(rig.controller.state.listening, isFalse);
+      // The stopped turn's last events can't bring the ring back.
+      await rig.send(WakeWordEventKind.streaming);
+      await rig.send(WakeWordEventKind.transcript);
+      expect(rig.controller.state.phase, TurnPhase.idle);
+      rig.engine.add(
+        wakeEvent(WakeWordEventKind.disconnected, message: 'turn complete'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(rig.controller.state.online, isTrue);
+      // The next turn is an ordinary one.
+      await rig.send(WakeWordEventKind.detected);
+      await rig.send(WakeWordEventKind.streaming);
+      expect(rig.controller.state.phase, TurnPhase.listening);
+    });
+
+    test('stops while still connecting too', () async {
+      final rig = _Rig();
+      addTearDown(rig.close);
+      await rig.send(WakeWordEventKind.started);
+      await rig.send(WakeWordEventKind.detected);
+      await rig.send(WakeWordEventKind.connecting);
+      rig.controller.stopListening();
+      expect(rig.stopRequests, 1);
+      expect(rig.controller.state.phase, TurnPhase.idle);
+    });
+
+    test('does nothing unless listening', () async {
+      final rig = _Rig();
+      addTearDown(rig.close);
+      await rig.send(WakeWordEventKind.started);
+      rig.controller.stopListening();
+      await rig.send(WakeWordEventKind.touchTurn);
+      await rig.send(WakeWordEventKind.transcript);
+      rig.controller.stopListening();
+      expect(rig.stopRequests, 0);
+      expect(rig.controller.state.phase, TurnPhase.thinking);
+    });
+  });
+
   group('AmbientScreen', () {
     Future<(_Rig, SlideshowController)> pump(
       WidgetTester tester, {
@@ -276,6 +332,7 @@ void main() {
               slideshow: slideshow,
               onOpenSettings: settings ? () {} : null,
               onTalk: rig.controller.startTouchTurn,
+              onStopListening: rig.controller.stopListening,
             ),
           ),
         ),
@@ -391,6 +448,31 @@ void main() {
       await tester.pump();
       await tester.tapAt(const Offset(400, 300));
       expect(rig.touchRequests, 1);
+      await tester.pump(const Duration(seconds: 6));
+      await teardown(tester, rig, slideshow);
+    });
+
+    testWidgets('a tap while listening stops listening', (tester) async {
+      final (rig, slideshow) = await pump(tester);
+      rig.engine.add(wakeEvent(WakeWordEventKind.detected));
+      rig.engine.add(wakeEvent(WakeWordEventKind.streaming));
+      await tester.pump();
+      await tester.pump();
+      expect(opacity(tester, 'listening-cue'), 1);
+
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      expect(rig.stopRequests, 1);
+      expect(rig.touchRequests, 0, reason: 'a stop, not a new turn');
+      expect(opacity(tester, 'listening-cue'), 0);
+
+      // Idle again: a tap is just a tap.
+      rig.engine.add(
+        wakeEvent(WakeWordEventKind.disconnected, message: 'turn complete'),
+      );
+      await tester.pump();
+      await tester.tapAt(const Offset(400, 300));
+      expect(rig.stopRequests, 1);
       await tester.pump(const Duration(seconds: 6));
       await teardown(tester, rig, slideshow);
     });

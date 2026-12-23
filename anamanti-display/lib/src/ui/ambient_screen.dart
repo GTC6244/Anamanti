@@ -67,6 +67,7 @@ class AmbientScreen extends StatelessWidget {
     this.updates,
     this.onOpenSettings,
     this.onTalk,
+    this.onStopListening,
     this.onOpenAlarms,
     this.listeningRingEnabled = true,
     this.ringReactivity = 1.0,
@@ -114,6 +115,12 @@ class AmbientScreen extends StatelessWidget {
   /// on the mic button, and on a tap while a reply is playing (a barge-in). When null
   /// no touch-to-talk gesture or button exists.
   final VoidCallback? onTalk;
+
+  /// Touch to stop listening: called on a tap anywhere while the device is listening
+  /// (the listening ring's window) and no reply is audible —
+  /// [AssistantController.stopListening] in the app. When null a tap while listening
+  /// does nothing.
+  final VoidCallback? onStopListening;
 
   /// Opens the alarm list (issue #212) — a tap on the clock face's next alarm. When
   /// null the alarm slot isn't tappable.
@@ -220,7 +227,8 @@ class AmbientScreen extends StatelessWidget {
             // Touch to talk. A long-press anywhere starts a turn; a quick tap keeps its
             // usual meaning and a horizontal swipe still pages the slideshow (the
             // gesture arena gives a moving finger to the drag and a short touch to the
-            // tap). While the assistant's reply is audible, any tap barges in instead.
+            // tap). While the assistant's reply is audible, any tap barges in instead;
+            // while it is listening, a tap stops listening.
             final talk = onTalk;
             // The alarm clock (issue #212): a ringing alarm takes the whole screen; a
             // snoozed one leaves a small reminder (held to turn it off).
@@ -235,7 +243,11 @@ class AmbientScreen extends StatelessWidget {
               key: const Key('touch-to-talk'),
               behavior: HitTestBehavior.translucent,
               onLongPress: talk,
-              onTap: talk != null && replyAudible ? talk : null,
+              onTap: talk != null && replyAudible
+                  ? talk
+                  : state.listening
+                  ? onStopListening
+                  : null,
               child: Stack(
                 fit: StackFit.expand,
                 children: [

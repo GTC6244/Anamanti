@@ -126,6 +126,11 @@ struct Shared {
     /// The [`WakeSource`] of the barge-in that set [`Self::pending_restart`], so the
     /// restarted turn is stamped with how the user actually started it.
     pending_wake: AtomicU8,
+    /// Set by [`Network::stop_turn`] (touch to stop listening): the user ended the
+    /// conversation, so no follow-up listen may reopen the mic after it, even one the
+    /// Core asked for before the stop. Cleared when the user next starts a turn
+    /// ([`Network::on_wake_word`]).
+    stopped: AtomicBool,
     /// Speaker playback sink for returned TTS frames (absent if no output device).
     playback: Option<Arc<PlaybackSink>>,
     discovery_timeout: Duration,
@@ -223,6 +228,7 @@ impl Network {
                 interrupt_tx: Mutex::new(None),
                 pending_restart: AtomicBool::new(false),
                 pending_wake: AtomicU8::new(WakeSource::Word.to_u8()),
+                stopped: AtomicBool::new(false),
                 playback,
                 discovery_timeout,
                 turn_timeout,
@@ -258,6 +264,8 @@ impl Network {
         if let Some(pb) = &self.shared.playback {
             pb.clear();
         }
+        // The user is talking again: an earlier stop no longer holds back follow-ups.
+        self.shared.stopped.store(false, Ordering::SeqCst);
 
         if self
             .shared
@@ -278,6 +286,28 @@ impl Network {
                 .pending_wake
                 .store(source.to_u8(), Ordering::SeqCst);
             self.shared.pending_restart.store(true, Ordering::SeqCst);
+            if let Some(tx) = self.shared.interrupt_tx.lock().unwrap().as_ref() {
+                let _ = tx.try_send(());
+            }
+        }
+    }
+
+    /// Touch to stop listening (issue #206 follow-up): end the turn in progress with no
+    /// restart and no follow-up. Flushes playback, cancels any pending barge-in restart
+    /// and, if a turn is active, interrupts it exactly like a barge-in does — so the turn
+    /// sends `anamanti-interrupt`, stops its audio, reports its normal end
+    /// (`Disconnected("turn complete")`) and drops the socket, which the Core sees as
+    /// `DeviceClosed` (nothing reaches the LLM). Interrupted while still resolving or
+    /// dialling, the turn reports the same end ([`run_turn_task`]). A no-op on the
+    /// network when no turn is active, apart from holding back a pending follow-up.
+    pub fn stop_turn(&self) {
+        if let Some(pb) = &self.shared.playback {
+            pb.clear();
+        }
+        // Before the interrupt, so the finishing turn sees no restart and no follow-up.
+        self.shared.stopped.store(true, Ordering::SeqCst);
+        self.shared.pending_restart.store(false, Ordering::SeqCst);
+        if self.is_active() {
             if let Some(tx) = self.shared.interrupt_tx.lock().unwrap().as_ref() {
                 let _ = tx.try_send(());
             }
@@ -417,9 +447,14 @@ async fn run_turn_task(
     .await;
     let mut conn = match dialed {
         // A barge-in (or the engine stopping) while dialling: nothing was sent, so just
-        // end here; the barge-in's restart turn takes over at once (spawn_turn).
+        // end here; the barge-in's restart turn takes over at once (spawn_turn). With no
+        // restart pending (touch to stop listening), report the turn's normal end so the
+        // UI leaves "connecting" and goes back to idle.
         None => {
             log::info!("turn: interrupted while connecting; abandoning the dial");
+            if !shared.pending_restart.load(Ordering::SeqCst) {
+                let _ = sink.add(WakeWordEvent::disconnected("turn complete".to_string()));
+            }
             return;
         }
         Some(Ok(c)) => c,
@@ -628,12 +663,18 @@ async fn run_turn_task(
             // this lose to a barge-in restart (which already spawned a fresh turn),
             // so we never double-start; `!pending_restart` skips it outright when a
             // barge-in is pending. With the wake word off (touch only, a meeting,
-            // sleep hours) only the first follow-up after a touch is honoured.
+            // sleep hours) only the first follow-up after a touch is honoured. A touch
+            // to stop listening (`stopped`) ends the conversation: no follow-up.
             let wake_on = crate::engine::wake_listening();
             if followup > 0 && !follow_up_allowed(followup, wake_on) {
                 log::info!("follow-up: not reopening the mic (depth {followup}, wake word off)");
             }
+            let stopped = watch_shared.stopped.load(Ordering::SeqCst);
+            if followup > 0 && stopped {
+                log::info!("follow-up: not reopening the mic (stopped by touch)");
+            }
             if follow_up_allowed(followup, wake_on)
+                && !stopped
                 && !watch_shared.pending_restart.load(Ordering::SeqCst)
                 && watch_shared
                     .active

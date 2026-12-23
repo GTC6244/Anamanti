@@ -574,7 +574,10 @@ predictable memory use and no GC pauses under the 1 GB limit.
 - **Touch to talk + wake word off (issue #206, `plans/TouchToTalkPlan.md`):** a long-press,
   the mic button, or a tap while a reply is audible calls `start_touch_turn`, which the
   engine loop serves through the **same** `Network::on_wake_word` as a detection (so it
-  barges in the same way). Every ordinary turn's `audio-start` carries `wake: "word"` or
+  barges in the same way). While listening (and no reply audible) a tap instead calls
+  `stop_listening`: playback flushed, `anamanti-interrupt`, turn socket closed with no
+  restart or follow-up; the Core drops it as `Listen::DeviceClosed` →
+  `TurnOutcome::Disconnected` (no wire change). Every ordinary turn's `audio-start` carries `wake: "word"` or
   `"touch"` (none on a follow-up); the Core records it as `timing.wake` in the chat log
   (Conversations chip), and ignores any other value. `set_wake_word_listening(false)` makes the engine skip wake-word
   inference entirely while capture keeps running; the display resolves it in

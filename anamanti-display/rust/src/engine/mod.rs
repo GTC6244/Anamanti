@@ -318,6 +318,34 @@ fn take_touch_request(generation: u64) -> bool {
         .is_ok()
 }
 
+/// A touch-to-stop-listening request (issue #206 follow-up) waiting for the engine loop,
+/// which ends the turn in progress with no restart and no follow-up
+/// ([`net::Network::stop_turn`]). Tagged with the engine generation exactly like
+/// [`TOUCH_TURN`], so a stop never lands on the next engine run.
+static STOP_LISTENING: AtomicU64 = AtomicU64::new(0);
+
+/// Ask the running engine to end the turn in progress (the user tapped the listening
+/// ring away). Returns `false` (and requests nothing) when no engine is running.
+pub fn request_stop_listening() -> bool {
+    // Under the slot lock, so the engine checked is the one the request is tagged for.
+    let slot = slot().lock().unwrap();
+    match slot.as_ref() {
+        Some(h) if h.running.load(Ordering::SeqCst) => {
+            STOP_LISTENING.store(h.generation, Ordering::SeqCst);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The engine loop of run `generation` takes its pending stop request, if any. A
+/// request tagged for another (older) run is left alone and never served.
+fn take_stop_request(generation: u64) -> bool {
+    STOP_LISTENING
+        .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
+
 /// True while a wake-word engine thread is active.
 pub fn is_running() -> bool {
     slot()
@@ -332,6 +360,7 @@ pub fn stop() {
     let handle = slot().lock().unwrap().take();
     // A touch request the stopped engine never served must not start a turn later.
     TOUCH_TURN.store(0, Ordering::SeqCst);
+    STOP_LISTENING.store(0, Ordering::SeqCst);
     if let Some(mut h) = handle {
         h.running.store(false, Ordering::SeqCst);
         if let Some(join) = h.join.take() {
@@ -683,6 +712,16 @@ fn run_loop(
         }
         for _ in 0..mic.key_presses {
             let _ = sink.add(WakeWordEvent::mute_button());
+        }
+        // Touch to stop listening: served before a touch taken in the same block (which
+        // one the user meant last is unknowable at this grain; a stop then a touch ends
+        // the turn and starts a fresh one). No network means no turn to stop.
+        if take_stop_request(generation) {
+            log::info!("STOP LISTENING (touch)");
+            wake_trace::note("stop_listening");
+            if let Some(net) = network.as_ref() {
+                net.stop_turn();
+            }
         }
         let touch = take_touch_request(generation);
 
@@ -1095,25 +1134,34 @@ fn calibrate_input_rate(
 mod tests {
     use super::*;
 
-    // One test: the touch request is process-global, so separate tests would race.
+    // One test: the touch and stop requests are process-global (and `stop` clears
+    // both), so separate tests would race.
     #[test]
-    fn a_touch_request_reaches_only_the_engine_it_was_made_to() {
+    fn a_touch_or_stop_request_reaches_only_the_engine_it_was_made_to() {
         // No engine running: refused at once (the UI shows offline), nothing pending.
         assert!(!is_running());
         assert!(!request_touch_turn());
         assert!(!take_touch_request(1));
+        assert!(!request_stop_listening());
+        assert!(!take_stop_request(1));
 
         // A request tagged for an engine run that stopped before serving it (or whose
         // loop exited on an error) is never served by the next run.
         TOUCH_TURN.store(7, Ordering::SeqCst);
+        STOP_LISTENING.store(7, Ordering::SeqCst);
         assert!(!take_touch_request(8));
+        assert!(!take_stop_request(8));
         // The run it was made to takes it exactly once.
         assert!(take_touch_request(7));
         assert!(!take_touch_request(7));
+        assert!(take_stop_request(7));
+        assert!(!take_stop_request(7));
 
         // `stop` drops a pending request.
         TOUCH_TURN.store(9, Ordering::SeqCst);
+        STOP_LISTENING.store(9, Ordering::SeqCst);
         stop();
         assert!(!take_touch_request(9));
+        assert!(!take_stop_request(9));
     }
 }

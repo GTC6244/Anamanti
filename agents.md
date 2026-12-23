@@ -160,7 +160,8 @@ is Flutter (UI) + Rust (audio, wake word, networking) bridged by
 - **Playback:** Rust (`cpal`/`oboe`), symmetric with capture.
 - **Barge-in:** wake word stays active during playback; saying it again flushes
   playback immediately and starts a fresh turn, and sends an `anamanti-interrupt`
-  frame so the Anamanti Core aborts the in-flight LLM + TTS. **In-app AEC is not part
+  frame so the Anamanti Core aborts the in-flight LLM + TTS. A tap while listening (no reply audible) calls
+  `stop_listening()` instead: same flush + interrupt, but the turn just ends (no restart). **In-app AEC is not part
   of this build**, but echo cancellation *is* provided at the device layer by a
   required audio-HAL shim (`libamznaec_shim.so` — SpeexDSP linear AEC against the Echo
   Show's DAC loopback, ~16 dB, talker-preserving), so barge-in over playback yields
@@ -1005,6 +1006,7 @@ Android toolchain again.
   never a second turn path — so its `audio-start` differs only by `wake`. Whether the wake
   word listens is resolved once, in `AssistantState.wakeWordListening` (mode, meeting,
   sleep hours unless an alarm rings, muted mic, the Mute key), and pushed to the engine by the controller.
+  A tap while listening stops the turn via `stop_listening()` (no restart, no follow-up; the Core drops it as `Disconnected`).
   **Bedroom is touch only by default** (`WakeWordMode.off` at all hours, since a Bedroom
   display false-woke on afternoon room talk): *Off (touch only)* is absolute, not lifted
   by a ringing alarm, an `alert`, the end of the dark or an engine restart (the

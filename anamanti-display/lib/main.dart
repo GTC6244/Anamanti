@@ -69,6 +69,7 @@ import 'package:anamanti_display/src/rust/api/engine.dart'
         setWeatherContext,
         startTouchTurn,
         startWakeTrace,
+        stopListening,
         updateDiagnosticsTuning;
 import 'package:anamanti_display/src/rust/api/settings.dart'
     show getCameraStream, musicControl;
@@ -614,6 +615,8 @@ class _AmbientHomeState extends State<AmbientHome> {
       // the wake word fired, and the wake word's on/off state reaches the engine
       // (which then skips wake-word inference entirely).
       startTouchTurn: startTouchTurn,
+      // A tap while listening ends the turn (no restart, no follow-up).
+      stopListening: stopListening,
       setWakeWordListening: (on) => setWakeWordListening(enabled: on),
       // The saved setting from the first push: a touch-only (Bedroom) display must
       // never tell a restarting engine to listen, even for a moment.
@@ -1131,6 +1134,7 @@ class _AmbientHomeState extends State<AmbientHome> {
           updates: _updates,
           onOpenSettings: _openSettings,
           onTalk: assistant.startTouchTurn,
+          onStopListening: assistant.stopListening,
           onOpenAlarms: () => _openAlarms(assistant),
           listeningRingEnabled: _settings.listeningRingEnabled,
           ringReactivity: _settings.ringReactivity,

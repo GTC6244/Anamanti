@@ -121,6 +121,12 @@ typedef FontContextSink =
 /// "no engine".
 typedef TouchTurnStarter = bool Function();
 
+/// Asks the native engine to stop listening: end the turn in progress with no restart
+/// and no follow-up, so nothing heard reaches the Core's LLM. Returns `false` when no
+/// engine is running. Production wires the native [stopListening]; null (tests without
+/// a native library) counts as "no engine".
+typedef ListeningStopper = bool Function();
+
 /// Switches wake-word inference on/off in the native engine (issue #206). Production
 /// wires the native [setWakeWordListening]; null (the default, for tests) disables it.
 typedef WakeListeningSink = void Function(bool listening);
@@ -1040,6 +1046,7 @@ class AssistantController extends ChangeNotifier {
     void Function(String direction)? onFontAdjust,
     double fontScale = 1.0,
     TouchTurnStarter? startTouchTurn,
+    ListeningStopper? stopListening,
     WakeListeningSink? setWakeWordListening,
     WakeWordMode wakeWordMode = WakeWordMode.defaultMode,
     MicPauseSink? setMicPaused,
@@ -1053,6 +1060,7 @@ class AssistantController extends ChangeNotifier {
        _setDoNotDisturb = setDoNotDisturb,
        _persistDnd = persistDnd,
        _startTouchTurn = startTouchTurn,
+       _stopListening = stopListening,
        _setWakeWordListening = setWakeWordListening,
        _setMicPaused = setMicPaused,
        _onUserActivity = onUserActivity,
@@ -1231,6 +1239,13 @@ class AssistantController extends ChangeNotifier {
   /// Starts a touch-to-talk turn in the native engine (see [TouchTurnStarter]).
   final TouchTurnStarter? _startTouchTurn;
 
+  /// Ends a listening turn in the native engine (see [ListeningStopper]).
+  final ListeningStopper? _stopListening;
+
+  /// Set by [stopListening] until the stopped turn's `disconnected` (or a fresh turn)
+  /// arrives, so a turn event already in flight can't bring the ring back.
+  bool _stoppingTurn = false;
+
   /// Switches the engine's wake-word inference on/off (see [WakeListeningSink]).
   final WakeListeningSink? _setWakeWordListening;
 
@@ -1399,6 +1414,26 @@ class AssistantController extends ChangeNotifier {
         noteUserActivity();
       default:
         break;
+    }
+
+    // A stopped turn (see [stopListening]): drop its remaining turn events until it
+    // ends or a fresh turn starts.
+    if (_stoppingTurn) {
+      switch (e.kind) {
+        case WakeWordEventKind.connecting:
+        case WakeWordEventKind.streaming:
+        case WakeWordEventKind.transcript:
+        case WakeWordEventKind.replyToken:
+        case WakeWordEventKind.speaking:
+          return;
+        case WakeWordEventKind.detected:
+        case WakeWordEventKind.touchTurn:
+        case WakeWordEventKind.listeningFollowup:
+        case WakeWordEventKind.disconnected:
+          _stoppingTurn = false;
+        default:
+          break;
+      }
     }
 
     switch (e.kind) {
@@ -2507,6 +2542,32 @@ class AssistantController extends ChangeNotifier {
         ),
       );
     }
+  }
+
+  /// Touch to stop listening: a tap while the device is listening (the listening ring
+  /// is up) ends the turn instead of waiting for the Core's end-of-speech. The engine
+  /// interrupts the turn and closes its socket, so the Core drops it before STT reaches
+  /// the LLM; the ring goes at once rather than when the engine's `disconnected`
+  /// arrives. A no-op unless [AssistantState.listening].
+  void stopListening() {
+    noteUserActivity();
+    if (!_state.listening) return;
+    final stop = _stopListening;
+    if (stop != null && _sub != null) {
+      try {
+        _stoppingTurn = stop();
+      } catch (e) {
+        debugPrint('stop listening unavailable: $e');
+      }
+    }
+    _emit(
+      _state.copyWith(
+        phase: TurnPhase.idle,
+        transcript: '',
+        reply: '',
+        followUp: false,
+      ),
+    );
   }
 
   /// Push [AssistantState.wakeWordListening] and [AssistantState.micPaused] to the
