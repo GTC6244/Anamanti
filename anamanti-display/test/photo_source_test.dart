@@ -350,18 +350,55 @@ void main() {
       controller.dispose();
     });
 
-    test('filterHook reject skips to the next accepted photo (issue #237)', () async {
-      final controller = SlideshowController(
-        source: AmbientPhotoSource(accessToken: 'AT', lister: lazyLister),
-      );
-      // Reject 'a', accept the rest. Fail open on any hook throw.
-      controller.filterHook = (item) async => item.id != 'a';
-      await controller.start();
-      await pumpEventQueue();
-      // 'a' resolved then was rejected → advanced to 'b'.
-      expect(controller.current?.imageUrl, 'https://thumb/b');
-      controller.dispose();
-    });
+    test(
+      'filterHook reject skips to the next accepted photo (issue #237)',
+      () async {
+        final controller = SlideshowController(
+          source: AmbientPhotoSource(accessToken: 'AT', lister: lazyLister),
+        );
+        // Reject 'a', accept the rest. Fail open on any hook throw.
+        controller.filterHook = (item) async => item.id != 'a';
+        await controller.start();
+        await pumpEventQueue();
+        // 'a' resolved then was rejected → advanced to 'b'.
+        expect(controller.current?.imageUrl, 'https://thumb/b');
+        controller.dispose();
+      },
+    );
+
+    test(
+      'after three rejects in a row the next advance moves past them, not back '
+      'onto them',
+      () async {
+        Future<List<PhotoItem>> five({required String accessToken}) async => [
+          for (final id in ['a', 'b', 'c', 'd', 'e']) lazy(id),
+        ];
+        final controller = SlideshowController(
+          source: AmbientPhotoSource(accessToken: 'AT', lister: five),
+        );
+        final scored = <String>[];
+        controller.filterHook = (item) async {
+          scored.add(item.id!);
+          return !{'b', 'c', 'd'}.contains(item.id);
+        };
+        await controller.start();
+        await pumpEventQueue();
+        expect(controller.current?.imageUrl, 'https://thumb/a');
+
+        // b, c, d all rejected: the attempt cap is hit and 'a' stays up.
+        controller.next();
+        await pumpEventQueue();
+        expect(controller.current?.imageUrl, 'https://thumb/a');
+
+        // The next tick must try 'e', not b, c, d again (which froze the slideshow).
+        scored.clear();
+        controller.next();
+        await pumpEventQueue();
+        expect(scored, ['e']);
+        expect(controller.current?.imageUrl, 'https://thumb/e');
+        controller.dispose();
+      },
+    );
 
     test('filterHook fails open when it throws (issue #237)', () async {
       final controller = SlideshowController(
