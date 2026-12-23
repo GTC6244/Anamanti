@@ -120,7 +120,8 @@ Every screenshot here comes from a running house with three displays.
   set on the Core for a nap. Notifications wait and arrive as one "While you were busy"
   summary; urgent alerts still show; timers ring without speaking.
 - ✋ **Touch to talk** — press and hold the screen (or tap the mic button) to talk
-  without the wake word, and tap during a reply to interrupt it. Each display can turn
+  without the wake word, tap during a reply to interrupt it, and tap while it is
+  listening to make it stop listening. Each display can turn
   its wake word off: always, during meetings, or during its sleep hours. A Bedroom
   display is touch only by default: its wake word is off at all hours.
 

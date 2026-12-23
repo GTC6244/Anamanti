@@ -1,7 +1,8 @@
 // Touch to talk + the per-display wake-word switch (issue #206). Covered without a
 // device: the gesture on the ambient screen (a long-press starts a turn, a single tap
 // only reveals the controls, the slideshow swipe still pages, a tap during a reply
-// barges in, a long-press works during sleep hours), the mic button, the offline
+// barges in, a tap while listening stops listening, a long-press works during sleep
+// hours), the mic button, the offline
 // fallback, the wake-word mode resolver and what reaches the engine, the muted mic,
 // the hardware Mute key, the status chip, the settings and the wake trace line.
 
@@ -54,6 +55,37 @@ final DateTime _night = DateTime(2026, 12, 9, 2);
 /// 14:00 — daytime.
 final DateTime _day = DateTime(2026, 12, 9, 14);
 
+/// A mic-level event at [rms] (the shared [wakeEvent] factory has no `rms`), for
+/// driving the local end-of-speech cue into `processing`.
+WakeWordEvent _level(double rms) => WakeWordEvent(
+  kind: WakeWordEventKind.level,
+  message: '',
+  device: '',
+  deviceSampleRate: 0,
+  channels: 0,
+  rms: rms,
+  score: 0,
+  avgScore: 0,
+  threshold: 0,
+  gainDb: 0,
+  model: '',
+  transcript: '',
+  reply: '',
+  timerId: 0,
+  timerLabel: '',
+  timerRemainingSecs: 0,
+  present: false,
+  recipeJson: '',
+  weatherJson: '',
+  placeJson: '',
+  recipeAction: '',
+  enrollJson: '',
+  alarmsJson: '',
+  dark: false,
+  lux: 0,
+  covered: false,
+);
+
 /// A controller on a fake engine stream that records touch-to-talk requests and the
 /// wake-word on/off values pushed to the engine.
 class _Rig {
@@ -66,6 +98,10 @@ class _Rig {
         touchRequests++;
         return engineAccepts;
       },
+      stopListening: () {
+        stopRequests++;
+        return engineAccepts;
+      },
       setWakeWordListening: pushed.add,
     )..start();
   }
@@ -74,6 +110,7 @@ class _Rig {
   late final AssistantController controller;
   bool engineAccepts;
   int touchRequests = 0;
+  int stopRequests = 0;
   final List<bool> pushed = [];
 
   /// Feed an engine event and let the stream deliver it.
@@ -247,6 +284,133 @@ void main() {
     });
   });
 
+  group('stop listening', () {
+    test('ends a listening turn at once and stays online', () async {
+      final rig = _Rig();
+      addTearDown(rig.close);
+      await rig.send(WakeWordEventKind.started);
+      await rig.send(WakeWordEventKind.touchTurn);
+      await rig.send(WakeWordEventKind.streaming);
+      rig.controller.stopListening();
+      expect(rig.stopRequests, 1);
+      expect(rig.controller.state.phase, TurnPhase.idle);
+      expect(rig.controller.state.listening, isFalse);
+      // The stopped turn's last events can't bring the ring back.
+      await rig.send(WakeWordEventKind.streaming);
+      await rig.send(WakeWordEventKind.transcript);
+      expect(rig.controller.state.phase, TurnPhase.idle);
+      rig.engine.add(
+        wakeEvent(WakeWordEventKind.disconnected, message: 'turn complete'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(rig.controller.state.online, isTrue);
+      expect(rig.controller.state.stoppedListening, isTrue);
+      // The next turn is an ordinary one, and takes the note away.
+      await rig.send(WakeWordEventKind.detected);
+      expect(rig.controller.state.stoppedListening, isFalse);
+      await rig.send(WakeWordEventKind.streaming);
+      expect(rig.controller.state.phase, TurnPhase.listening);
+    });
+
+    test('stops while still connecting too', () async {
+      final rig = _Rig();
+      addTearDown(rig.close);
+      await rig.send(WakeWordEventKind.started);
+      await rig.send(WakeWordEventKind.detected);
+      await rig.send(WakeWordEventKind.connecting);
+      rig.controller.stopListening();
+      expect(rig.stopRequests, 1);
+      expect(rig.controller.state.phase, TurnPhase.idle);
+    });
+
+    test('does nothing unless listening', () async {
+      final rig = _Rig();
+      addTearDown(rig.close);
+      await rig.send(WakeWordEventKind.started);
+      rig.controller.stopListening();
+      await rig.send(WakeWordEventKind.touchTurn);
+      await rig.send(WakeWordEventKind.transcript);
+      rig.controller.stopListening();
+      expect(rig.stopRequests, 0);
+      expect(rig.controller.state.phase, TurnPhase.thinking);
+    });
+
+    test('a refused stop still ends the turn but swallows nothing', () async {
+      final rig = _Rig(engineAccepts: false);
+      addTearDown(rig.close);
+      await rig.send(WakeWordEventKind.started);
+      await rig.send(WakeWordEventKind.touchTurn);
+      await rig.send(WakeWordEventKind.streaming);
+      rig.controller.stopListening();
+      expect(rig.stopRequests, 1);
+      expect(rig.controller.state.phase, TurnPhase.idle);
+      expect(rig.controller.state.showStoppedNotice, isTrue);
+      // No stop is pending in the engine, so its next turn events count.
+      await rig.send(WakeWordEventKind.detected);
+      await rig.send(WakeWordEventKind.streaming);
+      expect(rig.controller.state.phase, TurnPhase.listening);
+      await rig.send(WakeWordEventKind.connecting);
+      expect(rig.controller.state.phase, TurnPhase.connecting);
+    });
+
+    testWidgets('the notice timer releases a stop that never ended', (
+      tester,
+    ) async {
+      final rig = _Rig();
+      rig.engine.add(wakeEvent(WakeWordEventKind.started));
+      rig.engine.add(wakeEvent(WakeWordEventKind.touchTurn));
+      rig.engine.add(wakeEvent(WakeWordEventKind.streaming));
+      await tester.pump();
+      rig.controller.stopListening();
+      expect(rig.stopRequests, 1);
+      // The stopped turn's events are still dropped while the note is up.
+      rig.engine.add(wakeEvent(WakeWordEventKind.connecting));
+      await tester.pump();
+      expect(rig.controller.state.phase, TurnPhase.idle);
+
+      // No `disconnected` ever comes (no network to act on the stop); the note's
+      // timer lets turn events through again.
+      await tester.pump(AssistantController.stoppedNoticeFor);
+      expect(rig.controller.state.stoppedListening, isFalse);
+      rig.engine.add(wakeEvent(WakeWordEventKind.connecting));
+      await tester.pump();
+      expect(rig.controller.state.phase, TurnPhase.connecting);
+      await rig.close();
+    });
+
+    test('the note says how to start again', () {
+      const s = AssistantState(stoppedListening: true);
+      expect(s.stoppedNoticeHint, "I'll wake again when you ask.");
+      expect(
+        s.copyWith(wakeWordMode: WakeWordMode.off).stoppedNoticeHint,
+        'Touch and hold the screen when you need me.',
+      );
+      expect(
+        s.copyWith(muteButtonOff: true).stoppedNoticeHint,
+        'Touch and hold the screen when you need me.',
+      );
+      // A muted mic blocks touch to talk too.
+      expect(
+        s.copyWith(micMuted: true).stoppedNoticeHint,
+        'Turn the microphone back on when you need me.',
+      );
+      expect(
+        s
+            .copyWith(micMuted: true, wakeWordMode: WakeWordMode.off)
+            .stoppedNoticeHint,
+        'Turn the microphone back on when you need me.',
+      );
+      // Never during sleep hours.
+      expect(s.showStoppedNotice, isTrue);
+      expect(
+        s
+            .copyWith(sleepHoursEnabled: true, scheduledNight: true)
+            .showStoppedNotice,
+        isFalse,
+      );
+    });
+  });
+
   group('AmbientScreen', () {
     Future<(_Rig, SlideshowController)> pump(
       WidgetTester tester, {
@@ -276,6 +440,7 @@ void main() {
               slideshow: slideshow,
               onOpenSettings: settings ? () {} : null,
               onTalk: rig.controller.startTouchTurn,
+              onStopListening: rig.controller.stopListening,
             ),
           ),
         ),
@@ -392,6 +557,164 @@ void main() {
       await tester.tapAt(const Offset(400, 300));
       expect(rig.touchRequests, 1);
       await tester.pump(const Duration(seconds: 6));
+      await teardown(tester, rig, slideshow);
+    });
+
+    testWidgets('a tap while listening stops listening', (tester) async {
+      final (rig, slideshow) = await pump(tester);
+      rig.engine.add(wakeEvent(WakeWordEventKind.detected));
+      rig.engine.add(wakeEvent(WakeWordEventKind.streaming));
+      await tester.pump();
+      await tester.pump();
+      expect(opacity(tester, 'listening-cue'), 1);
+
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      expect(rig.stopRequests, 1);
+      expect(rig.touchRequests, 0, reason: 'a stop, not a new turn');
+      expect(opacity(tester, 'listening-cue'), 0);
+      // A silent note says it stopped and how to start again.
+      expect(opacity(tester, 'stopped-listening-notice'), 1);
+      expect(find.text('Stopped listening'), findsOneWidget);
+      expect(find.text("I'll wake again when you ask."), findsOneWidget);
+
+      // Idle again: a tap is just a tap.
+      rig.engine.add(
+        wakeEvent(WakeWordEventKind.disconnected, message: 'turn complete'),
+      );
+      await tester.pump();
+      await tester.tapAt(const Offset(400, 300));
+      expect(rig.stopRequests, 1);
+      // The note goes on its own.
+      await tester.pump(AssistantController.stoppedNoticeFor);
+      await tester.pump();
+      expect(rig.controller.state.stoppedListening, isFalse);
+      expect(find.text('Stopped listening'), findsNothing);
+      await tester.pump(const Duration(seconds: 6));
+      await teardown(tester, rig, slideshow);
+    });
+
+    testWidgets('with the wake word off the note says to touch and hold', (
+      tester,
+    ) async {
+      final (rig, slideshow) = await pump(tester);
+      rig.controller.updateWakeWordMode(WakeWordMode.off);
+      rig.engine.add(wakeEvent(WakeWordEventKind.touchTurn));
+      await tester.pump();
+      await tester.pump();
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      expect(
+        find.text('Touch and hold the screen when you need me.'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 6));
+      await teardown(tester, rig, slideshow);
+    });
+
+    testWidgets('with the mic muted the note says to turn it back on', (
+      tester,
+    ) async {
+      final (rig, slideshow) = await pump(tester);
+      rig.engine.add(wakeEvent(WakeWordEventKind.touchTurn));
+      // Muted mid-turn: the turn is still listening.
+      rig.engine.add(
+        wakeEvent(WakeWordEventKind.micMuted, recipeAction: 'muted'),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(rig.controller.state.listening, isTrue);
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      expect(rig.stopRequests, 1);
+      expect(
+        find.text('Turn the microphone back on when you need me.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Touch and hold the screen when you need me.'),
+        findsNothing,
+      );
+      await tester.pump(const Duration(seconds: 6));
+      await teardown(tester, rig, slideshow);
+    });
+
+    testWidgets('a tap during the local processing cue does nothing', (
+      tester,
+    ) async {
+      var now = _day;
+      final (rig, slideshow) = await pump(tester, now: () => now);
+      // Speech, then enough trailing silence: the local end-of-speech cue.
+      rig.engine.add(wakeEvent(WakeWordEventKind.touchTurn));
+      rig.engine.add(wakeEvent(WakeWordEventKind.streaming));
+      await tester.pump();
+      rig.engine.add(_level(0.05));
+      await tester.pump();
+      now = now.add(const Duration(milliseconds: 700));
+      rig.engine.add(_level(0.001));
+      await tester.pump();
+      await tester.pump();
+      expect(rig.controller.state.phase, TurnPhase.processing);
+
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      expect(rig.stopRequests, 0, reason: 'the ring is already gone');
+      expect(rig.touchRequests, 0);
+      expect(rig.controller.state.phase, TurnPhase.processing);
+      expect(rig.controller.state.stoppedListening, isFalse);
+      await tester.pump(const Duration(seconds: 6));
+      await teardown(tester, rig, slideshow);
+    });
+
+    testWidgets('a tap during a follow-up listen stops listening', (
+      tester,
+    ) async {
+      final (rig, slideshow) = await pump(tester);
+      rig.engine.add(wakeEvent(WakeWordEventKind.touchTurn));
+      rig.engine.add(wakeEvent(WakeWordEventKind.transcript, transcript: 'hi'));
+      rig.engine.add(wakeEvent(WakeWordEventKind.speaking));
+      rig.engine.add(wakeEvent(WakeWordEventKind.listeningFollowup));
+      await tester.pump();
+      await tester.pump();
+      expect(rig.controller.state.followUp, isTrue);
+      expect(rig.controller.state.listening, isTrue);
+
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      expect(rig.stopRequests, 1);
+      expect(rig.touchRequests, 0, reason: 'a stop, not a barge-in');
+      expect(rig.controller.state.phase, TurnPhase.idle);
+      expect(rig.controller.state.followUp, isFalse);
+      expect(opacity(tester, 'stopped-listening-notice'), 1);
+      await tester.pump(const Duration(seconds: 6));
+      await teardown(tester, rig, slideshow);
+    });
+
+    testWidgets('during sleep hours a tap stops listening without the note', (
+      tester,
+    ) async {
+      final (rig, slideshow) = await pump(
+        tester,
+        now: () => _night,
+        sleep: true,
+      );
+      await tester.longPressAt(const Offset(400, 300));
+      expect(rig.touchRequests, 1);
+      rig.engine.add(wakeEvent(WakeWordEventKind.touchTurn));
+      await tester.pump();
+      await tester.pump();
+      expect(rig.controller.state.listening, isTrue);
+
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      expect(rig.stopRequests, 1);
+      expect(rig.controller.state.phase, TurnPhase.idle);
+      expect(rig.controller.state.stoppedListening, isTrue);
+      // A dark bedroom stays dark: no bright text.
+      expect(rig.controller.state.showStoppedNotice, isFalse);
+      expect(opacity(tester, 'stopped-listening-notice'), 0);
+      expect(find.text('Stopped listening'), findsNothing);
+      await tester.pump(const Duration(seconds: 11));
       await teardown(tester, rig, slideshow);
     });
 

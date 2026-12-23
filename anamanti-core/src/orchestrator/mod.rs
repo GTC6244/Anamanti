@@ -5,8 +5,8 @@
 //! 1. **STT** — forward the device's streamed PCM to the STT engine (downstream
 //!    Wyoming Whisper, in-process whisper.cpp, or ElevenLabs, behind the
 //!    [`crate::stt::Transcriber`] seam), detect end-of-speech with the Core's VAD
-//!    gate, finalize, then relay the `transcript` back to the device
-//!    ([`vad_loop`]).
+//!    gate, finalize, then relay the `transcript` back to the device and wait for it
+//!    to take it (a tap that stopped listening drops the turn) ([`vad_loop`]).
 //! 2. **Fast paths** — explicit memory commands ("remember…"/"forget…") and the
 //!    System-1 intents ([`system1_handlers`]) answer without the LLM.
 //! 3. **Memory + LLM** — auto-infer facts, recall memory context, assemble the
@@ -65,7 +65,7 @@ use speech_out::{
     Delivery, FastReply,
 };
 use turn::TurnCtx;
-use vad_loop::Listen;
+use vad_loop::{DeviceAck, Listen};
 
 /// Inactivity budget for the LLM reply stream *between* tokens once the reply has
 /// started. Rig streams every round, but a tool round can still sit silent for a tool
@@ -506,6 +506,25 @@ impl Pipeline {
             ctx.device.send(&WyomingEvent::audio_stop(0)).await.ok();
             (ctx.on_event)(TurnEvent::Finished);
             return Ok(TurnOutcome::Completed);
+        }
+
+        // Before anything acts on the transcript, wait for the device to take it. A tap
+        // that stopped listening after end-of-speech (when the pump loop no longer reads
+        // the device) shows up only here, as an `anamanti-interrupt` or a closed socket:
+        // drop the turn like `Listen::DeviceClosed`, with no tool, reply or chat-log
+        // record. (A silent turn above relays no transcript, so the device has nothing
+        // to answer there.)
+        let ack = vad_loop::confirm_device_kept_turn(ctx.device, vad_loop::DEVICE_ACK_TIMEOUT);
+        match ack.await {
+            DeviceAck::Kept => {}
+            DeviceAck::Stopped => {
+                log::info!("device stopped listening before the reply; dropping the turn");
+                return Ok(TurnOutcome::Disconnected);
+            }
+            DeviceAck::NoAck => log::debug!(
+                "device sent no transcript ack within {:?}; carrying on",
+                vad_loop::DEVICE_ACK_TIMEOUT
+            ),
         }
 
         // Diagnostics screen: a transcription-only context. The words are on screen, but

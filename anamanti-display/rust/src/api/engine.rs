@@ -826,6 +826,19 @@ pub fn start_touch_turn() -> bool {
     crate::engine::request_touch_turn()
 }
 
+/// Touch to stop listening (issue #206 follow-up): a tap while the listening ring is up
+/// (connecting, or streaming the user's speech) ends the turn in progress — the engine
+/// sends `anamanti-interrupt` and closes the turn socket. The Core drops the turn when
+/// the stop arrives before it acts on the transcript (it waits briefly for the device's
+/// `audio-stop` before running any fast path or the LLM). Unlike a touch barge-in there
+/// is no restart and no follow-up listen; playback is flushed. Returns `false` when no
+/// engine is running; otherwise a turn in progress emits its normal end
+/// (`Disconnected("turn complete")`) and the device goes back to idle.
+#[frb(sync)]
+pub fn stop_listening() -> bool {
+    crate::engine::request_stop_listening()
+}
+
 /// Switch wake-word listening on or off (issue #206). Off skips wake-word inference
 /// entirely (no `tract` passes) while the mic keeps capturing, so touch to talk starts
 /// instantly. The display resolves it from its "Wake word" setting, meetings, sleep

@@ -273,7 +273,11 @@ Core-owned path).
 - A translucent `GestureDetector` (key `touch-to-talk`) around the whole ambient stack:
   **long-press anywhere** → `onTalk` (`AssistantController.startTouchTurn`), also over
   the sleep overlay and full-screen modes; while the reply is audible
-  (`audioPlaying`/`speaking`) a **tap** also calls it (barge-in). Otherwise taps and
+  (`audioPlaying`/`speaking`) a **tap** also calls it (barge-in). Otherwise, while
+  `AssistantState.listening` (even with the ring hidden: ring off, sleep hours), a
+  **tap** → `onStopListening` (`AssistantController.stopListening` → FRB
+  `stop_listening()`: turn dropped, no restart or follow-up, phase → idle), and the
+  "Stopped listening" note shows (§3). Otherwise taps and
   swipes keep their meaning (the slideshow's horizontal drag wins a moving finger).
 - A **mic button** (key `touch-talk-button`, `Icons.mic`, `mic_off` while `state.micOff`: muted or paused for the dark) right of
   the gear, revealed and hidden exactly like the gear. Absent when `onTalk` is null.
@@ -330,7 +334,16 @@ Full-screen views are exempt (they hide the clock anyway).
   smoothing so each syllable pumps the ring and it settles cleanly; under a baseline
   it keeps a slow "breathing" pulse (a single
   `AnimationController`, 1.4 s, `repeat(reverse: true)`) so it feels alive before you
-  speak. `IgnorePointer` — touches pass through to the layers beneath.
+  speak. `IgnorePointer` — touches pass through to the layers beneath (a tap there
+  stops listening, via the ambient screen's `touch-to-talk` detector, §2).
+- **"Stopped listening" note** — `_StoppedListeningNotice` in `ambient_screen.dart` (key
+  `stopped-listening-notice`): centered text on a dark rounded panel where the ring was,
+  for `AssistantController.stoppedNoticeFor` (4 s) after a tap stops listening, while
+  `AssistantState.showStoppedNotice` (`stoppedListening && !sleepActive`: hidden in sleep
+  hours, like the ring); cleared early by a fresh turn. "Stopped listening" over "I'll
+  wake again when you ask." (`wakeWordListening`), "Turn the microphone back on when you
+  need me." (mic muted) or "Touch and hold the screen when you need me." (touch only).
+  No sound; `IgnorePointer`.
 - Shown while `AssistantState.listening` (`phase == listening || connecting`): it
   appears on `WakeWordEventKind.detected` (wake word) **and** `listeningFollowup` (a
   follow-up listen reopens the mic), stays up through the `connecting` → `streaming`

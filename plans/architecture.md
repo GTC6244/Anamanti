@@ -571,10 +571,26 @@ predictable memory use and no GC pauses under the 1 GB limit.
   real-time, so the turn reaches IDLE while audio is still draining from the buffer),
   sends an `anamanti-interrupt` frame so the Anamanti Core **aborts the in-flight LLM +
   TTS**, and starts a fresh turn.
+- **Device acknowledgement handshake (Core):** once the VAD has finalized STT the Core
+  stops reading the device, so a device that stopped listening in that window would
+  otherwise still have its words acted on. After relaying the transcript the Core waits
+  briefly (`DEVICE_ACK_TIMEOUT`, ≈500 ms cap; a LAN round trip is milliseconds) for the
+  device's `audio-stop`, which every display already sends on receiving the transcript
+  (STREAMING→SPEAKING). `confirm_device_kept_turn` (`orchestrator/vad_loop.rs`, called in
+  `orchestrator/mod.rs` right after `Listen::Heard`) returns a `DeviceAck`: `Kept` → the
+  turn proceeds; `Stopped` (an `anamanti-interrupt` or a closed socket) → the turn is
+  dropped as `TurnOutcome::Disconnected` before the memory command, the alarm / Home
+  Assistant / camera fast paths, System-1 or the LLM run; `NoAck` (a client that never
+  acks) → proceeds after the cap. No new wire frame. Anything that acts on a transcript
+  must run after this check.
 - **Touch to talk + wake word off (issue #206, `plans/TouchToTalkPlan.md`):** a long-press,
   the mic button, or a tap while a reply is audible calls `start_touch_turn`, which the
   engine loop serves through the **same** `Network::on_wake_word` as a detection (so it
-  barges in the same way). Every ordinary turn's `audio-start` carries `wake: "word"` or
+  barges in the same way). While listening (and no reply audible) a tap instead calls
+  `stop_listening`: playback flushed, `anamanti-interrupt`, turn socket closed with no
+  restart or follow-up; the Core drops it as `Listen::DeviceClosed` →
+  `TurnOutcome::Disconnected`, or, if STT already finalized, via the device
+  acknowledgement handshake above (no new wire frame). Every ordinary turn's `audio-start` carries `wake: "word"` or
   `"touch"` (none on a follow-up); the Core records it as `timing.wake` in the chat log
   (Conversations chip), and ignores any other value. `set_wake_word_listening(false)` makes the engine skip wake-word
   inference entirely while capture keeps running; the display resolves it in

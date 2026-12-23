@@ -160,7 +160,8 @@ is Flutter (UI) + Rust (audio, wake word, networking) bridged by
 - **Playback:** Rust (`cpal`/`oboe`), symmetric with capture.
 - **Barge-in:** wake word stays active during playback; saying it again flushes
   playback immediately and starts a fresh turn, and sends an `anamanti-interrupt`
-  frame so the Anamanti Core aborts the in-flight LLM + TTS. **In-app AEC is not part
+  frame so the Anamanti Core aborts the in-flight LLM + TTS. A tap while listening (no reply audible) calls
+  `stop_listening()` instead: same flush + interrupt, but the turn just ends (no restart). **In-app AEC is not part
   of this build**, but echo cancellation *is* provided at the device layer by a
   required audio-HAL shim (`libamznaec_shim.so` — SpeexDSP linear AEC against the Echo
   Show's DAC loopback, ~16 dB, talker-preserving), so barge-in over playback yields
@@ -966,6 +967,10 @@ Android toolchain again.
   (`orchestrator/home.rs`), the camera fast path, **System-1**, then System-2 (recall + LLM). A new zero-model
   fast path belongs before System-1 and must reject non-matching turns with pure string
   code (no I/O) so ordinary turns pay nothing.
+- **Act on a transcript only after the device kept the turn:** anything that acts on a
+  turn's transcript (a fast path, a tool, a memory write) runs after
+  `confirm_device_kept_turn` (`orchestrator/vad_loop.rs`) — never between `Listen::Heard`
+  and that check — so a display that stopped listening can't have its words acted on.
 - **Both languages must keep working (bilingual, `plans/BilingualPlan.md`):** every spoken
   canned reply goes through `lang::phrases` (the `Lang::En` arm is the exact English
   text — never a literal in a spoken path), including out-of-band speech with no turn
@@ -1005,6 +1010,8 @@ Android toolchain again.
   never a second turn path — so its `audio-start` differs only by `wake`. Whether the wake
   word listens is resolved once, in `AssistantState.wakeWordListening` (mode, meeting,
   sleep hours unless an alarm rings, muted mic, the Mute key), and pushed to the engine by the controller.
+  A tap while listening stops the turn via `stop_listening()` (no restart, no follow-up; the Core drops it as `Disconnected`,
+  also after STT finalized, via the device-ack handshake `confirm_device_kept_turn`).
   **Bedroom is touch only by default** (`WakeWordMode.off` at all hours, since a Bedroom
   display false-woke on afternoon room talk): *Off (touch only)* is absolute, not lifted
   by a ringing alarm, an `alert`, the end of the dark or an engine restart (the
@@ -1072,6 +1079,7 @@ Android toolchain again.
   (neural Silero by default since 2026-09-30; pluggable `SpeechGate`, energy/RMS is the
   opt-in fallback — see `plans/VadSileroPlan.md`) detects end-of-speech and sends
   `audio-stop` to STT (device runs no VAD).
+- STREAMING→THINKING: after relaying the transcript the Core waits (≤ `DEVICE_ACK_TIMEOUT`, ≈500 ms) for the device's `audio-stop` ack; an `anamanti-interrupt` or a closed socket (a tap stopped listening) drops the turn before any fast path or the LLM (`confirm_device_kept_turn`).
 - THINKING: LLM (with persistent memory) streams reply tokens (render live).
 - THINKING→SPEAKING: the Anamanti Core segments the LLM stream into sentences and
   synthesizes each with Piper as it forms (streaming TTS), coalesced into one

@@ -2,8 +2,8 @@
 """Minimal Wyoming device emulator for end-to-end testing an Anamanti Core.
 
 Acts like the Echo Show for one voice turn: streams a 16 kHz mono s16le WAV
-(real-time paced), keeps sending silence until the Core's VAD finalizes, then
-collects every frame the Core sends back until the turn's final `audio-stop`
+(real-time paced), keeps sending silence until the Core's VAD finalizes, answers
+the transcript with `audio-stop` (as the device does), then collects every frame the Core sends back until the turn's final `audio-stop`
 after TTS audio (or a timeout).
 
 Usage:
@@ -113,6 +113,16 @@ def main():
             break
         ts += int(chunk_secs * 1000)
         time.sleep(chunk_secs)
+    # Like the real device: once the transcript arrives, stop streaming and answer it
+    # with `audio-stop` (the Core waits for that before acting on the turn). Sent from
+    # this thread only, so it never interleaves with an audio-chunk frame.
+    while not done.is_set() and out["transcript"] is None and time.time() - t0 < timeout:
+        time.sleep(0.01)
+    if out["transcript"] is not None:
+        try:
+            sock.sendall(frame("audio-stop", {"timestamp": ts}))
+        except OSError:
+            pass
     done.wait(timeout)
     out["elapsed_s"] = round(time.time() - t0, 2)
     sock.close()

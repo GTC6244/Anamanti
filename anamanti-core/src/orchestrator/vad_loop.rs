@@ -11,6 +11,7 @@ use crate::audio::pcm;
 use crate::stt::{SttEvent, Transcriber};
 use crate::vad::SpeechGate;
 use crate::wyoming::protocol::{types, WyomingEvent};
+use crate::wyoming::DynConnection;
 
 use super::{Pipeline, TurnCtx};
 
@@ -41,6 +42,73 @@ pub(crate) enum Listen {
     DeviceClosed,
     /// Nothing arrived from the device or STT for `turn_timeout`.
     IdleTimeout,
+}
+
+/// How long [`confirm_device_kept_turn`] waits for the device to answer the relayed
+/// transcript. The device answers the moment the `transcript` frame lands, so on the
+/// LAN the answer is back in a few milliseconds; this cap only protects a client that
+/// never acknowledges (an older or minimal client), which then waits this long once
+/// per turn before the Core goes ahead.
+pub(crate) const DEVICE_ACK_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How the device answered the relayed transcript (see [`confirm_device_kept_turn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeviceAck {
+    /// `audio-stop`: the device took the transcript and went STREAMING → SPEAKING, so
+    /// the turn goes ahead.
+    Kept,
+    /// `anamanti-interrupt`, a closed socket or a failed read: the user tapped to stop
+    /// listening before the transcript reached the device (or the device went away).
+    /// Nothing in the turn may run.
+    Stopped,
+    /// No answer within [`DEVICE_ACK_TIMEOUT`]: a client that doesn't acknowledge. The
+    /// caller treats it as [`Kept`](Self::Kept) so such a client still works.
+    NoAck,
+}
+
+/// Wait for the device's answer to the `transcript` frame [`stream_to_transcript`]
+/// just relayed, before the turn acts on it.
+///
+/// Once the VAD finalizes STT the pump loop stops reading the device, so a tap that
+/// stops listening between end-of-speech and the transcript (the display sends
+/// `anamanti-interrupt`, then `audio-stop`, then closes) would otherwise go unseen
+/// while "turn off the lights" runs. The real device answers the transcript with
+/// `audio-stop` and sends no PCM after it (its PCM branch is off once it leaves
+/// STREAMING); a stopping device sends the interrupt instead. Either may first deliver
+/// a few `audio-chunk`s that were already in flight, which are skipped.
+///
+/// The device's `audio-stop` is consumed here. Nothing later needs it: the barge-in
+/// watcher (`speech_out::watch_for_barge_in`) ignored it anyway, and the connection
+/// loop ignores stray frames between turns.
+///
+/// Cancellation: `device.read()` (read_line + read_exact) is not cancellation-safe, so
+/// the timeout desyncs the reader only if it fires with a frame half-arrived. The
+/// device writes whole small frames, and once it has answered nothing more is in
+/// flight, so in practice only a client that never answers reaches the deadline.
+///
+/// [`stream_to_transcript`]: Pipeline::stream_to_transcript
+pub(crate) async fn confirm_device_kept_turn(
+    device: &mut DynConnection,
+    timeout: Duration,
+) -> DeviceAck {
+    let answer = async {
+        loop {
+            match device.read().await {
+                Ok(Some(ev)) if ev.event_type == types::AUDIO_STOP => return DeviceAck::Kept,
+                Ok(Some(ev)) if ev.is_interrupt() => return DeviceAck::Stopped,
+                // In-flight mic PCM (or any other stray frame): keep waiting.
+                Ok(Some(_)) => continue,
+                Ok(None) => return DeviceAck::Stopped,
+                Err(e) => {
+                    log::debug!("device read failed awaiting the transcript ack: {e:#}");
+                    return DeviceAck::Stopped;
+                }
+            }
+        }
+    };
+    tokio::time::timeout(timeout, answer)
+        .await
+        .unwrap_or(DeviceAck::NoAck)
 }
 
 impl Pipeline {
@@ -265,8 +333,83 @@ pub(crate) fn voiced_onset_step(
 
 #[cfg(test)]
 mod tests {
-    use super::{voiced_onset_step, MIN_SPEECH_ONSET};
+    use super::{
+        confirm_device_kept_turn, voiced_onset_step, DeviceAck, DEVICE_ACK_TIMEOUT,
+        MIN_SPEECH_ONSET,
+    };
     use std::time::Duration;
+
+    use tokio::io::{split, DuplexStream};
+
+    use crate::wyoming::protocol::{write_event, AudioFormat, WyomingEvent};
+    use crate::wyoming::DynConnection;
+
+    /// The Core's end of an in-memory device socket, plus the device's end.
+    fn device_pair() -> (DynConnection, DuplexStream) {
+        let (core, device) = tokio::io::duplex(64 * 1024);
+        let (r, w) = split(core);
+        (DynConnection::from_io(r, w), device)
+    }
+
+    /// Write `events` from the device's end, as the display would.
+    async fn device_sends(device: &mut DuplexStream, events: &[WyomingEvent]) {
+        for ev in events {
+            write_event(device, ev).await.unwrap();
+        }
+    }
+
+    fn mic_chunk() -> WyomingEvent {
+        WyomingEvent::audio_chunk(AudioFormat::PCM_16K_MONO, 0, vec![0u8; 640])
+    }
+
+    #[tokio::test]
+    async fn in_flight_chunks_then_audio_stop_keeps_the_turn() {
+        let (mut core, mut device) = device_pair();
+        device_sends(
+            &mut device,
+            &[mic_chunk(), mic_chunk(), WyomingEvent::audio_stop(40)],
+        )
+        .await;
+        let ack = confirm_device_kept_turn(&mut core, DEVICE_ACK_TIMEOUT).await;
+        assert_eq!(ack, DeviceAck::Kept);
+    }
+
+    #[tokio::test]
+    async fn in_flight_chunks_then_interrupt_stops_the_turn() {
+        // A tap to stop listening: interrupt, then audio-stop, then the socket closes.
+        let (mut core, mut device) = device_pair();
+        device_sends(
+            &mut device,
+            &[
+                mic_chunk(),
+                WyomingEvent::interrupt(),
+                WyomingEvent::audio_stop(40),
+            ],
+        )
+        .await;
+        drop(device);
+        let ack = confirm_device_kept_turn(&mut core, DEVICE_ACK_TIMEOUT).await;
+        assert_eq!(ack, DeviceAck::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_closed_socket_stops_the_turn() {
+        let (mut core, mut device) = device_pair();
+        device_sends(&mut device, &[mic_chunk()]).await;
+        drop(device);
+        let ack = confirm_device_kept_turn(&mut core, DEVICE_ACK_TIMEOUT).await;
+        assert_eq!(ack, DeviceAck::Stopped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_device_is_no_ack_after_the_timeout() {
+        // The device's end stays open but never answers.
+        let (mut core, _device) = device_pair();
+        let started = tokio::time::Instant::now();
+        let ack = confirm_device_kept_turn(&mut core, DEVICE_ACK_TIMEOUT).await;
+        assert_eq!(ack, DeviceAck::NoAck);
+        assert!(started.elapsed() >= DEVICE_ACK_TIMEOUT);
+    }
 
     #[test]
     fn onset_needs_sustained_voice_to_latch() {
