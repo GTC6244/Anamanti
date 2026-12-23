@@ -273,8 +273,10 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(rig.controller.state.online, isTrue);
-      // The next turn is an ordinary one.
+      expect(rig.controller.state.stoppedListening, isTrue);
+      // The next turn is an ordinary one, and takes the note away.
       await rig.send(WakeWordEventKind.detected);
+      expect(rig.controller.state.stoppedListening, isFalse);
       await rig.send(WakeWordEventKind.streaming);
       expect(rig.controller.state.phase, TurnPhase.listening);
     });
@@ -465,6 +467,10 @@ void main() {
       expect(rig.stopRequests, 1);
       expect(rig.touchRequests, 0, reason: 'a stop, not a new turn');
       expect(opacity(tester, 'listening-cue'), 0);
+      // A silent note says it stopped and how to start again.
+      expect(opacity(tester, 'stopped-listening-notice'), 1);
+      expect(find.text('Stopped listening'), findsOneWidget);
+      expect(find.text("I'll wake again when you ask."), findsOneWidget);
 
       // Idle again: a tap is just a tap.
       rig.engine.add(
@@ -473,6 +479,29 @@ void main() {
       await tester.pump();
       await tester.tapAt(const Offset(400, 300));
       expect(rig.stopRequests, 1);
+      // The note goes on its own.
+      await tester.pump(AssistantController.stoppedNoticeFor);
+      await tester.pump();
+      expect(rig.controller.state.stoppedListening, isFalse);
+      expect(find.text('Stopped listening'), findsNothing);
+      await tester.pump(const Duration(seconds: 6));
+      await teardown(tester, rig, slideshow);
+    });
+
+    testWidgets('with the wake word off the note says to touch and hold', (
+      tester,
+    ) async {
+      final (rig, slideshow) = await pump(tester);
+      rig.controller.updateWakeWordMode(WakeWordMode.off);
+      rig.engine.add(wakeEvent(WakeWordEventKind.touchTurn));
+      await tester.pump();
+      await tester.pump();
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      expect(
+        find.text('Touch and hold the screen when you need me.'),
+        findsOneWidget,
+      );
       await tester.pump(const Duration(seconds: 6));
       await teardown(tester, rig, slideshow);
     });

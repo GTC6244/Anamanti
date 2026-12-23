@@ -23,7 +23,9 @@ sleep hours, alarms and do not disturb.
   (the blue listening ring's `AssistantState.listening`: wake word, touch or follow-up
   listen, through end-of-speech), **a tap stops listening**: the ring goes at once and
   nothing reaches the LLM. It works with the ring hidden too (ring off, sleep hours).
-  Long-press still starts a turn.
+  Long-press still starts a turn. For 4 s a silent note takes the ring's place:
+  "Stopped listening" over "I'll wake again when you ask." (wake word on) or "Touch and
+  hold the screen when you need me." (wake word off).
 - **Settings → Listening → Wake word → "Listen for the wake word"**: *Always on* /
   *Off (touch only)* / *Off during meetings* / *Off during sleep hours*. Per display, live
   (no engine restart). Picking a room applies a default: Kitchen = Always on, Office =

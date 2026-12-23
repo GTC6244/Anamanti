@@ -487,6 +487,22 @@ class AmbientScreen extends StatelessWidget {
                     ),
                   ),
 
+                  // "Stopped listening" note: a few seconds of centered text after a tap
+                  // stops listening, where the ring was, saying how to start again.
+                  // Visual only (no sound) and pointer-transparent.
+                  IgnorePointer(
+                    child: AnimatedOpacity(
+                      key: const Key('stopped-listening-notice'),
+                      opacity: state.stoppedListening ? 1 : 0,
+                      duration: const Duration(milliseconds: 250),
+                      child: state.stoppedListening
+                          ? _StoppedListeningNotice(
+                              wakeWordOn: state.wakeWordListening,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
                   // Bottom strip: the idle clock (time + weather) on the left, and the
                   // bottom-widget slot to its right. LAYOUT RULE (plans/DisplayUI.md,
                   // "Bottom-edge layout rule"): no bottom widget may ever cover the
@@ -844,6 +860,47 @@ class AmbientScreen extends StatelessWidget {
 /// `touched` to true for [revealFor], re-armed by each new touch. Uses a
 /// translucent [Listener] so it observes touches without consuming them — swipes
 /// and taps still reach the slideshow and controls beneath.
+/// The note shown after a tap stops listening ([AssistantState.stoppedListening]).
+/// How to start again depends on whether this display listens for its wake word.
+class _StoppedListeningNotice extends StatelessWidget {
+  const _StoppedListeningNotice({required this.wakeWordOn});
+
+  final bool wakeWordOn;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 24),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Stopped listening',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 40,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              wakeWordOn
+                  ? "I'll wake again when you ask."
+                  : "Touch and hold the screen when you need me.",
+              style: const TextStyle(color: Colors.white70, fontSize: 24),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _TouchReveal extends StatefulWidget {
   const _TouchReveal({required this.builder});
 

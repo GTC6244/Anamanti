@@ -339,6 +339,7 @@ class AssistantState {
     this.captureReady = false,
     this.timers = const [],
     this.timerSpotlight = false,
+    this.stoppedListening = false,
     this.audioPlaying = false,
     this.userPresent = true,
     this.roomDark = false,
@@ -454,6 +455,11 @@ class AssistantState {
   /// user speaks again (a wake word or a new transcript), so the next exchange gets
   /// the conversation panel back. Full-screen modes (recipe/weather/music…) still win.
   final bool timerSpotlight;
+
+  /// Whether the "Stopped listening" note is on screen: set for a few seconds after a
+  /// tap stops listening ([AssistantController.stopListening]), cleared early when a
+  /// fresh turn starts. Visual only — no sound.
+  final bool stoppedListening;
 
   /// Whether the reply's TTS audio is still playing out of the speaker. Set when
   /// SPEAKING begins and stays true past the turn's return to idle — because the
@@ -891,6 +897,7 @@ class AssistantState {
     bool? captureReady,
     List<TimerModel>? timers,
     bool? timerSpotlight,
+    bool? stoppedListening,
     bool? audioPlaying,
     bool? userPresent,
     bool? roomDark,
@@ -965,6 +972,7 @@ class AssistantState {
       captureReady: captureReady ?? this.captureReady,
       timers: timers ?? this.timers,
       timerSpotlight: timerSpotlight ?? this.timerSpotlight,
+      stoppedListening: stoppedListening ?? this.stoppedListening,
       audioPlaying: audioPlaying ?? this.audioPlaying,
       userPresent: userPresent ?? this.userPresent,
       roomDark: roomDark ?? this.roomDark,
@@ -1246,6 +1254,10 @@ class AssistantController extends ChangeNotifier {
   /// arrives, so a turn event already in flight can't bring the ring back.
   bool _stoppingTurn = false;
 
+  /// How long the "Stopped listening" note stays up after a stop.
+  static const Duration stoppedNoticeFor = Duration(seconds: 4);
+  Timer? _stoppedNoticeTimer;
+
   /// Switches the engine's wake-word inference on/off (see [WakeListeningSink]).
   final WakeListeningSink? _setWakeWordListening;
 
@@ -1468,6 +1480,7 @@ class AssistantController extends ChangeNotifier {
             audioPlaying: false,
             followUp: false,
             timerSpotlight: false,
+            stoppedListening: false,
             // Record the fire for the diagnostics screen's flash + history.
             detectionSeq: _state.detectionSeq + 1,
             lastDetectionScore: e.score,
@@ -1490,6 +1503,7 @@ class AssistantController extends ChangeNotifier {
             audioPlaying: false,
             followUp: false,
             timerSpotlight: false,
+            stoppedListening: false,
           ),
         );
       case WakeWordEventKind.micMuted:
@@ -1555,6 +1569,7 @@ class AssistantController extends ChangeNotifier {
             reply: '',
             audioPlaying: false,
             followUp: true,
+            stoppedListening: false,
           ),
         );
       case WakeWordEventKind.disconnected:
@@ -2566,8 +2581,14 @@ class AssistantController extends ChangeNotifier {
         transcript: '',
         reply: '',
         followUp: false,
+        stoppedListening: true,
       ),
     );
+    _stoppedNoticeTimer?.cancel();
+    _stoppedNoticeTimer = Timer(stoppedNoticeFor, () {
+      _stoppedNoticeTimer = null;
+      _emit(_state.copyWith(stoppedListening: false));
+    });
   }
 
   /// Push [AssistantState.wakeWordListening] and [AssistantState.micPaused] to the
@@ -2998,6 +3019,7 @@ class AssistantController extends ChangeNotifier {
     _nightTick?.cancel();
     _sunriseTimer?.cancel();
     _sleepPeekTimer?.cancel();
+    _stoppedNoticeTimer?.cancel();
     _disposed = true;
     _reconnectTimer?.cancel();
     _offlinePollTimer?.cancel();
