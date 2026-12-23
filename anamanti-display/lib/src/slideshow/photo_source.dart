@@ -336,7 +336,8 @@ class SlideshowController extends ChangeNotifier {
   int _nav = 0;
 
   /// The index a lazy photo is being fetched for, so a swipe during the fetch moves
-  /// on from there.
+  /// on from there. After an advance gives up, the last photo it tried, so the next
+  /// advance carries on past the failures instead of retrying the same ones.
   int? _pending;
 
   /// The next lazy photo's link, fetched while the current one is on screen.
@@ -509,10 +510,15 @@ class SlideshowController extends ChangeNotifier {
         _show(target, ready);
         return;
       }
-      target = (target + delta) % list.length;
+      if (attempt < _kMaxLookupAttempts - 1) {
+        target = (target + delta) % list.length;
+      }
     }
-    // Nothing could be fetched (offline?): the photo on screen stays.
-    _pending = null;
+    // Nothing could be fetched or every photo was filtered out: the photo on screen
+    // stays, and the next advance starts past the photos just tried. Restarting from
+    // the shown photo would retry the same ones forever — three cached filter rejects
+    // in a row froze the slideshow on one photo.
+    _pending = target;
   }
 
   Future<PhotoItem> _lookup(PhotoItem item) {
