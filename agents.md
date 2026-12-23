@@ -804,7 +804,10 @@ it) — the launchd agents, not `start.sh`, are what run them across reboots.
 
 This is how you ship an app update to the Echo Show fleet. Read this whole section
 before running anything — there is a **signing-key trap** that will silently break
-every device in the field if you get it wrong. Design doc: `plans/UpdaterPlan.md`.
+every device in the field if you get it wrong. **The fleet is signed with this Mac's
+Android debug key (`~/.android/debug.keystore`) and every OTA must be too** — never add
+a release keystore. Operational summary: [`RELEASING.md`](./RELEASING.md) and
+[`plans/OtaMechanism.md`](./plans/OtaMechanism.md); design doc: `plans/UpdaterPlan.md`.
 
 **Two independent OTA paths reach the devices (a release should feed both):**
 1. **In-app R2 updater — the baked-in default, the one the fleet actually uses.** The

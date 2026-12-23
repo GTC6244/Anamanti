@@ -1,8 +1,9 @@
 # OTA Release Mechanism — Anamanti Display
 
 How a new build of the **Anamanti Display** app reaches the Echo Show fleet.
-This is the operational source of truth; it corrects some assumptions baked into
-[`RELEASING.md`](../RELEASING.md) (see "Two paths" below).
+This is the operational source of truth; [`RELEASING.md`](../RELEASING.md) is the
+short version (rewritten 2026-12-23 to match: its old "create a release keystore /
+migrate off the debug key" steps are withdrawn).
 
 > **TL;DR.** The fleet self-updates through an **in-app updater that polls Cloudflare
 > R2**. You publish a release by running **`anamanti-display/scripts/release-r2.sh`
@@ -39,8 +40,18 @@ This is the operational source of truth; it corrects some assumptions baked into
 - **Do not** introduce a release keystore (or let CI's release-signed APK onto a device)
   without a planned migration: Android's `PackageInstaller` self-update requires the new
   APK's signature to match the installed one. A key change makes every display reject the
-  update until the app is uninstalled + reinstalled on each device (RELEASING.md Step 5).
+  update until the app is uninstalled + reinstalled on each device.
 - There is no Anamanti release keystore on this machine today anyway.
+- **Back up `~/.android/debug.keystore`.** It is the fleet's only signing identity: a
+  different machine's debug key is a different key, so losing this file means no display
+  can be updated again without a reinstall.
+- **Check the signer** of the APK you publish (needs a JDK: the Android Studio JBR):
+  ```bash
+  export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+  APKSIGNER="$(ls -1 "$HOME"/Library/Android/sdk/build-tools/*/apksigner | sort -V | tail -1)"
+  "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-selfUpdate-release.apk \
+    | grep -i 'SHA-256'   # must be 6b56aa286ccca32e311799fa8d5d063b359c10fa327ee1abe09e68afe11d97ec
+  ```
 
 ## Cutting a release
 
@@ -64,7 +75,8 @@ This is the operational source of truth; it corrects some assumptions baked into
    ```bash
    curl -fsS https://releases.immediacy.app/anamanti/latest.json
    ```
-   Confirm `versionCode` / `versionName` advanced and `apkUrl` resolves. Devices pick it
+   Confirm `versionCode` / `versionName` advanced, `apkUrl` resolves, and the APK's
+   signer is the debug key (above). Devices pick it
    up on their next check (give `latest.json` a ~60 s edge-cache TTL, or purge it).
 
 ## R2 layout

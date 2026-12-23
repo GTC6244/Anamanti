@@ -402,13 +402,15 @@ and updates. Anything sensitive, such as keys, lives only in the Mac console.
 number must always increase), then:
 
 ```bash
-R2_BUCKET=anamanti-dl UPDATE_BASE_URL=https://dl.example.com NOTES="Bug fixes" \
-  anamanti-display/scripts/release-r2.sh
+R2_BUCKET=immediacy-releases UPDATE_BASE_URL=https://releases.immediacy.app/anamanti \
+  NOTES="Bug fixes" anamanti-display/scripts/release-r2.sh
 ```
 
-Point each device at your domain under **Settings → Device → Updates** (Advanced
-mode). Signing-key setup and the GitHub Releases / Obtainium path are in
-[`RELEASING.md`](RELEASING.md); design in [`plans/UpdaterPlan.md`](plans/UpdaterPlan.md).
+The fleet is signed with **this Mac's Android debug key** (`~/.android/debug.keystore`);
+every release must be too, so never add a release keystore. How releases actually ship
+is in [`RELEASING.md`](RELEASING.md) and [`plans/OtaMechanism.md`](plans/OtaMechanism.md);
+design in [`plans/UpdaterPlan.md`](plans/UpdaterPlan.md). (A device can point at another
+update host under **Settings → Device → Updates**, Advanced mode.)
 
 ### 3. Testing
 

@@ -831,9 +831,11 @@ Plan.MD): Rust fetch/stream-download/SHA-256-verify (`ureq`+rustls, `rust/src/up
 FRB codegen pinned 2.11.1). **Not yet run on real hardware.**
 
 One-time ops (owner; not in this repo):
-- [ ] Generate + **back up** the one release keystore (`keytool`); never commit it.
-      Keep the key + `applicationId` constant forever (a self-update needs a matching
-      signature).
+- [x] ~~Generate + back up the one release keystore~~ — superseded 2026-12-23: the
+      fleet's signing key is **this Mac's `~/.android/debug.keystore`** (SHA-256
+      `6b56aa…97ec`); never add a release keystore. Still to do: **back up that file**
+      and never commit it. Keep the key + `applicationId` constant forever (a
+      self-update needs a matching signature). See `plans/OtaMechanism.md`.
 - [ ] Create the R2 bucket, attach the custom domain (e.g. `dl.example.com`), add a
       ~60 s edge-cache rule on `latest.json` (or purge each release). `npx wrangler login`.
 - [ ] On the Echo Show, grant this app "install unknown apps" once (adb / Settings).

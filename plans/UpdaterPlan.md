@@ -69,9 +69,12 @@ name a flavor**, e.g. `flutter build apk --release --flavor selfUpdate`.
 
 1. Bump `version:` in `pubspec.yaml` (e.g. `1.2.0+12`). The `+N` build number is the
    Android `versionCode` and **must increase every release**.
-2. Sign with the **one** release keystore (`android/key.properties` or `ANDROID_*`
-   env). The key + `applicationId` must never change — a `PackageInstaller`
-   self-update requires a matching signature.
+2. Sign with the fleet's key: **this Mac's Android debug key**
+   (`~/.android/debug.keystore`, SHA-256 `6b56aa…97ec`), which a release build uses
+   whenever there is no `android/key.properties` and no `ANDROID_*` env (owner decision,
+   2026-12-23: the debug key *is* the signing identity; never add a release keystore).
+   The key + `applicationId` must never change — a `PackageInstaller` self-update
+   requires a matching signature. See [`OtaMechanism.md`](./OtaMechanism.md).
 3. `R2_BUCKET=… UPDATE_BASE_URL=https://dl.example.com NOTES="…" \
    anamanti-display/scripts/release-r2.sh` — builds the signed `selfUpdate` APK,
    computes its SHA-256, writes `latest.json` (template:
@@ -79,7 +82,8 @@ name a flavor**, e.g. `flutter build apk --release --flavor selfUpdate`.
 4. Ensure `latest.json` has a short edge-cache TTL (~60 s) or purge it each release.
 
 ### One-time ops (human, not in this repo)
-- Generate + **back up** the release keystore (`keytool`); never commit it.
+- **Back up** `~/.android/debug.keystore` (the fleet's signing key); never commit it.
+  (Superseded: there is no separate release keystore — see step 2.)
 - Create the R2 bucket, attach the custom domain, add the `latest.json` cache rule.
 - `npx wrangler login` with access to the bucket.
 - On the LineageOS kiosk, grant "install unknown apps" once (adb / Settings).
