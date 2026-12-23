@@ -2,8 +2,8 @@
 """Precompute the slideshow photo-filter prompt embeddings (issue #237).
 
 This is DEV TOOLING — it is **not** shipped to the device and is **not** run by the
-Core at runtime. It runs the MobileCLIP2-S0 **text** encoder (the same model whose
-vision encoder the Core loads as `vision_model.onnx`) once over an ordered list of
+Core at runtime. It runs the MobileCLIP2-S0 **text** encoder (`text_model.onnx`, the
+counterpart of the `vision_model.onnx` the Core loads) once over an ordered list of
 positive ("keep") prompts followed by negative ("clutter") prompts, L2-normalizes each
 512-d embedding, and writes them into the little-endian binary the Core parses in
 `anamanti-core/src/photo_filter/embeddings.rs`.
@@ -12,14 +12,23 @@ Because the text and vision encoders share one embedding space, a photo's image
 embedding can be scored by cosine similarity against these precomputed text embeddings
 — no text encoder or tokenizer ever has to run on the Mac at request time.
 
-Run it on a desktop with PyTorch + open_clip installed (CLIP space must match the ONNX
-vision export — use the SAME open_clip model the `vision_model.onnx` was exported from):
+**Use the text encoder + tokenizer from the SAME export as `vision_model.onnx`** (the
+`felixhrdyn/mobileclip2-s0-onnx` repo ships `text_model.onnx` + `tokenizer.json`
+alongside it). Generating prompts from a *different* MobileCLIP checkpoint (e.g. a
+generic open_clip export) lands them in a miscalibrated joint space, so cosine scores
+collapse and the filter rejects almost every photo — that was the issue-237 slideshow
+freeze. Fetch the matching artifacts with
+`anamanti-core/scripts/fetch-mobileclip-model.sh` (it pulls the text model + tokenizer
+next to the vision model), then:
 
-    pip install open_clip_torch torch
-    python3 -I anamanti-core/scripts/gen-photo-prompts.py --out models/photo-prompts.bin
+    pip install onnxruntime tokenizers numpy
+    python3 -I anamanti-core/scripts/gen-photo-prompts.py \
+        --text-model models/mobileclip2-s0-text.onnx \
+        --tokenizer  models/mobileclip2-s0-tokenizer.json \
+        --out        models/photo-prompts.bin
 
-Then point the Core at it: `drive.filter.embeddings_path` in `anamanti.json`, or the
-config page's Integrations → Drive drawer.
+Then point the Core at the `.bin`: `drive.filter.embeddings_path` in `anamanti.json`,
+or the config page's Integrations → Drive drawer.
 
 ## Binary format (all integers little-endian) — keep in sync with embeddings.rs
     magic          : b"ACLP"
@@ -74,6 +83,7 @@ NEGATIVE = [
 
 MAGIC = b"ACLP"
 VERSION = 1
+CONTEXT_LENGTH = 77  # MobileCLIP / CLIP text context length.
 
 
 def l2_normalize(vec):
@@ -85,39 +95,55 @@ def l2_normalize(vec):
     return [x / norm for x in vec]
 
 
-def encode_prompts(model_name, pretrained, prompts):
-    """Return a list of 512-d text embeddings via open_clip (torch)."""
-    import open_clip
-    import torch
+def encode_prompts(text_model_path, tokenizer_path, prompts):
+    """Return a list of 512-d text embeddings via the MobileCLIP2-S0 text ONNX model."""
+    import numpy as np
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
 
-    model, _, _ = open_clip.create_model_and_transforms(model_name, pretrained=pretrained)
-    model.eval()
-    tokenizer = open_clip.get_tokenizer(model_name)
-    with torch.no_grad():
-        tokens = tokenizer(prompts)
-        feats = model.encode_text(tokens)
-    return [row.tolist() for row in feats]
+    tok = Tokenizer.from_file(tokenizer_path)
+    # Tokenize to a fixed [N, 77] int64 matrix, zero-padded / truncated — matching the
+    # model card's reference preprocessing (the tokenizer.json already inserts the
+    # start/end-of-text markers via its post-processor).
+    rows = []
+    for p in prompts:
+        ids = tok.encode(p).ids[:CONTEXT_LENGTH]
+        ids = ids + [0] * (CONTEXT_LENGTH - len(ids))
+        rows.append(ids)
+    tokens = np.array(rows, dtype=np.int64)
+
+    sess = ort.InferenceSession(text_model_path, providers=["CPUExecutionProvider"])
+    inputs = sess.get_inputs()
+    feed = {inputs[0].name: tokens}
+    # Some text exports take a second `attention_mask` input; feed 1 for real tokens.
+    if len(inputs) > 1:
+        feed[inputs[1].name] = (tokens != 0).astype(np.int64)
+    feats = sess.run(None, feed)[0]
+    return [list(map(float, row)) for row in feats]
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True, help="output embeddings .bin path")
     ap.add_argument(
-        "--model",
-        default="MobileCLIP2-S0",
-        help="open_clip model name (must match the exported vision_model.onnx)",
+        "--text-model",
+        required=True,
+        help="path to the MobileCLIP2-S0 text_model.onnx (same export as the vision model)",
     )
     ap.add_argument(
-        "--pretrained",
-        default="dfndr2b",
-        help="open_clip pretrained tag for the model",
+        "--tokenizer",
+        required=True,
+        help="path to the matching tokenizer.json",
     )
     args = ap.parse_args()
 
     prompts = POSITIVE + NEGATIVE
-    print(f"encoding {len(POSITIVE)} positive + {len(NEGATIVE)} negative prompts "
-          f"with {args.model}/{args.pretrained}...", file=sys.stderr)
-    embeddings = encode_prompts(args.model, args.pretrained, prompts)
+    print(
+        f"encoding {len(POSITIVE)} positive + {len(NEGATIVE)} negative prompts "
+        f"with {args.text_model}...",
+        file=sys.stderr,
+    )
+    embeddings = encode_prompts(args.text_model, args.tokenizer, prompts)
 
     dim = len(embeddings[0])
     for i, e in enumerate(embeddings):
@@ -134,8 +160,11 @@ def main():
             for x in l2_normalize(e):
                 f.write(struct.pack("<f", float(x)))
 
-    print(f"wrote {args.out}: {len(embeddings)} prompts x {dim} dims "
-          f"({len(POSITIVE)} positive, {len(NEGATIVE)} negative)", file=sys.stderr)
+    print(
+        f"wrote {args.out}: {len(embeddings)} prompts x {dim} dims "
+        f"({len(POSITIVE)} positive, {len(NEGATIVE)} negative)",
+        file=sys.stderr,
+    )
 
 
 if __name__ == "__main__":
