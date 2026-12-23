@@ -524,10 +524,17 @@ class _AmbientHomeState extends State<AmbientHome> {
 
     final PhotoScoreView score;
     try {
-      score = await _client.scorePhoto(id, bytes);
+      // Bound the round-trip: if the Core goes unresponsive mid-request (e.g. it
+      // restarts while this score is in flight), the call can otherwise hang forever,
+      // and because the slideshow awaits this hook that stalls the whole slideshow
+      // until the app restarts. A timeout makes a hung score fail open like any other
+      // Core error.
+      score = await _client
+          .scorePhoto(id, bytes)
+          .timeout(const Duration(seconds: 8));
     } catch (_) {
       _scoreCooldownUntil = DateTime.now().add(_kScoreCooldown);
-      return true; // fail open when the Core is unreachable
+      return true; // fail open when the Core is unreachable or too slow to answer
     }
     _scoreCooldownUntil = null;
     _photoVerdicts[id] = score.accepted;
