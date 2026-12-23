@@ -311,6 +311,10 @@ async fn drive_device_diagnostics(io: DuplexStream) -> (String, String, bool) {
     while let Some(ev) = read_event(&mut reader).await.unwrap() {
         if ev.is_transcript() {
             transcript = ev.transcript_text().unwrap_or_default().to_string();
+            // Like the real device: take the transcript and end the mic stream.
+            write_event(&mut writer, &WyomingEvent::audio_stop(40))
+                .await
+                .unwrap();
             continue;
         }
         if let Some(tok) = ev.reply_token_text() {
@@ -2131,6 +2135,10 @@ async fn drive_device_lenient(io: DuplexStream) -> Vec<String> {
     .await;
     let mut kinds = Vec::new();
     while let Some(ev) = read_event(&mut reader).await.unwrap_or(None) {
+        if ev.is_transcript() {
+            // Like the real device: take the transcript and end the mic stream.
+            let _ = write_event(&mut writer, &WyomingEvent::audio_stop(40)).await;
+        }
         kinds.push(ev.event_type.clone());
         if ev.event_type == types::AUDIO_STOP {
             break;
@@ -2309,6 +2317,9 @@ async fn drive_device_hang_up_mid_reply(io: DuplexStream) {
     .await
     .unwrap();
     let _transcript = read_event(&mut reader).await.unwrap().unwrap();
+    write_event(&mut writer, &WyomingEvent::audio_stop(40))
+        .await
+        .unwrap();
     while let Some(ev) = read_event(&mut reader).await.unwrap_or(None) {
         if ev.event_type == types::AUDIO_CHUNK {
             break; // drop both halves: the socket closes
@@ -2734,4 +2745,183 @@ async fn a_bare_stop_never_turns_off_another_displays_alarm() {
     let ((_t, reply, _kinds), _events) = run_one_turn(&pipeline, &connector).await;
     assert_eq!(reply, "Alarm off.");
     assert!(!alarm_ringing(&pipeline, id));
+}
+
+// ---------------------------------------------------------------------------
+// Touch to stop listening: a tap that races the transcript drops the turn.
+// ---------------------------------------------------------------------------
+
+/// An `LlmBackend` that counts its calls and echoes a fixed reply.
+struct CountingLlm(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl LlmBackend for CountingLlm {
+    fn name(&self) -> &str {
+        "counting"
+    }
+    async fn respond(&self, _turn: LlmTurn) -> Result<ReplyStream> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::pin(futures_util::stream::once(async {
+            Ok("Okay.".to_string())
+        })))
+    }
+}
+
+/// Device side of a tap that stopped listening while the transcript was in flight: it
+/// streams speech, and when the transcript lands (already STOPPED on its side) the Core
+/// sees one last in-flight mic chunk, then either the display's stop sequence
+/// (`anamanti-interrupt`, `audio-stop`, close) or, with `interrupt` false, just the
+/// socket closing.
+async fn drive_device_stops_listening(io: DuplexStream, interrupt: bool) {
+    let (r, w) = split(io);
+    let mut reader = BufReader::new(r);
+    let mut writer = w;
+    let fmt = AudioFormat::PCM_16K_MONO;
+    write_event(&mut writer, &test_start(fmt)).await.unwrap();
+    write_event(
+        &mut writer,
+        &WyomingEvent::audio_chunk(fmt, 0, voiced_chunk_bytes(180.0, 1500)),
+    )
+    .await
+    .unwrap();
+    let ev = read_event(&mut reader).await.unwrap().unwrap();
+    assert!(ev.is_transcript());
+    write_event(
+        &mut writer,
+        &WyomingEvent::audio_chunk(fmt, 1500, vec![0u8; 640]),
+    )
+    .await
+    .unwrap();
+    if interrupt {
+        write_event(&mut writer, &WyomingEvent::interrupt())
+            .await
+            .unwrap();
+        write_event(&mut writer, &WyomingEvent::audio_stop(1520))
+            .await
+            .unwrap();
+    }
+    // Both halves drop here: the socket closes.
+}
+
+/// A pipeline whose System-1 resolves a timer and whose LLM counts its calls, logging
+/// turns to `chat_path`.
+fn stop_listening_pipeline(
+    llm_calls: Arc<std::sync::atomic::AtomicUsize>,
+    chat_path: &std::path::Path,
+) -> Pipeline {
+    use anamanti_core::system1::mock::MockDecider;
+    let memory = Arc::new(MemoryStore::open_in_memory().unwrap());
+    Pipeline::new(
+        Arc::new(CountingLlm(llm_calls)),
+        memory,
+        "test persona",
+        None,
+        Duration::from_secs(5),
+    )
+    .with_system1(Arc::new(MockDecider::resolve("timer", 0.99)))
+    .with_chatlog(Arc::new(ChatLog::open(chat_path).unwrap()))
+}
+
+/// A tap to stop listening between end-of-speech and the transcript: the Core has
+/// already finalized STT, but the device answers the relayed transcript with
+/// `anamanti-interrupt` (or just hangs up), so nothing acts on it — no System-1 timer,
+/// no LLM, no speaker ID, no chat-log turn — and the turn ends as disconnected.
+#[tokio::test]
+async fn a_tap_that_stops_listening_before_the_reply_drops_the_turn() {
+    use anamanti_core::memory::chatlog;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = std::env::temp_dir().join(format!("anamanti_stop_listen_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    for interrupt in [true, false] {
+        let chat_path = dir.join(format!("chatlog-{interrupt}.jsonl"));
+        let _ = std::fs::remove_file(&chat_path);
+        let llm_calls = Arc::new(AtomicUsize::new(0));
+        let pipeline = stop_listening_pipeline(llm_calls.clone(), &chat_path);
+        let connector = MockConnector::new("set a timer for 10 minutes");
+
+        let (dev_pipeline, dev_test) = tokio::io::duplex(64 * 1024);
+        let (pr, pw) = split(dev_pipeline);
+        let mut device = DynConnection::from_io(pr, pw);
+        let device_task = tokio::spawn(drive_device_stops_listening(dev_test, interrupt));
+        let mut events = Vec::new();
+        let outcome = {
+            let mut on_event = |e: TurnEvent| events.push(e);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                run_turn(&pipeline, &mut device, &connector, &mut on_event),
+            )
+            .await
+            .expect("the turn ends")
+            .expect("turn runs")
+        };
+        device_task.await.unwrap();
+
+        assert_eq!(outcome, TurnOutcome::Disconnected, "interrupt={interrupt}");
+        assert!(
+            pipeline.settings().timers().list().is_empty(),
+            "no timer may be set (interrupt={interrupt})"
+        );
+        assert_eq!(llm_calls.load(Ordering::SeqCst), 0, "interrupt={interrupt}");
+        assert!(
+            connector.synthesized.lock().unwrap().is_empty(),
+            "nothing is spoken (interrupt={interrupt})"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                TurnEvent::Speaker(_)
+                    | TurnEvent::ReplyToken(_)
+                    | TurnEvent::Reply(_)
+                    | TurnEvent::Speaking
+                    | TurnEvent::MemoryStored(_)
+            )),
+            "no stage past the transcript runs (interrupt={interrupt}): {events:?}"
+        );
+        assert!(
+            chatlog::read_tail(&chat_path, 10)
+                .unwrap_or_default()
+                .is_empty(),
+            "no chat-log turn (interrupt={interrupt})"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The same turn with a device that takes the transcript (`audio-stop`, as the real
+/// display does) runs as usual: the System-1 timer is set.
+#[tokio::test]
+async fn a_device_that_takes_the_transcript_keeps_the_turn() {
+    use anamanti_core::memory::chatlog;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = std::env::temp_dir().join(format!("anamanti_kept_turn_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let chat_path = dir.join("chatlog.jsonl");
+    let _ = std::fs::remove_file(&chat_path);
+    let llm_calls = Arc::new(AtomicUsize::new(0));
+    let pipeline = stop_listening_pipeline(llm_calls.clone(), &chat_path);
+    let connector = MockConnector::new("set a timer for 10 minutes");
+
+    let (dev_pipeline, dev_test) = tokio::io::duplex(64 * 1024);
+    let (pr, pw) = split(dev_pipeline);
+    let mut device = DynConnection::from_io(pr, pw);
+    let device_task = tokio::spawn(drive_device_collect_kinds(dev_test, 0));
+    let outcome = {
+        let mut on_event = |_e: TurnEvent| {};
+        run_turn(&pipeline, &mut device, &connector, &mut on_event)
+            .await
+            .expect("turn runs")
+    };
+    drop(device);
+    device_task.await.unwrap();
+
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert_eq!(
+        pipeline.settings().timers().list().len(),
+        1,
+        "the timer is set"
+    );
+    assert_eq!(llm_calls.load(Ordering::SeqCst), 0, "System-1 answered");
+    assert_eq!(chatlog::read_tail(&chat_path, 10).unwrap().len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
 }

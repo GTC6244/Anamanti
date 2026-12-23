@@ -828,10 +828,11 @@ pub fn start_touch_turn() -> bool {
 
 /// Touch to stop listening (issue #206 follow-up): a tap while the listening ring is up
 /// (connecting, or streaming the user's speech) ends the turn in progress — the engine
-/// sends `anamanti-interrupt` and closes the turn socket, so the Core drops the turn as
-/// `DeviceClosed` and nothing reaches the LLM. Unlike a touch barge-in there is no
-/// restart and no follow-up listen; playback is flushed. Returns `false` when no engine
-/// is running; otherwise the engine emits the turn's normal end
+/// sends `anamanti-interrupt` and closes the turn socket. The Core drops the turn when
+/// the stop arrives before it acts on the transcript (it waits briefly for the device's
+/// `audio-stop` before running any fast path or the LLM). Unlike a touch barge-in there
+/// is no restart and no follow-up listen; playback is flushed. Returns `false` when no
+/// engine is running; otherwise a turn in progress emits its normal end
 /// (`Disconnected("turn complete")`) and the device goes back to idle.
 #[frb(sync)]
 pub fn stop_listening() -> bool {

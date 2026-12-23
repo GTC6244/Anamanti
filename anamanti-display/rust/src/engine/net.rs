@@ -56,6 +56,30 @@ fn follow_up_allowed(depth: u32, wake_listening: bool) -> bool {
     depth > 0 && (wake_listening || depth <= MAX_FOLLOWUP_DEPTH_WAKE_OFF)
 }
 
+/// Whether a finished turn's drain watcher reopens the mic for the follow-up of chain
+/// `depth` the Core asked for (issue #206 follow-up). [`follow_up_allowed`] decides the
+/// depth rules; on top of that a touch to stop listening (`stopped`) ends the
+/// conversation, and a pending barge-in restart (`pending_restart`) has already started
+/// the next turn, so neither may reopen the mic.
+fn reopen_for_follow_up(
+    depth: u32,
+    wake_listening: bool,
+    stopped: bool,
+    pending_restart: bool,
+) -> bool {
+    follow_up_allowed(depth, wake_listening) && !stopped && !pending_restart
+}
+
+/// Whether a turn interrupted while still dialling reports its normal end
+/// (`Disconnected("turn complete")`) (issue #206 follow-up). Only a touch to stop
+/// listening does (`stopped`, no restart), so the UI leaves "connecting" for idle. A
+/// barge-in (`pending_restart`) hands over to its restart turn, and the engine shutting
+/// down (`Drop` clears `pending_restart` without setting `stopped`) must not look like a
+/// turn that finished normally.
+fn abandoned_dial_reports_end(stopped: bool, pending_restart: bool) -> bool {
+    stopped && !pending_restart
+}
+
 /// How an ordinary turn was started (issue #206). Stamped as `wake` on the turn's
 /// `audio-start` ([`WakeSource::wire`]) so the Core's Conversations can tell a
 /// touch-started turn from a wake-word one; otherwise the two turns are identical. A
@@ -296,9 +320,11 @@ impl Network {
     /// restart and no follow-up. Flushes playback, cancels any pending barge-in restart
     /// and, if a turn is active, interrupts it exactly like a barge-in does — so the turn
     /// sends `anamanti-interrupt`, stops its audio, reports its normal end
-    /// (`Disconnected("turn complete")`) and drops the socket, which the Core sees as
-    /// `DeviceClosed` (nothing reaches the LLM). Interrupted while still resolving or
-    /// dialling, the turn reports the same end ([`run_turn_task`]). A no-op on the
+    /// (`Disconnected("turn complete")`) and drops the socket. The Core drops the turn if
+    /// the stop arrives before it acts on the transcript (it waits briefly for the
+    /// device's `audio-stop` before running any fast path or the LLM). Interrupted while
+    /// still resolving or dialling (the interrupt waits queued for the dial), nothing was
+    /// sent and the turn reports the same end ([`run_turn_task`]). A no-op on the
     /// network when no turn is active, apart from holding back a pending follow-up.
     pub fn stop_turn(&self) {
         if let Some(pb) = &self.shared.playback {
@@ -447,12 +473,15 @@ async fn run_turn_task(
     .await;
     let mut conn = match dialed {
         // A barge-in (or the engine stopping) while dialling: nothing was sent, so just
-        // end here; the barge-in's restart turn takes over at once (spawn_turn). With no
-        // restart pending (touch to stop listening), report the turn's normal end so the
-        // UI leaves "connecting" and goes back to idle.
+        // end here; the barge-in's restart turn takes over at once (spawn_turn). A touch
+        // to stop listening reports the turn's normal end so the UI leaves "connecting"
+        // and goes back to idle; a shutdown reports nothing (`abandoned_dial_reports_end`).
         None => {
             log::info!("turn: interrupted while connecting; abandoning the dial");
-            if !shared.pending_restart.load(Ordering::SeqCst) {
+            if abandoned_dial_reports_end(
+                shared.stopped.load(Ordering::SeqCst),
+                shared.pending_restart.load(Ordering::SeqCst),
+            ) {
                 let _ = sink.add(WakeWordEvent::disconnected("turn complete".to_string()));
             }
             return;
@@ -673,9 +702,8 @@ async fn run_turn_task(
             if followup > 0 && stopped {
                 log::info!("follow-up: not reopening the mic (stopped by touch)");
             }
-            if follow_up_allowed(followup, wake_on)
-                && !stopped
-                && !watch_shared.pending_restart.load(Ordering::SeqCst)
+            let pending_restart = watch_shared.pending_restart.load(Ordering::SeqCst);
+            if reopen_for_follow_up(followup, wake_on, stopped, pending_restart)
                 && watch_shared
                     .active
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -912,6 +940,91 @@ mod tests {
         .await;
         assert!(matches!(dialed, Some(Ok(_))));
         accept.await.unwrap().unwrap();
+    }
+
+    /// A touch to stop listening while the turn is still resolving the Core leaves its
+    /// interrupt queued; the dial sees it before connecting (even to a listening Core),
+    /// so nothing is sent and the turn ends at once.
+    #[tokio::test]
+    async fn a_stop_queued_before_the_dial_abandons_it() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, mut rx) = mpsc::channel::<()>(1);
+        tx.try_send(()).unwrap();
+        let dialed = dial_turn(
+            &loopback_endpoint(port),
+            &mut rx,
+            2,
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(dialed.is_none(), "the queued stop ends the dial");
+        drop(tx);
+    }
+
+    /// An abandoned dial reports `Disconnected("turn complete")` only for a touch to
+    /// stop listening (issue #206 follow-up).
+    #[test]
+    fn only_a_stop_reports_an_abandoned_dial_as_the_turn_end() {
+        // (stopped, pending_restart, reports the end)
+        let cases = [
+            // Touch to stop listening: the UI leaves "connecting" for idle.
+            (true, false, true),
+            // Barge-in: its restart turn takes over; no end in between.
+            (false, true, false),
+            // Both set (a barge-in clears `stopped`, so defensive): the restart wins.
+            (true, true, false),
+            // Engine shutdown (Drop clears `pending_restart`, never sets `stopped`):
+            // not a normal end, so the UI is not told it is back online.
+            (false, false, false),
+        ];
+        for (stopped, pending_restart, want) in cases {
+            assert_eq!(
+                abandoned_dial_reports_end(stopped, pending_restart),
+                want,
+                "stopped {stopped}, pending_restart {pending_restart}"
+            );
+        }
+    }
+
+    /// A touch to stop listening or a pending barge-in keeps the mic closed after a
+    /// reply, even for a follow-up the Core asked for (issue #206 follow-up).
+    #[test]
+    fn a_stop_or_a_barge_in_suppresses_the_follow_up() {
+        // (depth, wake word on, stopped, pending_restart, reopens)
+        let cases = [
+            // Normal follow-up: reopened.
+            (1, true, false, false, true),
+            (1, false, false, false, true),
+            (3, true, false, false, true),
+            // A stop suppresses a follow-up the Core asked for.
+            (1, true, true, false, false),
+            (1, false, true, false, false),
+            // A barge-in suppresses it (its restart turn already started).
+            (1, true, false, true, false),
+            (1, true, true, true, false),
+            // Nothing asked for: never.
+            (0, true, false, false, false),
+            // Wake word off: only the first follow-up, as before.
+            (2, false, false, false, false),
+        ];
+        for (depth, wake_on, stopped, pending_restart, want) in cases {
+            assert_eq!(
+                reopen_for_follow_up(depth, wake_on, stopped, pending_restart),
+                want,
+                "depth {depth}, wake {wake_on}, stopped {stopped}, restart {pending_restart}"
+            );
+        }
+        // With no stop and no barge-in the depth rules are exactly `follow_up_allowed`.
+        for depth in 0..=5 {
+            for wake_on in [true, false] {
+                assert_eq!(
+                    reopen_for_follow_up(depth, wake_on, false, false),
+                    follow_up_allowed(depth, wake_on),
+                    "depth {depth}, wake {wake_on}"
+                );
+            }
+        }
     }
 
     #[test]

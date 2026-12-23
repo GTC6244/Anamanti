@@ -122,8 +122,11 @@ typedef FontContextSink =
 typedef TouchTurnStarter = bool Function();
 
 /// Asks the native engine to stop listening: end the turn in progress with no restart
-/// and no follow-up, so nothing heard reaches the Core's LLM. Returns `false` when no
-/// engine is running. Production wires the native [stopListening]; null (tests without
+/// and no follow-up. The engine interrupts the turn and closes its socket; the Core
+/// drops the turn whenever the device stops before the Core acts on the transcript
+/// (after relaying a transcript the Core waits briefly for the device's audio-stop
+/// ack, and an interrupt/close in that window drops the turn instead). Returns `false`
+/// when no engine is running. Production wires the native [stopListening]; null (tests without
 /// a native library) counts as "no engine".
 typedef ListeningStopper = bool Function();
 
@@ -619,6 +622,23 @@ class AssistantState {
         inMeeting: inMeeting,
         sleepHours: sleepActive && !alarmRinging,
       );
+
+  /// Whether the "Stopped listening" note shows — the one gate AmbientScreen reads.
+  /// [stoppedListening], but never during sleep hours ([sleepActive]): the listening
+  /// ring is hidden then so a dark bedroom stays dark, and bright text would undo
+  /// that. The stop itself still happens; only the note is withheld.
+  bool get showStoppedNotice => stoppedListening && !sleepActive;
+
+  /// The "Stopped listening" note's second line: how to start again on this display
+  /// right now. The wake word listening → it wakes when asked; the mic muted → touch
+  /// to talk is blocked too ([AssistantController.startTouchTurn]), so the mic must go
+  /// back on first; otherwise (touch only — wake word off by setting, schedule or the
+  /// Mute key) → touch and hold.
+  String get stoppedNoticeHint {
+    if (wakeWordListening) return "I'll wake again when you ask.";
+    if (micMuted) return 'Turn the microphone back on when you need me.';
+    return 'Touch and hold the screen when you need me.';
+  }
 
   /// Whether the display is fully dark for the night right now — screen off as far as
   /// this panel allows (lowest backlight, nothing drawn) **and the microphone closed**
@@ -1251,7 +1271,9 @@ class AssistantController extends ChangeNotifier {
   final ListeningStopper? _stopListening;
 
   /// Set by [stopListening] until the stopped turn's `disconnected` (or a fresh turn)
-  /// arrives, so a turn event already in flight can't bring the ring back.
+  /// arrives, so a turn event already in flight can't bring the ring back. The
+  /// stopped-notice timer ([stoppedNoticeFor]) clears it too, in case no
+  /// `disconnected` ever comes (an engine with no network to act on the stop).
   bool _stoppingTurn = false;
 
   /// How long the "Stopped listening" note stays up after a stop.
@@ -2561,9 +2583,11 @@ class AssistantController extends ChangeNotifier {
 
   /// Touch to stop listening: a tap while the device is listening (the listening ring
   /// is up) ends the turn instead of waiting for the Core's end-of-speech. The engine
-  /// interrupts the turn and closes its socket, so the Core drops it before STT reaches
-  /// the LLM; the ring goes at once rather than when the engine's `disconnected`
-  /// arrives. A no-op unless [AssistantState.listening].
+  /// interrupts the turn and closes its socket; the Core drops the turn as long as the
+  /// stop lands before it acts on the transcript (see [ListeningStopper]). The ring
+  /// goes at once rather than when the engine's `disconnected` arrives. A no-op unless
+  /// [AssistantState.listening] — so a tap during the local `processing` cue (the
+  /// ring already gone) does nothing.
   void stopListening() {
     noteUserActivity();
     if (!_state.listening) return;
@@ -2587,6 +2611,10 @@ class AssistantController extends ChangeNotifier {
     _stoppedNoticeTimer?.cancel();
     _stoppedNoticeTimer = Timer(stoppedNoticeFor, () {
       _stoppedNoticeTimer = null;
+      // Also the backstop for [_stoppingTurn]: an engine that accepted the stop but
+      // had no network to act on it never sends `disconnected`, and the flag must not
+      // swallow turn events forever.
+      _stoppingTurn = false;
       _emit(_state.copyWith(stoppedListening: false));
     });
   }

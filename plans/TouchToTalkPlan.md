@@ -22,10 +22,12 @@ sleep hours, alarms and do not disturb.
 - **Touch to stop listening** (2026-12-23): otherwise, while the display is listening
   (the blue listening ring's `AssistantState.listening`: wake word, touch or follow-up
   listen, through end-of-speech), **a tap stops listening**: the ring goes at once and
-  nothing reaches the LLM. It works with the ring hidden too (ring off, sleep hours).
-  Long-press still starts a turn. For 4 s a silent note takes the ring's place:
-  "Stopped listening" over "I'll wake again when you ask." (wake word on) or "Touch and
-  hold the screen when you need me." (wake word off).
+  the Core acts on nothing it heard (no fast path, memory write or LLM). It works with
+  the ring hidden too (ring off, sleep hours). Long-press still starts a turn. For 4 s a
+  silent note takes the ring's place (not in sleep hours, like the ring):
+  "Stopped listening" over "I'll wake again when you ask." (wake word listening), "Turn
+  the microphone back on when you need me." (mic muted) or "Touch and hold the screen
+  when you need me." (touch only).
 - **Settings → Listening → Wake word → "Listen for the wake word"**: *Always on* /
   *Off (touch only)* / *Off during meetings* / *Off during sleep hours*. Per display, live
   (no engine restart). Picking a room applies a default: Kitchen = Always on, Office =
@@ -58,7 +60,16 @@ sleep hours, alarms and do not disturb.
   wired as `AmbientScreen.onStopListening`) flushes playback, sends `anamanti-interrupt`
   and closes the turn socket with **no** barge-in restart and no follow-up; the
   controller sets the phase to idle. The Core sees the device close mid-listen and drops
-  the turn (`Listen::DeviceClosed` → `TurnOutcome::Disconnected`). No wire or Core change.
+  the turn (`Listen::DeviceClosed` → `TurnOutcome::Disconnected`). If its VAD had
+  already finalized STT (it no longer reads the device then), the **device
+  acknowledgement handshake** catches it: after relaying the transcript the Core waits
+  ≤ `DEVICE_ACK_TIMEOUT` (≈500 ms) for the device's `audio-stop` (sent by every display on
+  the transcript); an `anamanti-interrupt` or a closed socket (`DeviceAck::Stopped`) drops
+  the turn as `Disconnected` before any fast path, System-1 or the LLM; a client that
+  never acks (`NoAck`) proceeds after the cap (`confirm_device_kept_turn`,
+  `orchestrator/vad_loop.rs`; architecture.md §4). No new wire frame, but it is a Core
+  change: redeploy the Core and the displays (an old Core works with new displays but
+  keeps the race).
 - **`audio-start.wake`.** Every ordinary turn's `audio-start` carries `wake: "word"` or
   `wake: "touch"` (`WyomingEvent::with_wake`, `protocol::wake_source`); a follow-up turn
   carries none (it has its own `followup` marker). All turn stamping goes through

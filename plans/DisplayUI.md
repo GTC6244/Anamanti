@@ -339,9 +339,11 @@ Full-screen views are exempt (they hide the clock anyway).
 - **"Stopped listening" note** — `_StoppedListeningNotice` in `ambient_screen.dart` (key
   `stopped-listening-notice`): centered text on a dark rounded panel where the ring was,
   for `AssistantController.stoppedNoticeFor` (4 s) after a tap stops listening, while
-  `AssistantState.stoppedListening`; cleared early by a fresh turn. "Stopped listening"
-  over "I'll wake again when you ask." (`wakeWordListening`) or "Touch and hold the
-  screen when you need me." (wake word off). No sound; `IgnorePointer`.
+  `AssistantState.showStoppedNotice` (`stoppedListening && !sleepActive`: hidden in sleep
+  hours, like the ring); cleared early by a fresh turn. "Stopped listening" over "I'll
+  wake again when you ask." (`wakeWordListening`), "Turn the microphone back on when you
+  need me." (mic muted) or "Touch and hold the screen when you need me." (touch only).
+  No sound; `IgnorePointer`.
 - Shown while `AssistantState.listening` (`phase == listening || connecting`): it
   appears on `WakeWordEventKind.detected` (wake word) **and** `listeningFollowup` (a
   follow-up listen reopens the mic), stays up through the `connecting` → `streaming`

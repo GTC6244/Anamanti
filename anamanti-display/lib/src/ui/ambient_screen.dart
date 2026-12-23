@@ -489,15 +489,16 @@ class AmbientScreen extends StatelessWidget {
 
                   // "Stopped listening" note: a few seconds of centered text after a tap
                   // stops listening, where the ring was, saying how to start again.
-                  // Visual only (no sound) and pointer-transparent.
+                  // Visual only (no sound) and pointer-transparent; withheld during
+                  // sleep hours like the ring ([AssistantState.showStoppedNotice]).
                   IgnorePointer(
                     child: AnimatedOpacity(
                       key: const Key('stopped-listening-notice'),
-                      opacity: state.stoppedListening ? 1 : 0,
+                      opacity: state.showStoppedNotice ? 1 : 0,
                       duration: const Duration(milliseconds: 250),
-                      child: state.stoppedListening
+                      child: state.showStoppedNotice
                           ? _StoppedListeningNotice(
-                              wakeWordOn: state.wakeWordListening,
+                              hint: state.stoppedNoticeHint,
                             )
                           : const SizedBox.shrink(),
                     ),
@@ -856,16 +857,13 @@ class AmbientScreen extends StatelessWidget {
   }
 }
 
-/// Tracks whether the screen was touched recently: any pointer-down anywhere flips
-/// `touched` to true for [revealFor], re-armed by each new touch. Uses a
-/// translucent [Listener] so it observes touches without consuming them — swipes
-/// and taps still reach the slideshow and controls beneath.
-/// The note shown after a tap stops listening ([AssistantState.stoppedListening]).
-/// How to start again depends on whether this display listens for its wake word.
+/// The note shown after a tap stops listening ([AssistantState.showStoppedNotice]).
+/// Renders [hint] — how to start again, resolved by
+/// [AssistantState.stoppedNoticeHint].
 class _StoppedListeningNotice extends StatelessWidget {
-  const _StoppedListeningNotice({required this.wakeWordOn});
+  const _StoppedListeningNotice({required this.hint});
 
-  final bool wakeWordOn;
+  final String hint;
 
   @override
   Widget build(BuildContext context) {
@@ -889,9 +887,7 @@ class _StoppedListeningNotice extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              wakeWordOn
-                  ? "I'll wake again when you ask."
-                  : "Touch and hold the screen when you need me.",
+              hint,
               style: const TextStyle(color: Colors.white70, fontSize: 24),
             ),
           ],
@@ -901,6 +897,10 @@ class _StoppedListeningNotice extends StatelessWidget {
   }
 }
 
+/// Tracks whether the screen was touched recently: any pointer-down anywhere flips
+/// `touched` to true for [revealFor], re-armed by each new touch. Uses a
+/// translucent [Listener] so it observes touches without consuming them — swipes
+/// and taps still reach the slideshow and controls beneath.
 class _TouchReveal extends StatefulWidget {
   const _TouchReveal({required this.builder});
 
